@@ -173,7 +173,6 @@ def SerialSlabs(*slabs, **kwargs) -> Spectrum:
 
         # Now calculate sn and s in Serial
         quantities = {}
-        unitsn = sn.units
 
         # make sure we use the same wavespace type (even if sn is in 'nm' and s in 'cm-1')
         # also make sure we use the same units
@@ -208,6 +207,27 @@ def SerialSlabs(*slabs, **kwargs) -> Spectrum:
 
         # ... if not given in the spectra, they are recomputed automatically
         # ... starting from RADIS 0.12 https://github.com/radis/radis/pull/413
+        #
+        # units must be read *after* this update. Looking up
+        # units["transmittance_noslit"] first raises KeyError and was swallowed
+        # by the get() try/except, so a last slab that only has abscoeff and
+        # emisscoeff never got its RTE quantities recomputed (#1064).
+        def _ensure_rte_quantities(slab):
+            rte_vars = ("transmittance_noslit", "radiance_noslit")
+            if any(var not in slab.units for var in rte_vars):
+                if not modify_inputs:
+                    slab = slab.copy()
+                for var in rte_vars:
+                    if var not in slab.units:
+                        try:
+                            slab.update(var, verbose=False)
+                        except (ValueError, KeyError):
+                            pass
+            return slab
+
+        s = _ensure_rte_quantities(s)
+        sn = _ensure_rte_quantities(sn)
+        unitsn = sn.units
 
         # ... get sn quantities
         try:
