@@ -48,6 +48,7 @@ More in :ref:`The Spectrum object <label_spectrum>`.
 
 """
 
+import numbers
 from copy import deepcopy
 from os.path import basename
 from warnings import warn
@@ -5835,8 +5836,11 @@ class Spectrum(object):
 
         if wunit is None:
             wunit = s.get_waveunit()
+        # 'nm_vac' and 'nm_air' are not Astropy units: both are plain nm.
+        # Keep `wunit` itself for s.get(), so vacuum/air wavelengths are respected.
+        wunit_astropy = "nm" if wunit in ["nm_vac", "nm_air"] else wunit
 
-        if isinstance(wrange, (int, float)):
+        if isinstance(wrange, numbers.Number):
             # Use user provided point. Only makes sense to normalize using
             # normalize_how='max', otherwise raise an error.
             w, I = s.get(
@@ -5871,8 +5875,8 @@ class Spectrum(object):
                 norm_unit = s.units[var]
             elif normalize_how == "area":
                 w, I = s.get(var, wunit=wunit, Iunit=s.units[var], copy=False)
-                norm = nantrapz(I, w)
-                norm_unit = Unit(s.units[var]) * Unit(wunit)
+                norm = np.abs(nantrapz(I, w))
+                norm_unit = Unit(s.units[var]) * Unit(wunit_astropy)
             else:
                 raise ValueError(f"Unexpected `normalize_how`: {normalize_how}")
             # Ensure we use the same unit system!
@@ -5893,7 +5897,7 @@ class Spectrum(object):
                 norm_unit = s.units[var]
             elif normalize_how == "area":
                 norm = np.abs(nantrapz(I[b], w[b]))
-                norm_unit = Unit(s.units[var]) * Unit(wunit)
+                norm_unit = Unit(s.units[var]) * Unit(wunit_astropy)
             else:
                 raise ValueError(f"Unexpected `normalize_how`: {normalize_how}")
 
