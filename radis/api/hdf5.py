@@ -519,7 +519,7 @@ class DataFileManager(object):
                     load_from = f[key]
                 out = {}
                 for k in load_from.keys():
-                    out[k] = f[k][()]
+                    out[k] = load_from[k][()]
             return pd.DataFrame(out)
 
         elif self.engine == "feather":
