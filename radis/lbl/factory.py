@@ -2202,11 +2202,13 @@ class SpectrumFactory(BandFactory):
             # The finest grid computes the line centers, so its kernel
             # half-width must cover a few HWHM of the broadest line (and at
             # least 40*wstep); otherwise the peak spills onto coarser grids
-            # and is under-resolved there.
+            # and is under-resolved there. Multiplier 2 chosen empirically:
+            # best compromise between CO 20 bar residual and the OH A-X
+            # validation ratio (see test_sparse_multigrid_accuracy_high_pressure).
             hwhm_max = 0.0
             if "hwhm_voigt" in self.df1.columns:
                 hwhm_max = float(np.nanmax(as_1d_numpy(self.df1.hwhm_voigt)))
-            trunc0 = max(40 * self.params.wstep, 5 * hwhm_max)
+            trunc0 = max(40 * self.params.wstep, 2 * hwhm_max)
             truncation_multigrid = np.array(
                 [trunc0, max(1000 * self.params.wstep, 2 * trunc0), truncation]
             )
