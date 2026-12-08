@@ -787,7 +787,7 @@ def test_calc_spectrum_multiple_molecules_wstep_auto(
 ):
     """Tests multiple molecules spectrum for wstep = 'auto'
     and checks that minimum wstep value is selected with
-    resample = "intersect"""
+    resample = "intersect\" """
     from radis import calc_spectrum, config
 
     prev_conf = config["MISSING_BROAD_COEF"]
@@ -838,7 +838,11 @@ def test_calc_spectrum_multiple_molecules_wstep_auto(
     # Check calculation went fine:
     assert set(s.conditions["species"]) == set(["CO2", "CO"])
     assert wCO < wCO2
-    assert np.isclose(s.get_conditions()["wstep"], wCO)
+    # check the wstep on the grid itself, not on conditions["wstep"]: done this
+    # way to be compatible with multi_sparse_grid (multigrid), where the merged
+    # grid is not bit-uniform and conditions["wstep"] is then the
+    # "Unequal spacing" message string instead of a float
+    assert np.isclose(np.mean(np.diff(s.get_wavenumber())), wCO)
 
     config["MISSING_BROAD_COEF"] = prev_conf
 
