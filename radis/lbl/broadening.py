@@ -3855,18 +3855,38 @@ class BroadenFactory(BaseFactory):
             # Deal with all of them
             wavenumber, abscoeff, emisscoeff = [], [], []
             assert len(self._ix_ranges) > 0
-            for wavenumber_group_i, lines_range_i in enumerate(self._ix_ranges):
-                wavenumber_i, abscoeff_i, emisscoeff_i = self._broaden_lines_noneq(
-                    df=df.iloc[lines_range_i[0] : lines_range_i[-1]],
-                    wavenumber_group=wavenumber_group_i,
-                )
-                wavenumber.append(wavenumber_i)
-                abscoeff.append(abscoeff_i)
-                emisscoeff.append(emisscoeff_i)
-            wavenumber, abscoeff, emisscoeff = (
-                np.hstack(wavenumber),
-                np.hstack(abscoeff),
-                np.hstack(emisscoeff),
+            # loop over all grids :
+            for grid_number_j, grid_ranges in enumerate(self._ix_ranges):
+                # loop over all grid-ranges:
+                # Note : 1st grid is the most resolved, last grid is the coarsest
+                wavenumber_j = []
+                abscoeff_j = []
+                emisscoeff_j = []
+                for wavenumber_group_i, lines_range_i in enumerate(grid_ranges):
+                    wavenumber_i, abscoeff_i, emisscoeff_i = self._broaden_lines_noneq(
+                        df=df.iloc[lines_range_i[0] : lines_range_i[-1] + 1],
+                        wavenumber_group=(grid_number_j, wavenumber_group_i),
+                    )
+                    wavenumber_j.append(wavenumber_i)
+                    abscoeff_j.append(abscoeff_i)
+                    emisscoeff_j.append(emisscoeff_i)
+                wavenumber.append(wavenumber_j)
+                abscoeff.append(abscoeff_j)
+                emisscoeff.append(emisscoeff_j)
+
+            self.profiler.start("interpolate_multisparsegrids", 3)
+
+            # Interpolate abscoeff & emisscoeff arrays to a common grid
+            wavenumber_common, abscoeff = self._interpolate_and_sum_multisparsegrid(
+                wavenumber, abscoeff
+            )
+            _, emisscoeff = self._interpolate_and_sum_multisparsegrid(
+                wavenumber, emisscoeff
+            )
+            wavenumber = wavenumber_common
+            self.profiler.stop(
+                "interpolate_multisparsegrids",
+                "Interpolated multiple, discontinued grids",
             )
         else:
             wavenumber, abscoeff, emisscoeff = self._broaden_lines_noneq(

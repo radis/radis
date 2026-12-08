@@ -2856,9 +2856,24 @@ def _generate_wavenumber_range_sparse(
     wavenumber_list = []
     wavenumber_calc_list = []
     woutrange_list = []
+    # Blocks of lines that don't overlap the requested spectral range are
+    # removed below (they calculate nothing on this grid; their contribution,
+    # if any, is taken care of by a coarser grid with a wider lineshape).
+    # Keep the line-range lists aligned with the kept blocks.
+    i_ranges_filtered = [
+        (i_start, i_end)
+        for i_start, i_end in i_ranges
+        if arange(
+            max(wavenum_min, line_positions.iloc[i_start] - lineshape_half_width),
+            min(wavenum_max, line_positions.iloc[i_end] + lineshape_half_width)
+            + wstep,
+            wstep,
+        ).size
+        > 0
+    ]
 
     # Create wavenumber arrays for each block of lines
-    for i, (i_start, i_end) in enumerate(i_ranges):
+    for i_start, i_end in i_ranges_filtered:
         wavenum_min_i = max(
             wavenum_min, line_positions.iloc[i_start] - lineshape_half_width
         )
@@ -2890,18 +2905,15 @@ def _generate_wavenumber_range_sparse(
         wavenumber_calc = np.hstack(
             (w_out_of_range_left, wavenumber, w_out_of_range_right)
         )
-        if i == 0:
-            # remove left part
-            woutrange = len(w_out_of_range_left)
-        else:
-            # keep full array:
-            woutrange = 0
-        if i == len(i_ranges):
-            # remove right part
-            woutrange = woutrange, len(w_out_of_range_left) + len(wavenumber)
-        else:
-            # keep full array:
-            woutrange = woutrange, len(wavenumber_calc)
+        # Keep the output range strictly limited to the requested spectral
+        # window: discard both side extensions of the calculation grid. (Note
+        # that ``neighbour_lines > 0`` is not supported with ``multi_sparse_grid``
+        # in the broadening step, so the side extensions are only ever non-empty
+        # for the first/last block of lines, where they must indeed be removed.)
+        woutrange = (
+            len(w_out_of_range_left),
+            len(w_out_of_range_left) + len(wavenumber),
+        )
 
         assert len(w_out_of_range_left) == len(w_out_of_range_right)
         assert len(wavenumber_calc) == len(wavenumber) + 2 * len(w_out_of_range_left)
@@ -2910,7 +2922,13 @@ def _generate_wavenumber_range_sparse(
         wavenumber_calc_list.append(wavenumber_calc)
         woutrange_list.append(woutrange)
 
-    return wavenumber_list, wavenumber_calc_list, woutrange_list, i_ranges
+    if len(wavenumber_list) == 0:
+        raise ValueError(
+            "No lines overlap the requested wavenumber range "
+            f"[{wavenum_min}-{wavenum_max} cm-1] on this (sparse) grid"
+        )
+
+    return wavenumber_list, wavenumber_calc_list, woutrange_list, i_ranges_filtered
 
 
 def _generate_broadening_range(wstep, truncation):
