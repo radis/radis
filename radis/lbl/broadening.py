@@ -69,6 +69,7 @@ from numpy import log as ln
 from numpy import pi, sin, sqrt, zeros, zeros_like
 
 import radis
+from radis.db.classes import is_atom
 from radis.db.references import doi
 from radis.lbl.base import BaseFactory
 from radis.misc.arrays import (  # add_at, #cython
@@ -3479,9 +3480,40 @@ class BroadenFactory(BaseFactory):
                 )
                 plt.legend()
 
+            # Computed accuracy criterion for the multi-grid stitching, run
+            # only for atomic spectra (where percent-level integrated
+            # intensities matter): flux conservation between the per-grid
+            # results (on their native grids) and the summed common grid.
+            # Costs a few trapezoid integrals over already-computed arrays.
+            int_native = 0.0
+            try:
+                molecule = self.input.molecule
+            except (KeyError, AttributeError):
+                molecule = ""
+            if is_atom(molecule or ""):
+                int_native = sum(
+                    float(np.trapezoid(a, w))
+                    for w_list, a_list in zip(wavenumber, abscoeff)
+                    for w, a in zip(w_list, a_list)
+                    if len(w) > 1
+                )
+
             # Sum over all grids
             wavenumber = w_common
             abscoeff = np.sum(abscoeff_common, axis=0)
+
+            if int_native > 0:
+                int_common = float(np.trapezoid(abscoeff, wavenumber))
+                rel_err = abs(int_common - int_native) / int_native
+                if rel_err > 0.01:
+                    self.warn(
+                        f"multi_sparse_grid stitching loses ~{rel_err:.1%} of the "
+                        "total flux when interpolating blocks onto the common "
+                        "grid. Integrated intensities may deviate at the percent "
+                        "level; for validation-grade accuracy set "
+                        "SPARSE_WAVERANGE='simple' or False.",
+                        "AccuracyWarning",
+                    )
 
         else:
 
