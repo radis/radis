@@ -22,11 +22,42 @@ from radis.misc.printer import printm
 from radis.spectrum.spectrum import Spectrum
 from radis.test.utils import setup_test_line_databases
 
+
+@pytest.fixture
+def legacy_sparse_waverange():
+    """Run the test with SPARSE_WAVERANGE='simple'.
+
+    For tests that predate multi_sparse_grid and use parameters incompatible
+    with it (neighbour_lines > 0, optimization='simple', ...).
+    """
+    import radis
+
+    init = radis.config["SPARSE_WAVERANGE"]
+    radis.config["SPARSE_WAVERANGE"] = "simple"
+    yield
+    radis.config["SPARSE_WAVERANGE"] = init
+
+
+@pytest.fixture
+def no_sparse_waverange():
+    """Run the test with SPARSE_WAVERANGE=False.
+
+    For tests using features not implemented with any sparse grid
+    (e.g. pseudo_continuum_threshold > 0).
+    """
+    import radis
+
+    init = radis.config["SPARSE_WAVERANGE"]
+    radis.config["SPARSE_WAVERANGE"] = False
+    yield
+    radis.config["SPARSE_WAVERANGE"] = init
+
 # pytestmark = pytest.mark.random_order(disabled=True)
 
 
 @pytest.mark.fast
 @pytest.mark.needs_connection
+@pytest.mark.usefixtures("legacy_sparse_waverange")
 def test_broadening_vs_hapi(rtol=1e-2, verbose=True, plot=False, *args, **kwargs):
     """
     Test broadening against HAPI and tabulated data
@@ -223,6 +254,7 @@ def test_broadening_methods_different_conditions(
 
 
 @pytest.mark.fast
+@pytest.mark.usefixtures("legacy_sparse_waverange")
 def test_broadening_methods_different_wstep(verbose=True, plot=False, *args, **kwargs):
     """
     Test direct Voigt broadening vs convolution of Gaussian x Lorentzian
@@ -294,6 +326,7 @@ def test_broadening_methods_different_wstep(verbose=True, plot=False, *args, **k
 
 
 @pytest.mark.fast
+@pytest.mark.usefixtures("legacy_sparse_waverange")
 def test_broadening_LDM(verbose=True, plot=False, *args, **kwargs):
     """
     Test use of lineshape template for broadening calculation.
@@ -373,6 +406,7 @@ def test_broadening_LDM(verbose=True, plot=False, *args, **kwargs):
 
 
 @pytest.mark.fast
+@pytest.mark.usefixtures("legacy_sparse_waverange")
 def test_broadening_LDM_FT(verbose=True, plot=False, *args, **kwargs):
     """
     Test use of LDM with and without Fourier Transform
@@ -446,6 +480,7 @@ def test_broadening_LDM_FT(verbose=True, plot=False, *args, **kwargs):
 
 
 # @pytest.mark.fast #not fast, Nicolas Minesi 08/04/2024
+@pytest.mark.usefixtures("legacy_sparse_waverange")
 def test_broadening_LDM_noneq(verbose=True, plot=False, *args, **kwargs):
     """
     Test Noneq version of LDM and makes sure it gives the same results as the eq
@@ -509,6 +544,7 @@ def test_broadening_LDM_noneq(verbose=True, plot=False, *args, **kwargs):
     assert res <= 1e-4
 
 
+@pytest.mark.usefixtures("legacy_sparse_waverange")
 def test_truncations_and_neighbour_lines(*args, **kwargs):
     """Test new truncations introduced in https://github.com/radis/radis/issues/340
 
@@ -516,14 +552,10 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
     More assertion could be added.
     """
     # TODO  . Check on databases with one line that truncation is achieved, etc.
-
-    # Run without multi_sparse_grid: at 20 bar the lines are broader than the
-    # finest multi-grid (40*wstep), where the multi-sparse grid is less accurate
-    # (see test_sparse.py for the validated regime of multi_sparse_grid)
-    import radis
-
-    init_config = radis.config["SPARSE_WAVERANGE"]
-    radis.config["SPARSE_WAVERANGE"] = "simple"
+    # (runs with SPARSE_WAVERANGE='simple' via the legacy_sparse_waverange fixture:
+    # at 20 bar the lines are broader than the finest multi-grid (40*wstep), where
+    # the multi-sparse grid is less accurate - see test_sparse.py for its validated
+    # regime)
 
     # %% Test truncation > lines
 
@@ -686,8 +718,6 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
     )
     assert s_lbl_voigt_trunc10.conditions["truncation"] == 300
 
-    radis.config["SPARSE_WAVERANGE"] = init_config
-
 
 @pytest.mark.fast
 def test_broadening_warnings(*args, **kwargs):
@@ -747,6 +777,7 @@ def test_broadening_warnings(*args, **kwargs):
 # @pytest.mark.needs_config_file
 # @pytest.mark.needs_db_HITEMP_CO2_DUNHAM
 @pytest.mark.deprecated
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_abscoeff_continuum(
     plot=False, verbose=2, warnings=True, threshold=0.1, *args, **kwargs
 ):
@@ -852,6 +883,7 @@ def test_abscoeff_continuum(
 # @pytest.mark.needs_config_file
 # @pytest.mark.needs_db_HITEMP_CO2_DUNHAM
 @pytest.mark.deprecated
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_noneq_continuum(plot=False, verbose=2, warnings=True, *args, **kwargs):
     """
     Test calculation with pseudo-continuum under nonequilibrium
@@ -944,6 +976,7 @@ def test_noneq_continuum(plot=False, verbose=2, warnings=True, *args, **kwargs):
     assert res < 5.2e-6
 
 
+@pytest.mark.usefixtures("legacy_sparse_waverange")
 def test_broadening_chunksize_eq(verbose=True, plot=False, *args, **kwargs):
     """
     Test equilibrium spectra with and without chunksize,
@@ -1008,6 +1041,7 @@ def test_broadening_chunksize_eq(verbose=True, plot=False, *args, **kwargs):
 
 
 # @pytest.mark.fast #not fast due to connection, Nicolas Minesi 08/04/2024
+@pytest.mark.usefixtures("legacy_sparse_waverange")
 def test_non_air_diluent(verbose=True, plot=False, *args, **kwargs):
     """Test collisional broadening by other species than air and self (resonant)
 
@@ -1073,6 +1107,7 @@ def test_non_air_diluent(verbose=True, plot=False, *args, **kwargs):
 
 
 # @pytest.mark.fast #not fast due to connection, Nicolas Minesi 08/04/2024
+@pytest.mark.usefixtures("legacy_sparse_waverange")
 def test_diluents_molefraction(verbose=True, plot=False, *args, **kwargs):
     """
     Assert an error is raised when Molefraction (molecule + diluent) < 1 or > 1
