@@ -96,7 +96,14 @@ except ImportError:  # if ran from here
 
 from radis.db.classes import is_atom, is_neutral
 from radis.misc.arrays import get_overlapping_ranges
-from radis.misc.basics import flatten, is_float, is_range, list_if_float, round_off
+from radis.misc.basics import (
+    as_1d_numpy,
+    flatten,
+    is_float,
+    is_range,
+    list_if_float,
+    round_off,
+)
 from radis.misc.utils import Default
 from radis.misc.warning import PerformanceWarning
 from radis.phys.constants import k_b
@@ -2192,8 +2199,16 @@ class SpectrumFactory(BandFactory):
             wstep_multigrid = np.array(
                 [self.params.wstep, 20 * self.params.wstep, 500 * self.params.wstep]
             )
+            # The finest grid computes the line centers, so its kernel
+            # half-width must cover a few HWHM of the broadest line (and at
+            # least 40*wstep); otherwise the peak spills onto coarser grids
+            # and is under-resolved there.
+            hwhm_max = 0.0
+            if "hwhm_voigt" in self.df1.columns:
+                hwhm_max = float(np.nanmax(as_1d_numpy(self.df1.hwhm_voigt)))
+            trunc0 = max(40 * self.params.wstep, 5 * hwhm_max)
             truncation_multigrid = np.array(
-                [40 * self.params.wstep, 1000 * self.params.wstep, truncation]
+                [trunc0, max(1000 * self.params.wstep, 2 * trunc0), truncation]
             )
             while truncation_multigrid[-2] > truncation_multigrid[-1]:
                 # 1st-before-last grid is wider than the last : remove last grid

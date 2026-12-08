@@ -101,6 +101,23 @@ atomic_broadening_coeff = {"H": 1.0, "He": 0.41336, "H2": 0.85}
 _as_1d_numpy = as_1d_numpy  # local alias used throughout this module
 
 
+def _interp_block(w_target, w_block, y_block):
+    """Interpolate one (wavenumber, abscoeff) block onto target points.
+
+    Uses PCHIP (shape-preserving cubic) when the block has 3+ points: much
+    more accurate than linear interpolation when the block was calculated on
+    a coarse grid, and without the overshoot of a plain cubic spline.
+    Falls back to linear interpolation for 1-2 point blocks.
+    Returns 0 outside the block range.
+    """
+    if len(w_block) > 2:
+        from scipy.interpolate import PchipInterpolator
+
+        y = PchipInterpolator(w_block, y_block, extrapolate=False)(w_target)
+        return np.nan_to_num(y, nan=0.0)
+    return np.interp(w_target, w_block, y_block, left=0, right=0)
+
+
 def doppler_broadening_HWHM(wav, molar_mass, Tgas):
     r"""Computes Gaussian (Doppler) broadening HWHM over all lines with [1]_,
     [2]_
@@ -3389,7 +3406,7 @@ class BroadenFactory(BaseFactory):
             # different ranges would otherwise produce grids that differ in
             # the last bits (breaking comparisons and block-edge masks)
             w_common = np.round(w_common / self.params.wstep) * self.params.wstep
-            # Create a common grid by linearly interpolating the absorption coefficient
+            # Create a common grid by interpolating the absorption coefficient
             # arrays to a set of wavenumber values that are evenly spaced between the
             # minimum and maximum wavenumber values
 
@@ -3416,16 +3433,14 @@ class BroadenFactory(BaseFactory):
                     # widen the mask by one grid point on each side: block edges
                     # and the common grid carry floating-point noise, so a
                     # common point sitting exactly on a block edge must not be
-                    # missed (np.interp gives 0 outside the block, so widening
-                    # is safe - neighbouring blocks cover those points)
+                    # missed (_interp_block gives 0 outside the block, so
+                    # widening is safe - neighbouring blocks cover those points)
                     imin = max(0, imin - 1)
                     imax = min(len(w_common) - 1, imax + 1)
-                    abscoeff_grid[imin : imax + 1] += np.interp(
+                    abscoeff_grid[imin : imax + 1] += _interp_block(
                         w_common[imin : imax + 1],
                         wavenumber[i][j],
                         abscoeff[i][j],
-                        left=0,
-                        right=0,
                     )
                     k += 2
                 abscoeff_common.append(abscoeff_grid)

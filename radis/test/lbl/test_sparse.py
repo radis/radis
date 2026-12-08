@@ -139,6 +139,44 @@ def test_sparse_waverange_single_mode():
         radis.config["SPARSE_WAVERANGE"] = init_config
 
 
+@pytest.mark.fast
+def test_sparse_multigrid_accuracy_high_pressure():
+    """multi_sparse_grid must stay close to the legacy single-grid calculation,
+    even at high pressure where lines are broad: the finest-grid kernel must
+    then cover the line centers (a few HWHM), not just 40*wstep."""
+    init_config = radis.config["SPARSE_WAVERANGE"]
+    try:
+        args = dict(
+            molecule="CO",
+            isotope="1,2,3",
+            wavenum_min=2100,
+            wavenum_max=2300,
+            pressure=20,  # bar: broad lines
+            mole_fraction=0.1,
+            path_length=1,
+            truncation=10,
+            neighbour_lines=0,
+            optimization=None,
+            broadening_method="voigt_poly",  # same lineshape for both
+            verbose=0,
+        )
+        radis.config["SPARSE_WAVERANGE"] = "multi_sparse_grid"
+        sf = SpectrumFactory(**args)
+        sf.load_databank("HITRAN-CO-TEST")
+        s_multi = sf.eq_spectrum(700)
+
+        radis.config["SPARSE_WAVERANGE"] = False
+        sf = SpectrumFactory(**args)
+        sf.load_databank("HITRAN-CO-TEST")
+        s_single = sf.eq_spectrum(700)
+
+        residual = get_residual(s_multi, s_single, "abscoeff")
+        print(f"residual multi vs single grid (20 bar): {residual:.2e}")
+        assert residual < 1e-3
+    finally:
+        radis.config["SPARSE_WAVERANGE"] = init_config
+
+
 if __name__ == "__main__":
     # save original config
     init_config0 = radis.config["SPARSE_WAVERANGE"]
