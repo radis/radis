@@ -517,6 +517,14 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
     """
     # TODO  . Check on databases with one line that truncation is achieved, etc.
 
+    # Run without multi_sparse_grid: at 20 bar the lines are broader than the
+    # finest multi-grid (40*wstep), where the multi-sparse grid is less accurate
+    # (see test_sparse.py for the validated regime of multi_sparse_grid)
+    import radis
+
+    init_config = radis.config["SPARSE_WAVERANGE"]
+    radis.config["SPARSE_WAVERANGE"] = "simple"
+
     # %% Test truncation > lines
 
     conditions = {
@@ -677,6 +685,8 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
         neighbour_lines=15,
     )
     assert s_lbl_voigt_trunc10.conditions["truncation"] == 300
+
+    radis.config["SPARSE_WAVERANGE"] = init_config
 
 
 @pytest.mark.fast

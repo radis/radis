@@ -293,52 +293,59 @@ def test_power_integral(verbose=True, warnings=True, *args, **kwargs):
 
     setup_test_line_databases()  # add HITRAN-CO-TEST in ~/radis.json if not there
 
-    sf = SpectrumFactory(
-        wavelength_min=4300,
-        wavelength_max=4666,
-        wstep=0.001,
-        cutoff=1e-30,
-        path_length=10,
-        mole_fraction=400e-6,
-        isotope=[1],
-        truncation=5,
-        verbose=verbose,
-    )
-    sf.warnings.update(
-        {
-            "MissingSelfBroadeningWarning": "ignore",
-            "OutOfRangeLinesWarning": "ignore",
-            "HighTemperatureWarning": "ignore",
-        }
-    )
-    sf.load_databank("HITRAN-CO-TEST", db_use_cached=True)
-    unit = "µW/sr/cm2"
-    T = 600
+    # Run without multi_sparse_grid: this dense, high-resolution spectrum is
+    # outside the validated regime of the multi-sparse grid (see test_sparse.py)
+    init_sparse = config["SPARSE_WAVERANGE"]
+    config["SPARSE_WAVERANGE"] = "simple"
+    try:
+        sf = SpectrumFactory(
+            wavelength_min=4300,
+            wavelength_max=4666,
+            wstep=0.001,
+            cutoff=1e-30,
+            path_length=10,
+            mole_fraction=400e-6,
+            isotope=[1],
+            truncation=5,
+            verbose=verbose,
+        )
+        sf.warnings.update(
+            {
+                "MissingSelfBroadeningWarning": "ignore",
+                "OutOfRangeLinesWarning": "ignore",
+                "HighTemperatureWarning": "ignore",
+            }
+        )
+        sf.load_databank("HITRAN-CO-TEST", db_use_cached=True)
+        unit = "µW/sr/cm2"
+        T = 600
 
-    # Calculate:
+        # Calculate:
 
-    # ... direct calculation of power integral with equilibrium code
-    Peq = sf.optically_thin_power(Tgas=T, unit=unit)
+        # ... direct calculation of power integral with equilibrium code
+        Peq = sf.optically_thin_power(Tgas=T, unit=unit)
 
-    # ... direct calculation of power integral with non equilibrium code
-    Pneq = sf.optically_thin_power(Tvib=T, Trot=T, unit=unit)
+        # ... direct calculation of power integral with non equilibrium code
+        Pneq = sf.optically_thin_power(Tvib=T, Trot=T, unit=unit)
 
-    # ... numerical integration of non equilibrium spectrum under optically thin
-    # ... conditions
-    sf.input.self_absorption = False
-    s = sf.non_eq_spectrum(T, T)
+        # ... numerical integration of non equilibrium spectrum under optically thin
+        # ... conditions
+        sf.input.self_absorption = False
+        s = sf.non_eq_spectrum(T, T)
 
-    assert s.conditions["self_absorption"] == False
+        assert s.conditions["self_absorption"] == False
 
-    # Compare
-    err = abs(Peq - s.get_power(unit=unit)) / Peq
-    if verbose:
-        printm(f"Emission integral:\t{Peq:.4g}", unit)
-        printm(f"Emission (noneq code):\t{Pneq:.4g}", unit)
-        printm(f"Integrated spectrum:\t{s.get_power(unit=unit):.4g}", unit)
-        printm(f"Error: {err * 100:.2f}%")
+        # Compare
+        err = abs(Peq - s.get_power(unit=unit)) / Peq
+        if verbose:
+            printm(f"Emission integral:\t{Peq:.4g}", unit)
+            printm(f"Emission (noneq code):\t{Pneq:.4g}", unit)
+            printm(f"Integrated spectrum:\t{s.get_power(unit=unit):.4g}", unit)
+            printm(f"Error: {err * 100:.2f}%")
 
-    assert err < 0.005
+        assert err < 0.005
+    finally:
+        config["SPARSE_WAVERANGE"] = init_sparse
 
 
 @pytest.mark.fast
@@ -608,37 +615,44 @@ def test_all_spectrum_using_wstep_auto(verbose=True, plot=False, *args, **kwargs
     """Checks all methods to calculate Spectrum works with "auto" mode"""
     Tgas = 1000
 
-    sf = SpectrumFactory(
-        wavelength_min=4165,
-        wavelength_max=4200,
-        mole_fraction=1,
-        path_length=0.3,
-        cutoff=1e-23,
-        molecule="CO2",
-        isotope=1,
-        wstep="auto",
-        optimization=None,
-        verbose=verbose,
-    )
-    sf.warnings["MissingSelfBroadeningWarning"] = "ignore"
-    sf.warnings["NegativeEnergiesWarning"] = "ignore"
-    sf.warnings["HighTemperatureWarning"] = "ignore"
-    sf.load_databank("HITRAN-CO2-TEST")
+    # eq_bands / non_eq_bands are not implemented with multi_sparse_grid:
+    # run this test without multisparse
+    init_sparse = config["SPARSE_WAVERANGE"]
+    config["SPARSE_WAVERANGE"] = False
+    try:
+        sf = SpectrumFactory(
+            wavelength_min=4165,
+            wavelength_max=4200,
+            mole_fraction=1,
+            path_length=0.3,
+            cutoff=1e-23,
+            molecule="CO2",
+            isotope=1,
+            wstep="auto",
+            optimization=None,
+            verbose=verbose,
+        )
+        sf.warnings["MissingSelfBroadeningWarning"] = "ignore"
+        sf.warnings["NegativeEnergiesWarning"] = "ignore"
+        sf.warnings["HighTemperatureWarning"] = "ignore"
+        sf.load_databank("HITRAN-CO2-TEST")
 
-    sf.eq_spectrum(Tgas)
-    wstep_1 = sf.params.wstep
+        sf.eq_spectrum(Tgas)
+        wstep_1 = sf.params.wstep
 
-    sf.non_eq_spectrum(Tvib=Tgas, Trot=Tgas)
-    wstep_2 = sf.params.wstep
+        sf.non_eq_spectrum(Tvib=Tgas, Trot=Tgas)
+        wstep_2 = sf.params.wstep
 
-    sf.eq_bands(Tgas)
-    wstep_3 = sf.params.wstep
+        sf.eq_bands(Tgas)
+        wstep_3 = sf.params.wstep
 
-    sf.non_eq_bands(Tvib=Tgas, Trot=Tgas)
-    wstep_4 = sf.params.wstep
+        sf.non_eq_bands(Tvib=Tgas, Trot=Tgas)
+        wstep_4 = sf.params.wstep
 
-    assert wstep_1 == wstep_2 == wstep_3 == wstep_4
-    assert sf._wstep == "auto"
+        assert wstep_1 == wstep_2 == wstep_3 == wstep_4
+        assert sf._wstep == "auto"
+    finally:
+        config["SPARSE_WAVERANGE"] = init_sparse
 
 
 @pytest.mark.skipif(isinstance(vaex, NotInstalled), reason="Vaex not available")

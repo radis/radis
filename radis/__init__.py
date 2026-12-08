@@ -52,14 +52,23 @@ class _LazyConfig(dict):
     def __init__(self):
         super().__init__()
         self._is_loaded = False
+        self._user_set = set()  # keys explicitly set by the user (~/radis.json or radis.config[...]=)
 
     def _ensure_loaded(self):
         if self._is_loaded:
             return
-        from .misc.config import get_config
+        from .misc.config import get_config, get_user_config
 
         super().update(get_config())
+        self._user_set = set(get_user_config().keys())
         self._is_loaded = True
+
+    def is_user_set(self, key):
+        """Return True if `key` was explicitly set by the user (config file or
+        ``radis.config[key] = value``), as opposed to coming from the shipped
+        ``default_radis.json``."""
+        self._ensure_loaded()
+        return key in self._user_set
 
     def __getitem__(self, key):
         self._ensure_loaded()
@@ -200,8 +209,11 @@ Parameters
 
     See more in :     :py:meth:`radis.lbl.broadening.BroadenFactory._check_accuracy`
 
-"SPARSE_WAVERANGE": "simple"
-    str: chooses the sparse-grid strategy used for calculations.
+"SPARSE_WAVERANGE": "multi_sparse_grid"
+    str: chooses the sparse-grid strategy used for calculations. Shipped default is
+    ``"multi_sparse_grid"``; incompatible legacy parameter combinations automatically
+    fall back to ``"simple"`` (unless the flag was set explicitly, in which case a
+    ``ValueError`` is raised).
     Accepted values are:
 
     - ``False``: disable sparse grids,

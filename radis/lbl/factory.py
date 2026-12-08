@@ -96,6 +96,7 @@ except ImportError:  # if ran from here
 
 from radis.db.classes import is_atom, is_neutral
 from radis.misc.arrays import get_overlapping_ranges
+from radis.misc.warning import PerformanceWarning
 from radis.misc.basics import flatten, is_float, is_range, list_if_float, round_off
 from radis.misc.utils import Default
 from radis.phys.constants import k_b
@@ -433,7 +434,7 @@ class SpectrumFactory(BandFactory):
         pseudo_continuum_threshold=0,
         self_absorption=True,
         chunksize=None,
-        optimization=None,
+        optimization=Default(None),
         folding_thresh=1e-6,
         zero_padding=-1,
         broadening_method="voigt_poly",
@@ -543,26 +544,78 @@ class SpectrumFactory(BandFactory):
                 "SPARSE_WAVERANGE must be False, 'simple', or 'multi_sparse_grid'."
             )
 
+        # whether `optimization` was explicitly given by the user (the default is
+        # now None, required by multi_sparse_grid, but legacy scripts relying on
+        # the former default "simple" should keep working)
+        optimization_is_default = isinstance(optimization, Default)
+        if optimization_is_default:
+            optimization = optimization.value
+
         ## Check incompatibility of multi_sparse_grid
         if sparse_waverange == "multi_sparse_grid":
-            note_for_error_message = """Default configuration for this mode: SPARSE_WAVERANGE='multi_sparse_grid', optimization=None, and broadening_method='voigt_poly'.
+            incompatible = (
+                (broadening_method != "voigt_poly")
+                or (optimization is not None)
+                or (neighbour_lines > 0)  # neighbour lines not implemented with multigrid
+                or (pseudo_continuum_threshold > 0)  # pseudo-continuum not implemented with sparse grids
+            )
+            if incompatible and not radis.config.is_user_set("SPARSE_WAVERANGE"):
+                # The flag comes from the shipped default (default_radis.json), not from
+                # an explicit user choice: fall back to the legacy sparse mode instead of
+                # failing, so that existing scripts keep working.
+                if pseudo_continuum_threshold > 0:
+                    # pseudo-continuum is not implemented with any sparse grid
+                    fallback = False
+                else:
+                    fallback = "simple"
+                warn(
+                    f"SPARSE_WAVERANGE='multi_sparse_grid' (default) is incompatible with "
+                    f"optimization={optimization!r} and broadening_method={broadening_method!r}; "
+                    f"falling back to SPARSE_WAVERANGE={fallback!r}. Set SPARSE_WAVERANGE explicitly "
+                    "in ~/radis.json or via radis.config['SPARSE_WAVERANGE'] to silence this "
+                    "warning (and to get a ValueError for explicit multi_sparse_grid requests).",
+                    PerformanceWarning,
+                )
+                sparse_waverange = fallback
+                if optimization_is_default and broadening_method != "voigt_poly":
+                    # legacy default was optimization="simple" (required for
+                    # broadening_method != 'voigt_poly'); restore it
+                    optimization = "simple"
+            elif incompatible:
+                note_for_error_message = """Default configuration for this mode: SPARSE_WAVERANGE='multi_sparse_grid', optimization=None, and broadening_method='voigt_poly'.
                 SPARSE_WAVERANGE can also be changed in your radis.json configuration file."""
-            if broadening_method != "voigt_poly":
-                raise ValueError(
-                    f"""multi_sparse_grid requires broadening_method='voigt_poly'.
+                if broadening_method != "voigt_poly":
+                    raise ValueError(
+                        f"""multi_sparse_grid requires broadening_method='voigt_poly'.
                     You used broadening_method='{broadening_method}'.
                     Please switch to 'voigt_poly' or set radis.config['SPARSE_WAVERANGE'] to 'simple' or False.
 
                     {note_for_error_message}"""
-                )
-            if optimization is not None:
-                raise ValueError(
-                    f"""multi_sparse_grid is only supported with optimization=None.
+                    )
+                if optimization is not None:
+                    raise ValueError(
+                        f"""multi_sparse_grid is only supported with optimization=None.
                     You used optimization='{optimization}'.
                     Please switch to optimization=None or set radis.config['SPARSE_WAVERANGE'] to 'simple' or False.
 
                     {note_for_error_message}"""
-                )
+                    )
+                if neighbour_lines > 0:
+                    raise ValueError(
+                        f"""multi_sparse_grid does not support neighbour_lines > 0.
+                    You used neighbour_lines={neighbour_lines}.
+                    Please switch to neighbour_lines=0 or set radis.config['SPARSE_WAVERANGE'] to 'simple' or False.
+
+                    {note_for_error_message}"""
+                    )
+                if pseudo_continuum_threshold > 0:
+                    raise ValueError(
+                        f"""multi_sparse_grid does not support pseudo_continuum_threshold > 0.
+                    You used pseudo_continuum_threshold={pseudo_continuum_threshold}.
+                    Please switch to pseudo_continuum_threshold=0 or set radis.config['SPARSE_WAVERANGE'] to False.
+
+                    {note_for_error_message}"""
+                    )
         # Now save sparse-grid state to sf.
         self.sparse_waverange = sparse_waverange
 
@@ -2078,6 +2131,54 @@ class SpectrumFactory(BandFactory):
 
         if self.sparse_waverange == "multi_sparse_grid":
             wstep_calc_narrow = self.params.wstep
+            if not radis.config.is_user_set("SPARSE_WAVERANGE") and (
+                self.params.pseudo_continuum_threshold > 0 or self.params.truncation is None
+            ):
+                # pseudo-continuum and full-range lineshape (truncation=None) are not
+                # implemented with sparse grids: disable sparse mode entirely unless
+                # multi_sparse_grid was requested explicitly
+                warn(
+                    "pseudo_continuum_threshold > 0 or truncation=None is not implemented "
+                    "with sparse wavenumber grids; disabling sparse grid "
+                    "(SPARSE_WAVERANGE=False). Set SPARSE_WAVERANGE explicitly to force it.",
+                    PerformanceWarning,
+                )
+                self.sparse_waverange = False
+            # Decide whether the multi-grid actually pays off. It needs either a
+            # sparse spectrum (few grid points per line) or a large kernel-size
+            # reduction (truncation >> 40*wstep, the finest grid half-width).
+            # Otherwise (dense spectrum on a coarse grid) the per-line
+            # optimization=None path of multi_sparse_grid is slower than the
+            # legacy LDM ("simple") mode -> fall back to it, unless the user
+            # explicitly requested multi_sparse_grid.
+            if not radis.config.is_user_set("SPARSE_WAVERANGE"):
+                n_lines = max(len(self.df1), 1)
+                dense_ratio = (
+                    (self.input.wavenum_max - self.input.wavenum_min)
+                    / self.params.wstep
+                ) / n_lines
+                trunc = self.params.truncation or 0
+                kernel_gain = (
+                    trunc / min(40 * self.params.wstep, trunc) if trunc else 1.0
+                )
+                neighbour = self.params.neighbour_lines > 0
+                if (dense_ratio < 1.0 and kernel_gain < 4.0) or neighbour:
+                    warn(
+                        "Spectrum is dense and the truncation width is small compared to "
+                        "the grid step (or neighbour_lines > 0): the multi-sparse grid "
+                        "would not speed up the calculation; falling back to the legacy "
+                        "single-grid mode. Set SPARSE_WAVERANGE explicitly to force "
+                        "multi_sparse_grid.",
+                        PerformanceWarning,
+                    )
+                    if neighbour:
+                        # neighbour_lines is not implemented with any sparse grid:
+                        # match the legacy fully-dense behavior
+                        self.sparse_waverange = False
+                    else:
+                        self.sparse_waverange = "simple"
+                        if self.params.optimization is None:
+                            self.params.optimization = "simple"
             # wstep_calc_coarse1 = wstep_calc_narrow * 10
             # wstep_calc_coarse2 = wstep_calc_narrow * 100
 
@@ -2860,16 +2961,13 @@ def _generate_wavenumber_range_sparse(
     # removed below (they calculate nothing on this grid; their contribution,
     # if any, is taken care of by a coarser grid with a wider lineshape).
     # Keep the line-range lists aligned with the kept blocks.
+    # scalar overlap test (equivalent to arange(...).size > 0, but without
+    # allocating an array per block):
     i_ranges_filtered = [
         (i_start, i_end)
         for i_start, i_end in i_ranges
-        if arange(
-            max(wavenum_min, line_positions.iloc[i_start] - lineshape_half_width),
-            min(wavenum_max, line_positions.iloc[i_end] + lineshape_half_width)
-            + wstep,
-            wstep,
-        ).size
-        > 0
+        if min(wavenum_max, line_positions.iloc[i_end] + lineshape_half_width) + wstep
+        > max(wavenum_min, line_positions.iloc[i_start] - lineshape_half_width)
     ]
 
     # Create wavenumber arrays for each block of lines

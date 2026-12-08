@@ -91,6 +91,8 @@ def test_sparse_with_optimization_raises_error():
 
     init_config = radis.config["SPARSE_WAVERANGE"]
     radis.config["SPARSE_WAVERANGE"] = "multi_sparse_grid"
+    # mark the flag as explicitly set, so the factory raises instead of falling back
+    radis.config._user_set.add("SPARSE_WAVERANGE")
 
     try:
         for optim in ["simple", "min-RMS"]:
@@ -110,6 +112,7 @@ def test_sparse_with_optimization_raises_error():
                 sf.fetch_databank("hitran")  # to avoid flake8 error in linting
     finally:
         radis.config["SPARSE_WAVERANGE"] = init_config
+        radis.config._user_set.discard("SPARSE_WAVERANGE")
 
 
 @pytest.mark.fast
