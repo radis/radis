@@ -1770,7 +1770,9 @@ class BaseFactory(DatabankLoader):
             branch_is_numeric = np.issubdtype(df.dtypes["branch"], np.number)
         except TypeError:
             try:
-                branch_is_numeric = np.issubdtype(np.dtype(str(df.dtypes["branch"])), np.number)
+                branch_is_numeric = np.issubdtype(
+                    np.dtype(str(df.dtypes["branch"])), np.number
+                )
             except TypeError:
                 branch_is_numeric = False
         if not branch_is_numeric:  # any type, float or int
@@ -2753,7 +2755,9 @@ class BaseFactory(DatabankLoader):
         # ----------------------------------------------------------------------
         # equilibrium: Boltzmann in any case
         df1["nu"] = (
-            as_1d_numpy(df1.gu) * exp(-hc_k * as_1d_numpy(df1.Eu) / Tgas) / self.Qgas(df1, Tgas)
+            as_1d_numpy(df1.gu)
+            * exp(-hc_k * as_1d_numpy(df1.Eu) / Tgas)
+            / self.Qgas(df1, Tgas)
         )
 
         assert "nu" in self.df1

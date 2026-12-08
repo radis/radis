@@ -2110,7 +2110,9 @@ class BroadenFactory(BaseFactory):
         # Vectorize the chunk of lines (make (1, N) row vectors)
         S = _as_1d_numpy(broadened_param).reshape((1, -1))
 
-        shifted_wavenum = _as_1d_numpy(shifted_wavenum).reshape((1, -1))  # make it a row vector
+        shifted_wavenum = _as_1d_numpy(shifted_wavenum).reshape(
+            (1, -1)
+        )  # make it a row vector
 
         # Get truncation array
         wbroad_centered = self.wbroad_centered  # size (B,)
@@ -2266,7 +2268,9 @@ class BroadenFactory(BaseFactory):
 
         # Vectorize the chunk of lines
         S = _as_1d_numpy(broadened_param).reshape((1, -1))
-        shifted_wavenum = _as_1d_numpy(shifted_wavenum).reshape((1, -1))  # make it a row vector
+        shifted_wavenum = _as_1d_numpy(shifted_wavenum).reshape(
+            (1, -1)
+        )  # make it a row vector
 
         # Get truncation array
         gridnb = wavenumber_group[0]
@@ -3077,7 +3081,9 @@ class BroadenFactory(BaseFactory):
                         # usually the bottleneck :
                         if wavenumber_group is None:
                             wavenumber, absorption = self._apply_lineshape(
-                                _as_1d_numpy(dg.S), line_profile, _as_1d_numpy(dg.shiftwav)
+                                _as_1d_numpy(dg.S),
+                                line_profile,
+                                _as_1d_numpy(dg.shiftwav),
                             )
                         else:
                             wavenumber, absorption = self._apply_lineshape_multigrid(
@@ -3293,10 +3299,14 @@ class BroadenFactory(BaseFactory):
                         line_profile = self._calc_lineshape(dg, wavenumber_group)
                         if wavenumber_group is None:
                             wavenumber, absorption = self._apply_lineshape(
-                                _as_1d_numpy(dg.S), line_profile, _as_1d_numpy(dg.shiftwav)
+                                _as_1d_numpy(dg.S),
+                                line_profile,
+                                _as_1d_numpy(dg.shiftwav),
                             )
                             _, emission = self._apply_lineshape(
-                                _as_1d_numpy(dg.Ei), line_profile, _as_1d_numpy(dg.shiftwav)
+                                _as_1d_numpy(dg.Ei),
+                                line_profile,
+                                _as_1d_numpy(dg.shiftwav),
                             )
                         else:
                             wavenumber, absorption = self._apply_lineshape_multigrid(

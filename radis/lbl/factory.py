@@ -2952,12 +2952,8 @@ def _generate_wavenumber_range_sparse(
 
     # Create wavenumber arrays for each block of lines
     for i_start, i_end in i_ranges_filtered:
-        wavenum_min_i = max(
-            wavenum_min, line_positions[i_start] - lineshape_half_width
-        )
-        wavenum_max_i = min(
-            wavenum_max, line_positions[i_end] + lineshape_half_width
-        )
+        wavenum_min_i = max(wavenum_min, line_positions[i_start] - lineshape_half_width)
+        wavenum_max_i = min(wavenum_max, line_positions[i_end] + lineshape_half_width)
 
         # Output range
         # generate the final vector of wavenumbers (shape M)
