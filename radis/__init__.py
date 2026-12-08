@@ -52,7 +52,9 @@ class _LazyConfig(dict):
     def __init__(self):
         super().__init__()
         self._is_loaded = False
-        self._user_set = set()  # keys explicitly set by the user (~/radis.json or radis.config[...]=)
+        self._user_set = (
+            set()
+        )  # keys explicitly set by the user (~/radis.json or radis.config[...]=)
 
     def _ensure_loaded(self):
         if self._is_loaded:

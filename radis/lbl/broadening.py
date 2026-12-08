@@ -2451,7 +2451,11 @@ class BroadenFactory(BaseFactory):
             c_minus = profile_S_T[:, max(center - 1, 0)]
             c_0 = profile_S_T[:, center]
             # guard tiny kernels (B < 3): the center+1 term does not exist
-            c_plus = profile_S_T[:, center + 1] if center + 1 < B else np.zeros(len(profile_S_T))
+            c_plus = (
+                profile_S_T[:, center + 1]
+                if center + 1 < B
+                else np.zeros(len(profile_S_T))
+            )
             np.add.at(
                 sumoflines_calc,
                 I_low_nearest_left + 1,

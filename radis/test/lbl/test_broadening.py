@@ -22,37 +22,9 @@ from radis.misc.printer import printm
 from radis.spectrum.spectrum import Spectrum
 from radis.test.utils import setup_test_line_databases
 
-
-@pytest.fixture
-def legacy_sparse_waverange():
-    """Run the test with SPARSE_WAVERANGE='simple'.
-
-    For tests that predate multi_sparse_grid and use parameters incompatible
-    with it (neighbour_lines > 0, optimization='simple', ...).
-    """
-    import radis
-
-    init = radis.config["SPARSE_WAVERANGE"]
-    radis.config["SPARSE_WAVERANGE"] = "simple"
-    yield
-    radis.config["SPARSE_WAVERANGE"] = init
-
-
-@pytest.fixture
-def no_sparse_waverange():
-    """Run the test with SPARSE_WAVERANGE=False.
-
-    For tests using features not implemented with any sparse grid
-    (e.g. pseudo_continuum_threshold > 0).
-    """
-    import radis
-
-    init = radis.config["SPARSE_WAVERANGE"]
-    radis.config["SPARSE_WAVERANGE"] = False
-    yield
-    radis.config["SPARSE_WAVERANGE"] = init
-
 # pytestmark = pytest.mark.random_order(disabled=True)
+# (fixtures legacy_sparse_waverange / no_sparse_waverange are defined in
+# radis/test/conftest.py)
 
 
 @pytest.mark.fast

@@ -536,7 +536,7 @@ class SpectrumFactory(BandFactory):
             )
             sparse_waverange = "simple"
 
-        if sparse_waverange in [False, "false", "False"]:
+        if sparse_waverange in [False, None, "false", "False"]:
             sparse_waverange = False
 
         if sparse_waverange not in [False, "simple", "multi_sparse_grid"]:
@@ -544,11 +544,9 @@ class SpectrumFactory(BandFactory):
                 "SPARSE_WAVERANGE must be False, 'simple', or 'multi_sparse_grid'."
             )
 
-        # whether `optimization` was explicitly given by the user (the default is
-        # now None, required by multi_sparse_grid, but legacy scripts relying on
-        # the former default "simple" should keep working)
-        optimization_is_default = isinstance(optimization, Default)
-        if optimization_is_default:
+        # resolve the Default sentinel: the default is now optimization=None
+        # (required by multi_sparse_grid)
+        if isinstance(optimization, Default):
             optimization = optimization.value
 
         ## Check incompatibility of multi_sparse_grid
@@ -556,32 +554,17 @@ class SpectrumFactory(BandFactory):
             incompatible = (
                 (broadening_method != "voigt_poly")
                 or (optimization is not None)
-                or (neighbour_lines > 0)  # neighbour lines not implemented with multigrid
-                or (pseudo_continuum_threshold > 0)  # pseudo-continuum not implemented with sparse grids
+                or (
+                    neighbour_lines > 0
+                )  # neighbour lines not implemented with multigrid
+                or (
+                    pseudo_continuum_threshold > 0
+                )  # pseudo-continuum not implemented with sparse grids
+                or (
+                    truncation is None
+                )  # full-range lineshape not implemented with multigrid
             )
-            if incompatible and not radis.config.is_user_set("SPARSE_WAVERANGE"):
-                # The flag comes from the shipped default (default_radis.json), not from
-                # an explicit user choice: fall back to the legacy sparse mode instead of
-                # failing, so that existing scripts keep working.
-                if pseudo_continuum_threshold > 0:
-                    # pseudo-continuum is not implemented with any sparse grid
-                    fallback = False
-                else:
-                    fallback = "simple"
-                warn(
-                    f"SPARSE_WAVERANGE='multi_sparse_grid' (default) is incompatible with "
-                    f"optimization={optimization!r} and broadening_method={broadening_method!r}; "
-                    f"falling back to SPARSE_WAVERANGE={fallback!r}. Set SPARSE_WAVERANGE explicitly "
-                    "in ~/radis.json or via radis.config['SPARSE_WAVERANGE'] to silence this "
-                    "warning (and to get a ValueError for explicit multi_sparse_grid requests).",
-                    PerformanceWarning,
-                )
-                sparse_waverange = fallback
-                if optimization_is_default and broadening_method != "voigt_poly":
-                    # legacy default was optimization="simple" (required for
-                    # broadening_method != 'voigt_poly'); restore it
-                    optimization = "simple"
-            elif incompatible:
+            if incompatible:
                 note_for_error_message = """Default configuration for this mode: SPARSE_WAVERANGE='multi_sparse_grid', optimization=None, and broadening_method='voigt_poly'.
                 SPARSE_WAVERANGE can also be changed in your radis.json configuration file."""
                 if broadening_method != "voigt_poly":
@@ -613,6 +596,14 @@ class SpectrumFactory(BandFactory):
                         f"""multi_sparse_grid does not support pseudo_continuum_threshold > 0.
                     You used pseudo_continuum_threshold={pseudo_continuum_threshold}.
                     Please switch to pseudo_continuum_threshold=0 or set radis.config['SPARSE_WAVERANGE'] to False.
+
+                    {note_for_error_message}"""
+                    )
+                if truncation is None:
+                    raise ValueError(
+                        f"""multi_sparse_grid does not support truncation=None (lineshape computed on the full spectral range).
+                    You used truncation=None.
+                    Please use a truncation > 0 or set radis.config['SPARSE_WAVERANGE'] to 'simple' or False.
 
                     {note_for_error_message}"""
                     )
@@ -2131,26 +2122,15 @@ class SpectrumFactory(BandFactory):
 
         if self.sparse_waverange == "multi_sparse_grid":
             wstep_calc_narrow = self.params.wstep
-            if not radis.config.is_user_set("SPARSE_WAVERANGE") and (
-                self.params.pseudo_continuum_threshold > 0 or self.params.truncation is None
-            ):
-                # pseudo-continuum and full-range lineshape (truncation=None) are not
-                # implemented with sparse grids: disable sparse mode entirely unless
-                # multi_sparse_grid was requested explicitly
-                warn(
-                    "pseudo_continuum_threshold > 0 or truncation=None is not implemented "
-                    "with sparse wavenumber grids; disabling sparse grid "
-                    "(SPARSE_WAVERANGE=False). Set SPARSE_WAVERANGE explicitly to force it.",
-                    PerformanceWarning,
-                )
-                self.sparse_waverange = False
+
             # Decide whether the multi-grid actually pays off. It needs either a
             # sparse spectrum (few grid points per line) or a large kernel-size
             # reduction (truncation >> 40*wstep, the finest grid half-width).
             # Otherwise (dense spectrum on a coarse grid) the per-line
             # optimization=None path of multi_sparse_grid is slower than the
-            # legacy LDM ("simple") mode -> fall back to it, unless the user
-            # explicitly requested multi_sparse_grid.
+            # legacy LDM ("simple") mode. Never switch mode silently: just warn
+            # the user about the better configuration (only when multi_sparse_grid
+            # comes from the shipped default, not from an explicit user choice).
             if not radis.config.is_user_set("SPARSE_WAVERANGE"):
                 n_lines = max(len(self.df1), 1)
                 dense_ratio = (
@@ -2166,21 +2146,10 @@ class SpectrumFactory(BandFactory):
                     warn(
                         "Spectrum is dense and the truncation width is small compared to "
                         "the grid step (or neighbour_lines > 0): the multi-sparse grid "
-                        "would not speed up the calculation; falling back to the legacy "
-                        "single-grid mode. Set SPARSE_WAVERANGE explicitly to force "
-                        "multi_sparse_grid.",
+                        "would not speed up the calculation; for speed gain you should fall back to the legacy "
+                        "single-grid mode with `radis.config['SPARSE_WAVERANGE']='simple' or `radis.config['SPARSE_WAVERANGE']=None`",
                         PerformanceWarning,
                     )
-                    if neighbour:
-                        # neighbour_lines is not implemented with any sparse grid:
-                        # match the legacy fully-dense behavior
-                        self.sparse_waverange = False
-                    else:
-                        self.sparse_waverange = "simple"
-                        if self.params.optimization is None:
-                            self.params.optimization = "simple"
-            # wstep_calc_coarse1 = wstep_calc_narrow * 10
-            # wstep_calc_coarse2 = wstep_calc_narrow * 100
 
         truncation = self.params.truncation
         neighbour_lines = self.params.neighbour_lines

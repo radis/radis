@@ -31,6 +31,7 @@ from radis.misc.printer import printm
 
 
 @pytest.mark.needs_connection
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_plot_all_CO2_bandheads(verbose=True, plot=False, *args, **kwargs):
     """In this test we use the :meth:`~radis.lbl.bands.BandFactory.non_eq_bands`
     method to calculate separately all vibrational bands of CO2, and compare

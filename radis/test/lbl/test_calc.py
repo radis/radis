@@ -58,6 +58,7 @@ def test_sPlanck_conversions(verbose=True, *args, **kwargs):
 # @pytest.mark.needs_config_file
 # @pytest.mark.needs_db_HITEMP_CO2_DUNHAM
 @pytest.mark.needs_connection
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_calc_spectrum(verbose=True, plot=False, warnings=True, *args, **kwargs):
     """Basic example, used as a non-regression test.
 
@@ -250,6 +251,7 @@ def test_calc_spectrum(verbose=True, plot=False, warnings=True, *args, **kwargs)
 
 # @pytest.mark.needs_db_CDSD_HITEMP_PCN
 @pytest.mark.needs_connection
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_calc_spectrum_overpopulations(
     verbose=True, plot=False, warnings=True, *args, **kwargs
 ):

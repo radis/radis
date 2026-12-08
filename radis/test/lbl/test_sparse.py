@@ -58,7 +58,9 @@ def test_sparse_vs_regular_methods(plot=False):
                     # for optim in ["simple", "min-RMS"]:
                     # NOW compute a Spectrum
                     sf = SpectrumFactory(
-                        **sf_args, optimization=optim, broadening_method=broadening_method
+                        **sf_args,
+                        optimization=optim,
+                        broadening_method=broadening_method,
                     )
                     # sf.fetch_databank("hitran")
                     sf.load_databank("HITRAN-CO-TEST")
