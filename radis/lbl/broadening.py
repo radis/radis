@@ -79,7 +79,7 @@ from radis.misc.arrays import (  # add_at, #cython
     sparse_add_at,
 )
 
-from ..misc.basics import is_float
+from ..misc.basics import as_1d_numpy, is_float
 from ..misc.debug import printdbg
 from ..misc.plot import fix_style, set_style
 from ..misc.progress_bar import ProgressBar
@@ -96,6 +96,9 @@ except ImportError:
 # %% Broadening functions
 
 atomic_broadening_coeff = {"H": 1.0, "He": 0.41336, "H2": 0.85}
+
+
+_as_1d_numpy = as_1d_numpy  # local alias used throughout this module
 
 
 def doppler_broadening_HWHM(wav, molar_mass, Tgas):
@@ -1488,16 +1491,9 @@ class BroadenFactory(BaseFactory):
         # Get collisional broadening HWHM
         gamma_lb = dg.hwhm_lorentz
 
-        # Prepare vectorized operations:
-        try:  # make it a (1, N) row vector
-            if isinstance(gamma_lb, np.ndarray) or self.dataframe_type == "pandas":
-                gamma_lb = gamma_lb.values.reshape((1, -1))
-            elif self.dataframe_type == "vaex":
-                gamma_lb = gamma_lb.to_numpy().reshape((1, -1))
-        except (
-            AttributeError
-        ):  # probably not a dataframe: assert there is one line only.
-            assert type(gamma_lb) is np.float64
+        # Prepare vectorized operations: make it a (1, N) row vector
+        # (a scalar, e.g. from a single-line dataframe row, becomes (1, 1))
+        gamma_lb = _as_1d_numpy(gamma_lb).reshape((1, -1))
 
         # Calculate broadening for all lines
         # -------
@@ -1557,16 +1553,9 @@ class BroadenFactory(BaseFactory):
         # ... use the CGS nomenclature (reminder: dg.molar_mass in g/mol)
         gamma_db = dg.hwhm_gauss
 
-        # Prepare vectorized operations:
-        try:  # make it a (1,N) row vector
-            if self.dataframe_type == "pandas":
-                gamma_db = gamma_db.values.reshape((1, -1))
-            elif self.dataframe_type == "vaex":
-                gamma_db = gamma_db.to_numpy().reshape((1, -1))
-        except (
-            AttributeError
-        ):  # probably not a dataframe: assert there is one line only.
-            assert type(gamma_db) is np.float64
+        # Prepare vectorized operations: make it a (1,N) row vector
+        # (a scalar, e.g. from a single-line dataframe row, becomes (1, 1))
+        gamma_db = _as_1d_numpy(gamma_db).reshape((1, -1))
 
         # Calculate broadening for all lines
         # -------
@@ -1644,19 +1633,9 @@ class BroadenFactory(BaseFactory):
         hwhm_voigt = dg.hwhm_voigt
 
         # Prepare vectorized operations: make (1, N) row vectors
-        try:
-            if self.dataframe_type == "pandas":
-                hwhm_lorentz = hwhm_lorentz.values.reshape((1, -1))
-                hwhm_voigt = hwhm_voigt.values.reshape((1, -1))
-            elif self.dataframe_type == "vaex":
-                hwhm_lorentz = hwhm_lorentz.to_numpy().reshape((1, -1))
-                hwhm_voigt = hwhm_voigt.to_numpy().reshape((1, -1))
-        except (
-            AttributeError
-        ):  # probably not a dataframe: assert there is one line only.
-            if self.dataframe_type == "pandas":
-                assert type(hwhm_lorentz) is np.float64
-                assert type(hwhm_voigt) is np.float64
+        # (a scalar, e.g. from a single-line dataframe row, becomes (1, 1))
+        hwhm_lorentz = _as_1d_numpy(hwhm_lorentz).reshape((1, -1))
+        hwhm_voigt = _as_1d_numpy(hwhm_voigt).reshape((1, -1))
 
         # Calculate broadening for all lines
         # ----------------------------------
@@ -1742,16 +1721,10 @@ class BroadenFactory(BaseFactory):
 
         shifted_wavenum = dg.shiftwav
 
-        try:  # make it a row vector
-            if self.dataframe_type == "pandas":
-                shifted_wavenum = shifted_wavenum.values.reshape((1, -1))
-                N = len(dg)
-            elif self.dataframe_type == "vaex":
-                shifted_wavenum = shifted_wavenum.to_numpy().reshape((1, -1))
-                N = len(dg)
-        except AttributeError:  # probably not a dataframe: one line only.
-            assert type(shifted_wavenum) is np.float64
-            N = 1
+        # make it a (1, N) row vector (a scalar, e.g. from a single-line
+        # dataframe row, becomes (1, 1) and N = 1)
+        shifted_wavenum = _as_1d_numpy(shifted_wavenum).reshape((1, -1))
+        N = shifted_wavenum.shape[1]
 
         # matrix of absorption (shape W * N)
         # ... @dev : this is a memory bottleneck
@@ -1868,12 +1841,9 @@ class BroadenFactory(BaseFactory):
         log_pL = self.params.dxL  # LDM user params
         log_pG = self.params.dxG  # LDM user params
 
-        if self.dataframe_type == "pandas":
-            wL_dat = df.hwhm_lorentz.values * 2.000  # FWHM
-            wG_dat = df.hwhm_gauss.values * 2.000  # FWHM
-        elif self.dataframe_type == "vaex":
-            wL_dat = df.hwhm_lorentz * 2.000  # FWHM
-            wG_dat = df.hwhm_gauss * 2.000  # FWHM
+        # FWHM of each line (numpy array; works for both pandas and vaex)
+        wL_dat = _as_1d_numpy(df.hwhm_lorentz) * 2.000
+        wG_dat = _as_1d_numpy(df.hwhm_gauss) * 2.000
 
         wL = _init_w_axis(wL_dat, log_pL)  # FWHM
         self.NwL = len(wL)
@@ -2137,15 +2107,10 @@ class BroadenFactory(BaseFactory):
         )  # calculation vector (shape W + space B on sides)
         woutrange = self.woutrange
 
-        # Vectorize the chunk of lines
-        if isinstance(broadened_param, np.ndarray):
-            S = broadened_param.reshape((1, -1))
-        elif self.dataframe_type == "vaex":
-            S = broadened_param.to_numpy().reshape((1, -1))
-        else:
-            raise NotImplementedError
+        # Vectorize the chunk of lines (make (1, N) row vectors)
+        S = _as_1d_numpy(broadened_param).reshape((1, -1))
 
-        shifted_wavenum = shifted_wavenum.reshape((1, -1))  # make it a row vector
+        shifted_wavenum = _as_1d_numpy(shifted_wavenum).reshape((1, -1))  # make it a row vector
 
         # Get truncation array
         wbroad_centered = self.wbroad_centered  # size (B,)
@@ -2300,8 +2265,8 @@ class BroadenFactory(BaseFactory):
             woutrange = woutrange[gridnb][groupnb]
 
         # Vectorize the chunk of lines
-        S = broadened_param.reshape((1, -1))
-        shifted_wavenum = shifted_wavenum.reshape((1, -1))  # make it a row vector
+        S = _as_1d_numpy(broadened_param).reshape((1, -1))
+        shifted_wavenum = _as_1d_numpy(shifted_wavenum).reshape((1, -1))  # make it a row vector
 
         # Get truncation array
         gridnb = wavenumber_group[0]
@@ -2627,15 +2592,9 @@ class BroadenFactory(BaseFactory):
         # LDM : Next calculate how the line is distributed over the 2x2x2 bins.
         ki0, ki1, tvi = self._get_indices(shifted_wavenum, wavenumber_calc)
 
-        if self.dataframe_type == "vaex":
-            # TODO : check memory usage & if there is no other implementation without numpy conversion
-            wG_dat = wG_dat.to_numpy()
-            wL_dat = wL_dat.to_numpy()
-            li0, li1, tGi = self._get_indices(np.log(wG_dat), np.log(wG))
-            mi0, mi1, tLi = self._get_indices(np.log(wL_dat), np.log(wL))
-        elif self.dataframe_type == "pandas":
-            li0, li1, tGi = self._get_indices(np.log(wG_dat), np.log(wG))
-            mi0, mi1, tLi = self._get_indices(np.log(wL_dat), np.log(wL))
+        # wG_dat / wL_dat are already numpy arrays (see above)
+        li0, li1, tGi = self._get_indices(np.log(wG_dat), np.log(wG))
+        mi0, mi1, tLi = self._get_indices(np.log(wL_dat), np.log(wL))
         # Next assign simple weights:
         if optimization == "min-RMS":
 
@@ -3029,13 +2988,13 @@ class BroadenFactory(BaseFactory):
                     # usually the bottleneck :
                     if wavenumber_group is None:
                         wavenumber, abscoeff = self._apply_lineshape(
-                            df.S.values, line_profile, df.shiftwav.values
+                            _as_1d_numpy(df.S), line_profile, _as_1d_numpy(df.shiftwav)
                         )
                     else:
                         wavenumber, abscoeff = self._apply_lineshape_multigrid(
-                            df.S.values,
+                            _as_1d_numpy(df.S),
                             line_profile,
-                            df.shiftwav.values,
+                            _as_1d_numpy(df.shiftwav),
                             wavenumber_group,
                         )
                 elif optimization in ("simple", "min-RMS"):
@@ -3056,9 +3015,9 @@ class BroadenFactory(BaseFactory):
                         )
 
                     wavenumber, abscoeff = self._apply_lineshape_LDM(
-                        df.S.values,
+                        _as_1d_numpy(df.S),
                         line_profile_LDM,
-                        df.shiftwav.values,
+                        _as_1d_numpy(df.shiftwav),
                         wL,
                         wG,
                         wL_dat,
@@ -3118,13 +3077,13 @@ class BroadenFactory(BaseFactory):
                         # usually the bottleneck :
                         if wavenumber_group is None:
                             wavenumber, absorption = self._apply_lineshape(
-                                dg.S.values, line_profile, dg.shiftwav.values
+                                _as_1d_numpy(dg.S), line_profile, _as_1d_numpy(dg.shiftwav)
                             )
                         else:
                             wavenumber, absorption = self._apply_lineshape_multigrid(
-                                dg.S.values,
+                                _as_1d_numpy(dg.S),
                                 line_profile,
-                                dg.shiftwav.values,
+                                _as_1d_numpy(dg.shiftwav),
                                 wavenumber_group,
                             )
                         abscoeff += absorption
@@ -3156,9 +3115,9 @@ class BroadenFactory(BaseFactory):
                             dg, wavenumber_group=wavenumber_group
                         )
                         wavenumber, absorption = self._apply_lineshape_LDM(
-                            dg.S.values,
+                            _as_1d_numpy(dg.S),
                             line_profile_LDM,
-                            dg.shiftwav.values,
+                            _as_1d_numpy(dg.shiftwav),
                             wL_i,
                             wG_i,
                             wL_dat_i,
@@ -3245,9 +3204,9 @@ class BroadenFactory(BaseFactory):
                         f"Estimated time for calculating broadening: {estimated_time:.2f}s on 1 CPU"
                     )
                 wavenumber, abscoeff = self._apply_lineshape_LDM(
-                    df.S.values,
+                    _as_1d_numpy(df.S),
                     line_profile_LDM,
-                    df.shiftwav.values,
+                    _as_1d_numpy(df.shiftwav),
                     wL,
                     wG,
                     wL_dat,
@@ -3256,9 +3215,9 @@ class BroadenFactory(BaseFactory):
                     wavenumber_group,
                 )
                 _, emisscoeff = self._apply_lineshape_LDM(
-                    df.Ei.values,
+                    _as_1d_numpy(df.Ei),
                     line_profile_LDM,
-                    df.shiftwav.values,
+                    _as_1d_numpy(df.shiftwav),
                     wL,
                     wG,
                     wL_dat,
@@ -3299,22 +3258,22 @@ class BroadenFactory(BaseFactory):
                     # usually the bottleneck :
                     if wavenumber_group is None:
                         wavenumber, abscoeff = self._apply_lineshape(
-                            df.S.values, line_profile, df.shiftwav.values
+                            _as_1d_numpy(df.S), line_profile, _as_1d_numpy(df.shiftwav)
                         )
                         _, emisscoeff = self._apply_lineshape(
-                            df.Ei.values, line_profile, df.shiftwav.values
+                            _as_1d_numpy(df.Ei), line_profile, _as_1d_numpy(df.shiftwav)
                         )
                     else:
                         wavenumber, abscoeff = self._apply_lineshape_multigrid(
-                            df.S.values,
+                            _as_1d_numpy(df.S),
                             line_profile,
-                            df.shiftwav.values,
+                            _as_1d_numpy(df.shiftwav),
                             wavenumber_group,
                         )
                         _, emisscoeff = self._apply_lineshape_multigrid(
-                            df.Ei.values,
+                            _as_1d_numpy(df.Ei),
                             line_profile,
-                            df.shiftwav.values,
+                            _as_1d_numpy(df.shiftwav),
                             wavenumber_group,
                         )
 
@@ -3334,22 +3293,22 @@ class BroadenFactory(BaseFactory):
                         line_profile = self._calc_lineshape(dg, wavenumber_group)
                         if wavenumber_group is None:
                             wavenumber, absorption = self._apply_lineshape(
-                                dg.S.values, line_profile, dg.shiftwav.values
+                                _as_1d_numpy(dg.S), line_profile, _as_1d_numpy(dg.shiftwav)
                             )
                             _, emission = self._apply_lineshape(
-                                dg.Ei.values, line_profile, dg.shiftwav.values
+                                _as_1d_numpy(dg.Ei), line_profile, _as_1d_numpy(dg.shiftwav)
                             )
                         else:
                             wavenumber, absorption = self._apply_lineshape_multigrid(
-                                dg.S.values,
+                                _as_1d_numpy(dg.S),
                                 line_profile,
-                                dg.shiftwav.values,
+                                _as_1d_numpy(dg.shiftwav),
                                 wavenumber_group,
                             )
                             _, emission = self._apply_lineshape_multigrid(
-                                dg.Ei.values,
+                                _as_1d_numpy(dg.Ei),
                                 line_profile,
-                                dg.shiftwav.values,
+                                _as_1d_numpy(dg.shiftwav),
                                 wavenumber_group,
                             )
                         abscoeff += absorption  #
@@ -3415,6 +3374,11 @@ class BroadenFactory(BaseFactory):
                 self.params.wstep,
                 self.params.neighbour_lines,
             )
+            # snap to the wstep lattice: arange() accumulates floating-point
+            # noise that depends on wavenum_min, so two calculations over
+            # different ranges would otherwise produce grids that differ in
+            # the last bits (breaking comparisons and block-edge masks)
+            w_common = np.round(w_common / self.params.wstep) * self.params.wstep
             # Create a common grid by linearly interpolating the absorption coefficient
             # arrays to a set of wavenumber values that are evenly spaced between the
             # minimum and maximum wavenumber values
@@ -3439,6 +3403,13 @@ class BroadenFactory(BaseFactory):
                 # Loop over all groups:
                 for j in range(len(wavenumber[i])):
                     imin, imax = id_start_end[k : k + 2]
+                    # widen the mask by one grid point on each side: block edges
+                    # and the common grid carry floating-point noise, so a
+                    # common point sitting exactly on a block edge must not be
+                    # missed (np.interp gives 0 outside the block, so widening
+                    # is safe - neighbouring blocks cover those points)
+                    imin = max(0, imin - 1)
+                    imax = min(len(w_common) - 1, imax + 1)
                     abscoeff_grid[imin : imax + 1] += np.interp(
                         w_common[imin : imax + 1],
                         wavenumber[i][j],
@@ -3624,6 +3595,11 @@ class BroadenFactory(BaseFactory):
                 self.params.wstep,
                 self.params.neighbour_lines,
             )
+            # snap to the wstep lattice: arange() accumulates floating-point
+            # noise that depends on wavenum_min, so two calculations over
+            # different ranges would otherwise produce grids that differ in
+            # the last bits (breaking comparisons and block-edge masks)
+            w_common = np.round(w_common / self.params.wstep) * self.params.wstep
             # Create a common grid by linearly interpolating the absorption coefficient
             # arrays to a set of wavenumber values that are evenly spaced between the
             # minimum and maximum wavenumber values
@@ -3776,8 +3752,13 @@ class BroadenFactory(BaseFactory):
                 wavenumber_j = []
                 abscoeff_j = []
                 for wavenumber_group_i, lines_range_i in enumerate(grid_ranges):
+                    if self.dataframe_type == "vaex":
+                        # vaex dataframes have no .iloc; use slicing instead
+                        df_group = df[lines_range_i[0] : lines_range_i[-1] + 1]
+                    else:
+                        df_group = df.iloc[lines_range_i[0] : lines_range_i[-1] + 1]
                     wavenumber_i, abscoeff_i = self._broaden_lines(
-                        df.iloc[lines_range_i[0] : lines_range_i[-1] + 1],
+                        df_group,
                         (grid_number_j, wavenumber_group_i),
                     )
                     wavenumber_j.append(wavenumber_i)
@@ -3856,8 +3837,13 @@ class BroadenFactory(BaseFactory):
                 abscoeff_j = []
                 emisscoeff_j = []
                 for wavenumber_group_i, lines_range_i in enumerate(grid_ranges):
+                    if self.dataframe_type == "vaex":
+                        # vaex dataframes have no .iloc; use slicing instead
+                        df_group = df[lines_range_i[0] : lines_range_i[-1] + 1]
+                    else:
+                        df_group = df.iloc[lines_range_i[0] : lines_range_i[-1] + 1]
                     wavenumber_i, abscoeff_i, emisscoeff_i = self._broaden_lines_noneq(
-                        df=df.iloc[lines_range_i[0] : lines_range_i[-1] + 1],
+                        df=df_group,
                         wavenumber_group=(grid_number_j, wavenumber_group_i),
                     )
                     wavenumber_j.append(wavenumber_i)
@@ -4183,15 +4169,10 @@ def project_lines_on_grid(df, wavenumber, wstep, dataframe_type="pandas"):
         ``wavenumber``. Size ``N``
     """
 
-    if dataframe_type == "pandas":
-        shiftwav = df.shiftwav.values  # cm-1  ,   size N (number of lines)
-        S = df.S.values  # cm/#  ~   cm-1/(#.cm-2)  ,   size N
-        wv = df.hwhm_voigt.values * 2  # HWHM > FWHM
-    elif dataframe_type == "vaex":
-        # TODO : check memory usage & if there is no other implementation without numpy conversion
-        shiftwav = df.shiftwav.to_numpy()  # cm-1  ,   size N (number of lines)
-        S = df.S.to_numpy()  # cm/#  ~   cm-1/(#.cm-2)  ,   size N
-        wv = df.hwhm_voigt.to_numpy() * 2  # HWHM > FWHM
+    # _as_1d_numpy works for both pandas and vaex columns
+    shiftwav = _as_1d_numpy(df.shiftwav)  # cm-1  ,   size N (number of lines)
+    S = _as_1d_numpy(df.S)  # cm/#  ~   cm-1/(#.cm-2)  ,   size N
+    wv = _as_1d_numpy(df.hwhm_voigt) * 2  # HWHM > FWHM
 
     # ... First get closest matching line (left, and right):
     iwav_on_grid_left = np.searchsorted(wavenumber, shiftwav.T, side="left").ravel() - 1
@@ -4338,17 +4319,11 @@ def project_lines_on_grid_noneq(df, wavenumber, wstep, dataframe_type="pandas"):
     be recomputed from the linestrength).
     """
 
-    if dataframe_type == "pandas":
-        shiftwav = df.shiftwav.values  # cm-1  ,   size N (number of lines)
-        S = df.S.values  # cm/#  ~   cm-1/(#.cm-2)  ,   size N
-        Ei = df.Ei.values  # mW/cm3/sr
-        wv = df.hwhm_voigt.values * 2  # HWHM > FWHM
-    elif dataframe_type == "vaex":
-        # TODO : check memory usage & if there is no other implementation without numpy conversion
-        shiftwav = df.shiftwav.to_numpy()  # cm-1  ,   size N (number of lines)
-        S = df.S.to_numpy()  # cm/#  ~   cm-1/(#.cm-2)  ,   size N
-        Ei = df.Ei.to_numpy()  # mW/cm3/sr
-        wv = df.hwhm_voigt.to_numpy() * 2  # HWHM > FWHM
+    # _as_1d_numpy works for both pandas and vaex columns
+    shiftwav = _as_1d_numpy(df.shiftwav)  # cm-1  ,   size N (number of lines)
+    S = _as_1d_numpy(df.S)  # cm/#  ~   cm-1/(#.cm-2)  ,   size N
+    Ei = _as_1d_numpy(df.Ei)  # mW/cm3/sr
+    wv = _as_1d_numpy(df.hwhm_voigt) * 2  # HWHM > FWHM
 
     # ... First get closest matching line (left, and right):
     iwav_on_grid_left = np.searchsorted(wavenumber, shiftwav.T, side="left").ravel() - 1

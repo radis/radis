@@ -59,6 +59,7 @@ from radis.lbl.labels import (
     vib_lvl_name_hitran_class1,
     vib_lvl_name_hitran_class5,
 )
+from radis.misc.basics import as_1d_numpy as _as_1d_numpy
 
 try:  # Proper import
     from .loader import KNOWN_DBFORMAT, KNOWN_LVLFORMAT
@@ -212,6 +213,12 @@ class BandFactory(BroadenFactory):
         # %% Make sure database is loaded
         if self.df0 is None:
             raise AttributeError("Load databank first (.load_databank())")
+
+        if self.sparse_waverange == "multi_sparse_grid":
+            raise ValueError(
+                "eq_bands is not implemented with SPARSE_WAVERANGE='multi_sparse_grid'. "
+                "Set radis.config['SPARSE_WAVERANGE'] to 'simple' or False."
+            )
 
         if not "band" in self.df0:
             self._add_bands()
@@ -538,6 +545,12 @@ class BandFactory(BroadenFactory):
 
         if self.df0 is None:
             raise AttributeError("Load databank first (.load_databank())")
+
+        if self.sparse_waverange == "multi_sparse_grid":
+            raise ValueError(
+                "non_eq_bands is not implemented with SPARSE_WAVERANGE='multi_sparse_grid'. "
+                "Set radis.config['SPARSE_WAVERANGE'] to 'simple' or False."
+            )
 
         if not "band" in self.df0:
             self._add_bands()
@@ -900,9 +913,9 @@ class BandFactory(BroadenFactory):
                     dg, wavenumber_group=None
                 )
                 wavenumber, absorption = self._apply_lineshape_LDM(
-                    dg.S.values,
+                    _as_1d_numpy(dg.S),
                     line_profile_LDM,
-                    dg.shiftwav.values,
+                    _as_1d_numpy(dg.shiftwav),
                     wL,
                     wG,
                     wL_dat,
@@ -912,7 +925,7 @@ class BandFactory(BroadenFactory):
             else:
                 line_profile = self._calc_lineshape(dg)
                 wavenumber, absorption = self._apply_lineshape(
-                    dg.S.values, line_profile, dg.shiftwav.values
+                    _as_1d_numpy(dg.S), line_profile, _as_1d_numpy(dg.shiftwav)
                 )
             abscoeff_bands[band] = absorption
             pb.update(i)
@@ -953,9 +966,9 @@ class BandFactory(BroadenFactory):
                     dg, wavenumber_group=None
                 )
                 wavenumber, absorption = self._apply_lineshape_LDM(
-                    dg.S.values,
+                    _as_1d_numpy(dg.S),
                     line_profile_LDM,
-                    dg.shiftwav.values,
+                    _as_1d_numpy(dg.shiftwav),
                     wL,
                     wG,
                     wL_dat,
@@ -963,9 +976,9 @@ class BandFactory(BroadenFactory):
                     optimization,
                 )
                 _, emission = self._apply_lineshape_LDM(
-                    dg.Ei.values,
+                    _as_1d_numpy(dg.Ei),
                     line_profile_LDM,
-                    dg.shiftwav.values,
+                    _as_1d_numpy(dg.shiftwav),
                     wL,
                     wG,
                     wL_dat,
@@ -976,10 +989,10 @@ class BandFactory(BroadenFactory):
             else:
                 line_profile = self._calc_lineshape(dg)
                 wavenumber, absorption = self._apply_lineshape(
-                    dg.S.values, line_profile, dg.shiftwav.values
+                    _as_1d_numpy(dg.S), line_profile, _as_1d_numpy(dg.shiftwav)
                 )
                 _, emission = self._apply_lineshape(
-                    dg.Ei.values, line_profile, dg.shiftwav.values
+                    _as_1d_numpy(dg.Ei), line_profile, _as_1d_numpy(dg.shiftwav)
                 )
             abscoeff_bands[band] = absorption  #
             emisscoeff_bands[band] = emission

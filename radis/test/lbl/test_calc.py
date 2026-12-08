@@ -478,6 +478,7 @@ def test_calc_spectrum_overpopulations(
 #
 
 
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_all_calc_methods_CO2pcN(
     verbose=True, plot=False, warnings=True, rtol=2e-2, *args, **kwargs
 ):

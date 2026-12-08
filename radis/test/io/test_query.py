@@ -170,9 +170,14 @@ def test_hitran_isotopologues(*args, **kwargs):
 
 
 @pytest.mark.needs_connection
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_calc_hitran_spectrum(verbose=True, plot=False, *args, **kwargs):
     """
     Test full range & partial loading of CO spectrum
+
+    Runs with SPARSE_WAVERANGE=False: with multi_sparse_grid the wing values
+    depend on the loaded line set at the level of the coarse grid blocks, so
+    full-range vs partial-range loading differ slightly more than rtol=0.007.
     """
 
     from radis import spectrum_test

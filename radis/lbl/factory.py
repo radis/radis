@@ -96,9 +96,9 @@ except ImportError:  # if ran from here
 
 from radis.db.classes import is_atom, is_neutral
 from radis.misc.arrays import get_overlapping_ranges
-from radis.misc.warning import PerformanceWarning
 from radis.misc.basics import flatten, is_float, is_range, list_if_float, round_off
 from radis.misc.utils import Default
+from radis.misc.warning import PerformanceWarning
 from radis.phys.constants import k_b
 from radis.phys.convert import conv2
 from radis.phys.units import convert_universal
@@ -2182,6 +2182,13 @@ class SpectrumFactory(BandFactory):
             woutrange_list = []
             ix_ranges_list = []
 
+            # line positions as a plain numpy array (works for both pandas and
+            # vaex dataframes)
+            if self.dataframe_type == "vaex":
+                line_positions = self.df1.wav.to_numpy()
+            else:
+                line_positions = self.df1.wav.values
+
             wstep_multigrid = np.array(
                 [self.params.wstep, 20 * self.params.wstep, 500 * self.params.wstep]
             )
@@ -2216,7 +2223,7 @@ class SpectrumFactory(BandFactory):
                     self.input.wavenum_max,
                     wstep,
                     neighbour_lines,
-                    self.df1.wav,
+                    line_positions,
                     lineshape_half_width,
                 )
                 wavenumber_list.append(wavenumber)
@@ -2918,10 +2925,14 @@ def _generate_wavenumber_range_sparse(
     """
     assert wavenum_min < wavenum_max
     assert wstep > 0
+    # make sure we have a plain numpy array (works for both pandas and vaex
+    # dataframes; vaex columns are Expression objects that support neither
+    # len() nor .iloc)
+    line_positions = np.asarray(line_positions)
     assert len(line_positions) > 0
 
     # Get index of blocks of lines that will overlap:
-    i_ranges = get_overlapping_ranges(line_positions.values, lineshape_half_width)
+    i_ranges = get_overlapping_ranges(line_positions, lineshape_half_width)
 
     wavenumber_list = []
     wavenumber_calc_list = []
@@ -2935,17 +2946,17 @@ def _generate_wavenumber_range_sparse(
     i_ranges_filtered = [
         (i_start, i_end)
         for i_start, i_end in i_ranges
-        if min(wavenum_max, line_positions.iloc[i_end] + lineshape_half_width) + wstep
-        > max(wavenum_min, line_positions.iloc[i_start] - lineshape_half_width)
+        if min(wavenum_max, line_positions[i_end] + lineshape_half_width) + wstep
+        > max(wavenum_min, line_positions[i_start] - lineshape_half_width)
     ]
 
     # Create wavenumber arrays for each block of lines
     for i_start, i_end in i_ranges_filtered:
         wavenum_min_i = max(
-            wavenum_min, line_positions.iloc[i_start] - lineshape_half_width
+            wavenum_min, line_positions[i_start] - lineshape_half_width
         )
         wavenum_max_i = min(
-            wavenum_max, line_positions.iloc[i_end] + lineshape_half_width
+            wavenum_max, line_positions[i_end] + lineshape_half_width
         )
 
         # Output range
