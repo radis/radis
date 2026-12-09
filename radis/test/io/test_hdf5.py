@@ -81,6 +81,32 @@ def test_hdf5_io_engines(*args, **kwargs):
     assert list(manager.get_columns("test_pytables.h5")) == ["a", "b"]
 
 
+@pytest.mark.fast
+def test_hdf5_h5py_read_key(tmp_path):
+    """Test :py:meth:`~radis.api.hdf5.DataFileManager.read` with the h5py
+    engine and a group ``key``: columns must be read from that group, not
+    from the root level. See https://github.com/radis/radis/issues/1068"""
+    import h5py
+    import numpy as np
+    import pandas as pd
+
+    file = str(tmp_path / "test_h5py_key.h5")
+    df0 = pd.DataFrame({"a": np.arange(3), "b": np.arange(3) ** 2})
+    with h5py.File(file, "w") as f:
+        group = f.create_group("df")
+        for c in df0.columns:
+            group.create_dataset(c, data=df0[c])
+
+    manager = DataFileManager(engine="h5py")
+    assert (manager.read(file, key="df") == df0).all().all()
+
+    # root-level datasets with the same names must not be read instead
+    with h5py.File(file, "a") as f:
+        f.create_dataset("a", data=np.array([100, 200, 300]))
+        f.create_dataset("b", data=np.array([7, 8, 9]))
+    assert (manager.read(file, key="df") == df0).all().all()
+
+
 @pytest.mark.needs_connection
 def test_local_hdf5_lines_loading(*args, **kwargs):
     """
