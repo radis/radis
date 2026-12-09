@@ -11,7 +11,6 @@ Created on Sun Aug 22 13:34:42 2020
 import pytest
 from numpy import allclose
 
-import radis
 from radis import SpectrumFactory, get_residual
 from radis.misc.printer import printm
 from radis.test.utils import getTestFile
@@ -70,9 +69,6 @@ def test_eq_spectrum_gpu(device_id=0, verbose=False, plot=False, *args, **kwargs
     wstep = 0.001
     wmin = 2284.0  # cm-1
     wmax = 2285.0  # cm-1
-
-    # Compare GPU & CPU without sparse-LDM (not implemented in GPU yet)
-    radis.config["SPARSE_WAVERANGE"] = False
 
     sf = SpectrumFactory(
         wavenum_min=wmin,

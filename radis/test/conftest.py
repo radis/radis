@@ -34,3 +34,26 @@ def no_sparse_waverange():
     radis.config["SPARSE_WAVERANGE"] = False
     yield
     radis.config["SPARSE_WAVERANGE"] = init
+
+
+@pytest.fixture(autouse=True)
+def gpu_tests_no_sparse_waverange(request):
+    """Run tests marked ``needs_gpu`` with SPARSE_WAVERANGE=False.
+
+    The GPU path (eq_spectrum_gpu) is not implemented for multi_sparse_grid
+    (it raises in ``_generate_wavenumber_arrays``), so force the legacy full
+    grid for the duration of the test and restore the previous value
+    afterwards.
+    """
+    if (
+        request.node.get_closest_marker("needs_gpu") is not None
+        or request.node.get_closest_marker("needs_cuda") is not None
+    ):
+        import radis
+
+        init = radis.config["SPARSE_WAVERANGE"]
+        radis.config["SPARSE_WAVERANGE"] = False
+        yield
+        radis.config["SPARSE_WAVERANGE"] = init
+    else:
+        yield

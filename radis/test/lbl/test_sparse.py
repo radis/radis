@@ -177,6 +177,47 @@ def test_sparse_multigrid_accuracy_high_pressure():
         radis.config["SPARSE_WAVERANGE"] = init_config
 
 
+@pytest.mark.fast
+def test_sparse_multigrid_small_truncation_does_not_crash():
+    """Regression test: a user ``truncation`` smaller than the finest grid's
+    kernel half-width (``2*hwhm_max`` of the broadest line) must not crash.
+
+    The multigrid trimming loop used to strip grids until one remained and
+    then indexed ``[-2]`` -> IndexError. This happens for broad, high-pressure
+    lines with a small truncation (see the plot_SpecDatabase example: OH at
+    10 bar, hwhm ~ 3 cm-1, truncation=5 cm-1).
+
+    Why these parameters? CO at 50 bar gives hwhm_max ~ 2 cm-1, so the
+    finest-grid half-width trunc0 = max(40*wstep, 2*hwhm_max) ~ 4 cm-1. With
+    truncation=2 (< trunc0), the initial array [trunc0, 10, 2] is trimmed
+    twice -> [2]: a single grid on which the old code indexed [-2] and hit
+    the IndexError above. CO + HITRAN-CO-TEST keeps the test offline.
+    """
+    init_config = radis.config["SPARSE_WAVERANGE"]
+    try:
+        radis.config["SPARSE_WAVERANGE"] = "multi_sparse_grid"
+        sf = SpectrumFactory(
+            molecule="CO",
+            isotope="1",
+            wavenum_min=2100,
+            wavenum_max=2300,
+            pressure=50,  # bar: broad lines (hwhm ~ 2 cm-1)
+            mole_fraction=0.1,
+            path_length=1,
+            truncation=2,  # < 2*hwhm_max -> must fall back to a single grid
+            wstep=0.01,
+            optimization=None,
+            broadening_method="voigt_poly",
+            verbose=0,
+        )
+        sf.load_databank("HITRAN-CO-TEST")
+        s_multi = sf.eq_spectrum(700)  # used to raise IndexError
+    finally:
+        radis.config["SPARSE_WAVERANGE"] = init_config
+
+    assert np.isfinite(s_multi.get("abscoeff")).all()
+
+
 if __name__ == "__main__":
     # save original config
     init_config0 = radis.config["SPARSE_WAVERANGE"]

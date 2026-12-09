@@ -2212,7 +2212,10 @@ class SpectrumFactory(BandFactory):
             truncation_multigrid = np.array(
                 [trunc0, max(1000 * self.params.wstep, 2 * trunc0), truncation]
             )
-            while truncation_multigrid[-2] > truncation_multigrid[-1]:
+            while (
+                len(truncation_multigrid) >= 2  # stop before stripping to a single grid
+                and truncation_multigrid[-2] > truncation_multigrid[-1]
+            ):
                 # 1st-before-last grid is wider than the last : remove last grid
                 wstep_multigrid = wstep_multigrid[:-1]
                 truncation_multigrid = truncation_multigrid[:-1]
