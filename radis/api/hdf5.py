@@ -599,10 +599,16 @@ class DataFileManager(object):
                 for val in withinv.split(","):
                     b2 += df[column] == float(val)
                 b *= b2
-            if b is not True and False in b:
-                df = df[
-                    b
-                ].extract()  # note in Vaex mode, this is a vaex Expression, not the DataFrame yet
+            if b is not True:
+                if self.engine == "feather":
+                    # Feather is a Pandas DataFrame and ``b`` a boolean Series:
+                    # ``False in b`` would test the index, not the values.
+                    if not b.all():
+                        df = df[b]
+                elif False in b:
+                    df = df[
+                        b
+                    ].extract()  # note in Vaex mode, this is a vaex Expression, not the DataFrame yet
 
         return df
 
