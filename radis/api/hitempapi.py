@@ -640,7 +640,15 @@ def _parse_hitran_file_chunked(fname, columns, parse_quanta=True, verbose=True):
     columns = _drop_never_used_string_columns(columns)
     dt = _create_dtype_skipping_never_used_strings(full_columns, linereturnformat)
 
-    parts = []
+    # Record width is fixed (dt.itemsize per line), so the file's line count
+    # is exact: preallocate the quanta-parsed (all-numeric) columns once and
+    # fill each block into its slot. This avoids keeping the per-block frames
+    # as a list AND the full duplicate buffer that ``pd.concat`` would
+    # allocate for the final result; the final DataFrame adopts the buffers
+    # zero-copy (``copy=False``). Output is bit-identical.
+    n_buf_rows = os.path.getsize(fname) // dt.itemsize
+    blocks = None
+    i_row = 0
     with open(fname, "rb") as f:
         while True:
             chunk = np.fromfile(f, dtype=dt, count=_PARSE_CHUNK_ROWS)
@@ -654,10 +662,20 @@ def _parse_hitran_file_chunked(fname, columns, parse_quanta=True, verbose=True):
                 parse_quanta=parse_quanta,
                 verbose=verbose,
             )
-            parts.append(df)
+            if blocks is None:
+                blocks = {c: np.empty(n_buf_rows, dtype=df[c].dtype) for c in df.columns}
+            i1 = i_row + len(df)
+            for c in df.columns:
+                blocks[c][i_row:i1] = df[c].to_numpy()
+            i_row = i1
             del chunk, df
 
-    return pd.concat(parts, ignore_index=True)
+    # Trim the unused tail rows in case the file ended on a partial block.
+    if blocks is None:
+        return pd.DataFrame()
+    if i_row < n_buf_rows:
+        blocks = {c: blocks[c][:i_row] for c in blocks}
+    return pd.DataFrame(blocks, copy=False)
 
 
 def parse_one_CO2_block(
@@ -1509,10 +1527,12 @@ class HITEMPDatabaseManager(DatabaseManager):
 
             for nbytes in iter(lambda: gfile.readinto(b), 0):
 
-                if not b[-1]:
-                    # End of file flag within the chunk (but does not start
-                    # with End of file flag) so nbytes != 0
-                    b = get_last(b)
+                # A partial final read leaves the tail of `b` unfilled (stale
+                # data when the buffer is reused), so detect it by byte count
+                # rather than ``not b[-1]`` (which relied on the buffer being
+                # zero-filled). Trim to the full records actually read.
+                if nbytes < len(b) * dt.itemsize:
+                    b = b[: nbytes // dt.itemsize]
 
                 df = _ndarray2df(b, columns, linereturnformat, molecule=self.molecule)
 
@@ -1553,10 +1573,14 @@ class HITEMPDatabaseManager(DatabaseManager):
                     Nlines_tot,
                     message=progress_message,
                 )
-                # Reinitialize for next read
-                b = np.zeros(
-                    chunksize, dtype=dt
-                )  # receives the HITRAN 160-character data.
+                # Re-use the same buffer for the next read (`df` copies the
+                # record data in `_ndarray2df`, so overwriting `b` is safe).
+                # A partial last block may have been trimmed above (byte count):
+                # restore the full-size buffer in that case.
+                if len(b) != chunksize:
+                    b = np.zeros(
+                        chunksize, dtype=dt
+                    )  # receives the HITRAN 160-character data.
         writer.combine_temp_batch_files(local_file)  # used for vaex mode only
         if pbar_last:
             pb.done()

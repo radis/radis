@@ -35,6 +35,7 @@ from collections import OrderedDict
 from os.path import abspath, exists, expanduser, getmtime, join, split
 
 import pandas as pd
+import numpy as np
 from numpy import int64
 
 from radis.db.classes import (  # get_molecule_identifier,
@@ -632,23 +633,25 @@ def _parse_HITRAN_class1(df, verbose=True, dataframe_type="pandas"):
 
         return df
     elif dataframe_type == "pandas":
-        # 1. Parse
-        dgu = (
-            df["globu"].astype(str).str.extract(r"[ ]{13}(?P<vu>[\d ]{2})", expand=True)
-        )
-        dgl = (
-            df["globl"].astype(str).str.extract(r"[ ]{13}(?P<vl>[\d ]{2})", expand=True)
-        )
-
-        # 2. Convert to numeric
-        cast_to_int64_with_missing_values(dgu, ["vu"], dataframe_type=dataframe_type)
-        cast_to_int64_with_missing_values(dgl, ["vl"], dataframe_type=dataframe_type)
+        # 1. Parse. I2 vibrational levels at [13:15) of globu/globl, anchored
+        # by 13 leading spaces (the positional regexes below cover the whole
+        # 15-character record, so offset 0 is the only possible match). Cells
+        # outside that layout become -1, exactly like the regexes they
+        # replace. Written by AI.
+        b_gu = _quanta_to_S1_matrix(df["globu"])
+        b_gl = _quanta_to_S1_matrix(df["globl"])
+        vu = _quanta_int_array(b_gu, 13, 15)
+        vu[~_quanta_all_spaces(b_gu, 0, 13)] = -1
+        vl = _quanta_int_array(b_gl, 13, 15)
+        vl[~_quanta_all_spaces(b_gl, 0, 13)] = -1
+        df["vu"] = pd.Series(vu, dtype="int64", index=df.index)
+        df["vl"] = pd.Series(vl, dtype="int64", index=df.index)
 
         # 3. Clean
         del df["globu"]
         del df["globl"]
 
-        return pd.concat([df, dgu, dgl], axis=1)
+        return df
     else:
         raise NotImplementedError(dataframe_type)
 
@@ -687,33 +690,34 @@ def _parse_HITRAN_class2b(df, verbose=True, dataframe_type="pandas"):
 
     """
     if dataframe_type == "pandas":
-        # 1. Parse
-        dgu = (
-            df["globu"]
-            .astype(str)
-            .str.extract(
-                r"[ ]{7}(?P<v1u>[-\d ]{2})(?P<v2u>[-\d ]{2})(?P<l2u>[-\d ]{2})(?P<v3u>[-\d ]{2})",
-                expand=True,
-            )
-        )
-        dgl = (
-            df["globl"]
-            .astype(str)
-            .str.extract(
-                r"[ ]{7}(?P<v1l>[-\d ]{2})(?P<v2l>[-\d ]{2})(?P<l2l>[-\d ]{2})(?P<v3l>[-\d ]{2})",
-                expand=True,
-            )
-        )
-
-        # 2. Convert to numeric
-        cast_to_int64_with_missing_values(dgu, ["v1u", "v2u", "l2u", "v3u"])
-        cast_to_int64_with_missing_values(dgl, ["v1l", "v2l", "l2l", "v3l"])
+        # 1. Parse. Four I2 vibrational fields at [7:15) of globu/globl,
+        # anchored by 7 leading spaces and each restricted to digits, minus
+        # and spaces (the positional regexes). Cells outside that layout
+        # become -1, exactly like the regexes they replace. Written by AI.
+        b_gu = _quanta_to_S1_matrix(df["globu"])
+        b_gl = _quanta_to_S1_matrix(df["globl"])
+        for source_b, suffix in ((b_gu, "u"), (b_gl, "l")):
+            # regex: [ ]{7}([-\d ]{2}){4} covers the whole 15-character
+            # record: any group failing its character class voids the whole
+            # match (all -1).
+            m = _quanta_all_spaces(source_b, 0, 7)
+            for i0, i1 in ((7, 9), (9, 11), (11, 13), (13, 15)):
+                m &= _quanta_int_chars_mask(source_b, i0, i1, b"0123456789 -")
+            for name, i0, i1 in (
+                ("v1", 7, 9),
+                ("v2", 9, 11),
+                ("l2", 11, 13),
+                ("v3", 13, 15),
+            ):
+                vals = _quanta_int_array(source_b, i0, i1, b"0123456789 -")
+                vals[~m] = -1
+                df[name + suffix] = pd.Series(vals, dtype="int64", index=df.index)
 
         # 3. Clean
         del df["globu"]
         del df["globl"]
 
-        return pd.concat([df, dgu, dgl], axis=1)
+        return df
     elif dataframe_type == "vaex":
         df = _parse_HITRAN_global_fields(
             df,
@@ -768,33 +772,44 @@ def _parse_HITRAN_class2a(df, verbose=True, dataframe_type="pandas"):
     """
 
     if dataframe_type == "pandas":
-        # 1. Parse
-        dgu = (
-            df["globu"]
-            .astype(str)
-            .str.extract(
-                r"[ ]{6}(?P<v1u>[-\d ]{2})(?P<v2u>[-\d ]{2})(?P<l2u>[-\d ]{2})(?P<v3u>[-\d ]{2})(?P<ru>[\d ])",
-                expand=True,
-            )
-        )
-        dgl = (
-            df["globl"]
-            .astype(str)
-            .str.extract(
-                r"[ ]{6}(?P<v1l>[-\d ]{2})(?P<v2l>[-\d ]{2})(?P<l2l>[-\d ]{2})(?P<v3l>[-\d ]{2})(?P<rl>[\d ])",
-                expand=True,
-            )
-        )
-
-        # 2. Convert to numeric
-        cast_to_int64_with_missing_values(dgu, ["v1u", "v2u", "l2u", "v3u", "ru"])
-        cast_to_int64_with_missing_values(dgl, ["v1l", "v2l", "l2l", "v3l", "rl"])
+        # 1. Parse. Four I2 vibrational fields at [6:14) of globu/globl plus a
+        # single I1 field at 14, anchored by 6 leading spaces; the I2 fields
+        # allow digits, minus and spaces, the I1 field digits and spaces (the
+        # positional regexes). Cells outside that layout become -1, exactly
+        # like the regexes they replace. Written by AI.
+        b_gu = _quanta_to_S1_matrix(df["globu"])
+        b_gl = _quanta_to_S1_matrix(df["globl"])
+        for source_b, suffix in ((b_gu, "u"), (b_gl, "l")):
+            # regex: [ ]{6}([-\d ]{2})([-\d ]{2})([-\d ]{2})([-\d ]{2})[\d ]
+            # covers the whole 15-character record: any group failing its
+            # character class voids the whole match (all -1).
+            m = _quanta_all_spaces(source_b, 0, 6)
+            for i0, i1, dchars in (
+                (6, 8, b"0123456789 -"),
+                (8, 10, b"0123456789 -"),
+                (10, 12, b"0123456789 -"),
+                (12, 14, b"0123456789 -"),
+                (14, 15, b"0123456789 "),
+            ):
+                m &= _quanta_int_chars_mask(source_b, i0, i1, dchars)
+            for name, i0, i1 in (
+                ("v1", 6, 8),
+                ("v2", 8, 10),
+                ("l2", 10, 12),
+                ("v3", 12, 14),
+            ):
+                vals = _quanta_int_array(source_b, i0, i1, b"0123456789 -")
+                vals[~m] = -1
+                df[name + suffix] = pd.Series(vals, dtype="int64", index=df.index)
+            vals = _quanta_int_array(source_b, 14, 15, b"0123456789 ")
+            vals[~m] = -1
+            df["r" + suffix] = pd.Series(vals, dtype="int64", index=df.index)
 
         # 3. Clean
         del df["globu"]
         del df["globl"]
 
-        return pd.concat([df, dgu, dgl], axis=1)
+        return df
     elif dataframe_type == "vaex":
         # Define slices for extracting values from globu and globl
         _GLOBU_SLICES = {
@@ -930,44 +945,34 @@ def _parse_HITRAN_class3(df, verbose=True, dataframe_type="pandas"):
 
     """
     if dataframe_type == "pandas":
-        # 1. Parse
-        dgu = (
-            df["globu"]
-            .astype(str)
-            .str.extract(
-                #        '[ ]{9}(?P<v1u>[\d ]{2})(?P<v2u>[\d ]{2})(?P<v3u>[\d ]{2})',
-                r"[ ]{9}(?P<v1u>[\-\d ]{2})(?P<v2u>[\-\d ]{2})(?P<v3u>[\-\d ]{2})",
-                expand=True,
-            )
-        )
-        dgl = (
-            df["globl"]
-            .astype(str)
-            .str.extract(
-                #        '[ ]{9}(?P<v1l>[\d ]{2})(?P<v2l>[\d ]{2})(?P<v3l>[\d ]{2})',
-                r"[ ]{9}(?P<v1l>[\-\d ]{2})(?P<v2l>[\-\d ]{2})(?P<v3l>[\-\d ]{2})",
-                expand=True,
-            )
-        )
-        # ... note @EP: in HITRAN H2O files, for iso=2, vibrational levels are
-        # ... somehow negative. The regex above is adapted to catch negation signs with \-
-
-        # 2. Convert to numeric
-        cast_to_int64_with_missing_values(
-            dgu,
-            [
-                "v1u",
-                "v2u",
-                "v3u",
-            ],
-        )
-        cast_to_int64_with_missing_values(dgl, ["v1l", "v2l", "v3l"])
+        # 1. Parse. Three I2 vibrational fields at [9:15) of globu/globl,
+        # anchored by 9 leading spaces and each restricted to digits, minus
+        # and spaces (the positional regex; negative levels occur for some
+        # isotopologues). Cells outside that layout become -1, exactly like
+        # the regexes they replace. Written by AI.
+        b_gu = _quanta_to_S1_matrix(df["globu"])
+        b_gl = _quanta_to_S1_matrix(df["globl"])
+        for source_b, suffix in ((b_gu, "u"), (b_gl, "l")):
+            # regex: [ ]{9}([-\d ]{2}){3} covers the whole 15-character
+            # record (negative levels occur for some isotopologues): any
+            # group failing its character class voids the whole match (-1).
+            m = _quanta_all_spaces(source_b, 0, 9)
+            for i0, i1 in ((9, 11), (11, 13), (13, 15)):
+                m &= _quanta_int_chars_mask(source_b, i0, i1, b"0123456789 -")
+            for name, i0, i1 in (
+                ("v1", 9, 11),
+                ("v2", 11, 13),
+                ("v3", 13, 15),
+            ):
+                vals = _quanta_int_array(source_b, i0, i1, b"0123456789 -")
+                vals[~m] = -1
+                df[name + suffix] = pd.Series(vals, dtype="int64", index=df.index)
 
         # 3. Clean
         del df["globu"]
         del df["globl"]
 
-        return pd.concat([df, dgu, dgl], axis=1)
+        return df
     elif dataframe_type == "vaex":
         df = _parse_HITRAN_global_fields(
             df,
@@ -982,27 +987,127 @@ def _parse_HITRAN_class3(df, verbose=True, dataframe_type="pandas"):
         raise NotImplementedError(dataframe_type)
 
 
+# %% Vectorized fixed-width quanta parsing -----------------------------------
+#
+# Local/global quanta fields are 15-character fixed-width records. The pandas
+# `.str`-based parsing below allocates a new Python string per cell per
+# operation (slice, strip, extract), which dominates peak memory in HITEMP
+# parsing (hundreds of MB per 500k-row chunk). These helpers slice the
+# records directly as bytes. Written by AI.
+
+
+def _quanta_to_S1_matrix(series, width=15):
+    """Convert an object Series of fixed-width strings to an (n, width) S1
+    byte matrix for vectorized fixed-width slicing.
+
+    Missing entries are encoded as NUL bytes: they fail every character-class
+    and all-spaces check below, which reproduces pandas' behavior of turning
+    a missing value into an all-missing extraction row.
+    """
+    return np.ascontiguousarray(np.asarray(series.values, dtype=f"S{width}")).view("S1").reshape(-1, width)
+
+
+def _quanta_field_bytes(b2d, i0, i1):
+    """Field [i0:i1) of each record as a contiguous S{k} bytes array.
+    Equivalent to ``.str.slice(i0, i1)`` on the source column.
+    """
+    return np.ascontiguousarray(b2d[:, i0:i1]).view(f"S{i1 - i0}").reshape(-1)
+
+
+def _quanta_str_series(b2d, i0, i1):
+    """Fixed-width field as an object Series of str, whitespace-stripped.
+    Equivalent to ``.str.slice(i0, i1).str.strip()``. Rows whose source value
+    was missing are NaN (the S15 encoding pads them with NUL bytes, which are
+    detected row-wide; real fixed-width records never contain NUL).
+    """
+    values = pd.Series(
+        np.char.decode(np.char.strip(_quanta_field_bytes(b2d, i0, i1)), "utf-8")
+    )
+    return values.where(~np.any(b2d == b"\x00", axis=1))
+
+
+def _quanta_str_series_raw(b2d, i0, i1):
+    """Fixed-width field as an object Series of str, not stripped (used for
+    fields whose pandas ``.{n}`` capture keeps the raw characters). Rows whose
+    source value was missing are NaN, like the capture of a missing value.
+    """
+    values = pd.Series(np.char.decode(_quanta_field_bytes(b2d, i0, i1), "utf-8"))
+    return values.where(~np.any(b2d == b"\x00", axis=1))
+
+
+def _quanta_int_chars_mask(b2d, i0, i1, digit_chars=b"0123456789 "):
+    """True where every character of field [i0:i1) belongs to digit_chars
+    (defaults to the HITRAN I2/I3 integer syntax: digits or spaces).
+    """
+    return np.all(np.isin(b2d[:, i0:i1], np.frombuffer(digit_chars, dtype="S1")), axis=1)
+
+
+def _quanta_int_array(b2d, i0, i1, digit_chars=b"0123456789 "):
+    """Parse a fixed-width integer field into an int64 array. Whitespace-only
+    cells and cells with characters outside digit_chars give -1, mirroring how
+    ``cast_to_int64_with_missing_values`` maps blank/NaN captures to -1.
+    """
+    chars = _quanta_int_chars_mask(b2d, i0, i1, digit_chars)
+    stripped = np.char.strip(_quanta_field_bytes(b2d, i0, i1))
+    out = np.full(len(stripped), -1, dtype=np.int64)
+    ok = chars & (stripped != b"")
+    out[ok] = stripped[ok].astype(np.int64)
+    return out
+
+
+def _quanta_numeric_array(b2d, i0, i1, dtype="int64"):
+    """Parse a fixed-width numeric field like pandas
+    ``.str.slice().str.strip().replace("", "-1").fillna("-1").astype(dtype)``:
+    whitespace-only cells become -1, everything else is parsed with numpy
+    (raising on garbage, exactly like ``astype``).
+    """
+    stripped = np.char.strip(_quanta_field_bytes(b2d, i0, i1))
+    dt = np.dtype(dtype)
+    out = np.full(len(stripped), -1, dtype=dt)
+    ok = stripped != b""
+    out[ok] = stripped[ok].astype(dt)
+    return out
+
+
+def _quanta_all_spaces(b2d, i0, i1):
+    """True where field [i0:i1) is all spaces (the fixed-width empty marker).
+    """
+    return np.all(b2d[:, i0:i1] == b" ", axis=1)
+
+
 def _parse_HITRAN_global_fields(df, fields, dataframe_type):
     """Parse fixed-width global fields, retaining the original state labels.
 
     Each field is (name, start, end, numeric). Ammonia's single-character
     assignments are strings because HITRAN also uses special characters for
     partially assigned states. Edited with AI assistance.
+
+    The pandas path slices the records as raw bytes (numpy vectorized)
+    instead of going through per-cell Python string operations.
     """
     if dataframe_type not in ("pandas", "vaex"):
         raise NotImplementedError(dataframe_type)
     parsed = {}
-    for source, suffix in (("globu", "u"), ("globl", "l")):
-        for name, start, end, numeric in fields:
-            values = df[source].str.slice(start, end).str.strip()
-            if numeric:
-                if dataframe_type == "pandas":
-                    values = values.replace("", "-1").fillna("-1").astype("int64")
+    if dataframe_type == "pandas":
+        for source, suffix in (("globu", "u"), ("globl", "l")):
+            b = _quanta_to_S1_matrix(df[source])
+            for name, start, end, numeric in fields:
+                if numeric:
+                    values = pd.Series(
+                        _quanta_numeric_array(b, start, end), dtype="int64"
+                    )
                 else:
+                    values = _quanta_str_series(b, start, end)
+                parsed[name + suffix] = values
+    else:
+        for source, suffix in (("globu", "u"), ("globl", "l")):
+            for name, start, end, numeric in fields:
+                values = df[source].str.slice(start, end).str.strip()
+                if numeric:
                     values = values.str.replace(r"^\s*$", "-1", regex=True).astype(
                         "int64"
                     )
-            parsed[name + suffix] = values
+                parsed[name + suffix] = values
     for name, values in parsed.items():
         df[name] = values
     return df
@@ -1434,36 +1539,32 @@ def _parse_HITRAN_group2(df, verbose=True, dataframe_type="pandas"):
     #     | F'  |
     # 10X | A5  |
     if dataframe_type == "pandas":
-        dgu = (
-            df["locu"]
-            .astype(str)
-            .str.extract(r"(?P<magnetic>.)[ ]{9}(?P<Fu>.{5})", expand=True)
-        )
+        # Fixed-width local fields (locu: magnetic + 9 spaces + Fu;
+        # locl: 5 spaces + branch + jl + syml + Fl). Cells outside the
+        # matched layouts become missing (-1 / NaN), exactly like the
+        # positional regexes they replace. Written by AI.
+        b_locu = _quanta_to_S1_matrix(df["locu"])
+        b_locl = _quanta_to_S1_matrix(df["locl"])
 
-        # Ref [1] : locl
-        # --------------
-        #     | Br  | J'' | Sym''| F'' |
-        # 5X  | A1  | I3  | A1   | A5  |
-        dgl = (
-            df["locl"]
-            .astype(str)
-            .str.extract(
-                r"[ ]{5}(?P<branch>[\S ])(?P<jl>[\d ]{3})(?P<syml>.)(?P<Fl>.{5})",
-                expand=True,
-            )
-        )
+        # locu: (?P<magnetic>.)[ ]{9}(?P<Fu>.{5})
+        m_u = _quanta_all_spaces(b_locu, 1, 10)
+        df["magnetic"] = _quanta_str_series_raw(b_locu, 0, 1).where(m_u)
+        df["Fu"] = _quanta_str_series_raw(b_locu, 10, 15).where(m_u)
 
-        # 2. Convert to numeric
-
-        # dgl['jl'] = dgl.jl.apply(pd.to_numeric)
-        cast_to_int64_with_missing_values(dgl, ["jl"], dataframe_type=dataframe_type)
-        dgl["branch"] = dgl["branch"].str.strip()
+        # locl: [ ]{5}(?P<branch>[\S ])(?P<jl>[\d ]{3})(?P<syml>.)(?P<Fl>.{5})
+        m_l = _quanta_all_spaces(b_locl, 0, 5) & _quanta_int_chars_mask(b_locl, 6, 9)
+        df["branch"] = _quanta_str_series(b_locl, 5, 6).where(m_l)
+        jl = _quanta_int_array(b_locl, 6, 9)
+        jl[~m_l] = -1
+        df["jl"] = pd.Series(jl, dtype="int64")
+        df["syml"] = _quanta_str_series_raw(b_locl, 9, 10).where(m_l)
+        df["Fl"] = _quanta_str_series_raw(b_locl, 10, 15).where(m_l)
 
         # 3. Clean
         del df["locu"]
         del df["locl"]
 
-        return pd.concat([df, dgu, dgl], axis=1)
+        return df
     elif dataframe_type == "vaex":
         # 1.Parse
         _LOCU_SLICES = {
@@ -1505,18 +1606,33 @@ def _parse_HITRAN_group2(df, verbose=True, dataframe_type="pandas"):
 
 
 def _parse_HITRAN_local_fields(df, fields, dataframe_type):
-    """Parse fixed-width local fields. Edited with AI assistance."""
+    """Parse fixed-width local fields. Edited with AI assistance.
+
+    The pandas path slices the records as raw bytes (numpy vectorized)
+    instead of going through per-cell Python string operations.
+    """
     if dataframe_type not in ("pandas", "vaex"):
         raise NotImplementedError(dataframe_type)
     parsed = {}
-    for source, name, start, end, dtype in fields:
-        values = df[source].str.slice(start, end).str.strip()
-        if dtype != "str":
-            if dataframe_type == "pandas":
-                values = values.replace("", "-1").fillna("-1").astype(dtype)
+    if dataframe_type == "pandas":
+        mats = {}
+        for source, name, start, end, dtype in fields:
+            if source not in mats:
+                mats[source] = _quanta_to_S1_matrix(df[source])
+            b = mats[source]
+            if dtype == "str":
+                values = _quanta_str_series(b, start, end)
             else:
+                values = pd.Series(
+                    _quanta_numeric_array(b, start, end, dtype=dtype), dtype=dtype
+                )
+            parsed[name] = values
+    else:
+        for source, name, start, end, dtype in fields:
+            values = df[source].str.slice(start, end).str.strip()
+            if dtype != "str":
                 values = values.str.replace(r"^\s*$", "-1", regex=True).astype(dtype)
-        parsed[name] = values
+            parsed[name] = values
     for name, values in parsed.items():
         df[name] = values
     return df
