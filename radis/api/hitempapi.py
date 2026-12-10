@@ -46,6 +46,8 @@ try:
     )
     from .tools import (
         _create_dtype,
+        _create_dtype_skipping_never_used_strings,
+        _drop_never_used_string_columns,
         _get_linereturnformat,
         _ndarray2df,
         _read_hitran_file,
@@ -62,6 +64,8 @@ except ImportError:  # ran from here
         )
         from radis.io.tools import (
             _create_dtype,
+            _create_dtype_skipping_never_used_strings,
+            _drop_never_used_string_columns,
             _get_linereturnformat,
             _ndarray2df,
             _read_hitran_file,
@@ -602,11 +606,13 @@ def _load_cache_file(fcache, engine="pytables", columns=None):
 
 # Rows per fixed-width parse block. Reading + quanta-parsing the file in
 # bounded blocks keeps the pandas object-column expansion of the transient
-# HITRAN string fields (``locu``, ``locl``, ``globu``, ``globl``, ``ierr``,
-# ``iref``, ``lmix`` -- all dropped again by quanta parsing +
-# ``drop_object_format_columns``) from ever spanning the whole file. Measured
-# on a 527 MB CO2 chunk: ~4.3 GB peak RSS in one block vs ~1.5 GB chunked,
-# with bit-identical output.
+# HITRAN string fields (``locu``, ``locl``, ``globu``, ``globl`` -- all dropped
+# again by quanta parsing + ``drop_object_format_columns``) from ever spanning
+# the whole file. Measured on a 527 MB CO2 chunk: ~4.3 GB peak RSS in one block
+# vs ~1.5 GB chunked, with bit-identical output. ``ierr``, ``iref`` and
+# ``lmix`` are not even read from disk: no HITEMP parser uses them, and dropping
+# them from the record dtype keeps their ~0.5 GB of pandas object expansion from
+# ever happening (see ``_create_dtype_skipping_never_used_strings``).
 _PARSE_CHUNK_ROWS = 500_000
 
 
@@ -620,7 +626,7 @@ def _parse_hitran_file_chunked(fname, columns, parse_quanta=True, verbose=True):
     before concatenating. Because only the quanta-parsed, all-numeric frames
     are accumulated, the transient string-object expansion is bounded to a
     single block at a time instead of the whole file, cutting peak memory ~3x
-    with identical output.
+    with identical output. ``ierr``/``iref``/``lmix`` are never materialized.
 
     Written by AI.
     """
@@ -628,9 +634,21 @@ def _parse_hitran_file_chunked(fname, columns, parse_quanta=True, verbose=True):
     first = _read_hitran_file(fname, columns, count=1, linereturnformat="a2")
     linereturnformat = _get_linereturnformat(first, columns, fname)
 
-    dt = _create_dtype(columns, linereturnformat)
+    # Read the full record (same byte layout) but skip the never-used
+    # ierr/iref/lmix string fields so they never expand into object columns
+    full_columns = dict(columns)  # keep the full mapping for the dtype builder
+    columns = _drop_never_used_string_columns(columns)
+    dt = _create_dtype_skipping_never_used_strings(full_columns, linereturnformat)
 
-    parts = []
+    # Record width is fixed (dt.itemsize per line), so the file's line count
+    # is exact: preallocate the quanta-parsed (all-numeric) columns once and
+    # fill each block into its slot. This avoids keeping the per-block frames
+    # as a list AND the full duplicate buffer that ``pd.concat`` would
+    # allocate for the final result; the final DataFrame adopts the buffers
+    # zero-copy (``copy=False``). Output is bit-identical.
+    n_buf_rows = os.path.getsize(fname) // dt.itemsize
+    blocks = None
+    i_row = 0
     with open(fname, "rb") as f:
         while True:
             chunk = np.fromfile(f, dtype=dt, count=_PARSE_CHUNK_ROWS)
@@ -644,10 +662,20 @@ def _parse_hitran_file_chunked(fname, columns, parse_quanta=True, verbose=True):
                 parse_quanta=parse_quanta,
                 verbose=verbose,
             )
-            parts.append(df)
+            if blocks is None:
+                blocks = {c: np.empty(n_buf_rows, dtype=df[c].dtype) for c in df.columns}
+            i1 = i_row + len(df)
+            for c in df.columns:
+                blocks[c][i_row:i1] = df[c].to_numpy()
+            i_row = i1
             del chunk, df
 
-    return pd.concat(parts, ignore_index=True)
+    # Trim the unused tail rows in case the file ended on a partial block.
+    if blocks is None:
+        return pd.DataFrame()
+    if i_row < n_buf_rows:
+        blocks = {c: blocks[c][:i_row] for c in blocks}
+    return pd.DataFrame(blocks, copy=False)
 
 
 def parse_one_CO2_block(
@@ -1456,6 +1484,11 @@ class HITEMPDatabaseManager(DatabaseManager):
 
         linereturnformat = self.get_linereturn_format(opener, urlname, columns)
 
+        # Read the full record (same byte layout) but skip the never-used
+        # ierr/iref/lmix string fields so they never expand into object columns
+        full_columns = dict(columns)  # keep the full mapping for the dtype builder
+        columns = _drop_never_used_string_columns(columns)
+
         Nlines = 0
         Nlines_raw = 0
         Nlines_tot = Nlines + pbar_Nlines_already
@@ -1478,7 +1511,9 @@ class HITEMPDatabaseManager(DatabaseManager):
 
         with opener.open(urlname) as gfile:  # locally downloaded file
 
-            dt = _create_dtype(columns, linereturnformat)
+            dt = _create_dtype_skipping_never_used_strings(
+                full_columns, linereturnformat
+            )
 
             if verbose:
                 print(f"Download complete. Parsing {molecule} database to {local_file}")
@@ -1492,10 +1527,12 @@ class HITEMPDatabaseManager(DatabaseManager):
 
             for nbytes in iter(lambda: gfile.readinto(b), 0):
 
-                if not b[-1]:
-                    # End of file flag within the chunk (but does not start
-                    # with End of file flag) so nbytes != 0
-                    b = get_last(b)
+                # A partial final read leaves the tail of `b` unfilled (stale
+                # data when the buffer is reused), so detect it by byte count
+                # rather than ``not b[-1]`` (which relied on the buffer being
+                # zero-filled). Trim to the full records actually read.
+                if nbytes < len(b) * dt.itemsize:
+                    b = b[: nbytes // dt.itemsize]
 
                 df = _ndarray2df(b, columns, linereturnformat, molecule=self.molecule)
 
@@ -1536,10 +1573,14 @@ class HITEMPDatabaseManager(DatabaseManager):
                     Nlines_tot,
                     message=progress_message,
                 )
-                # Reinitialize for next read
-                b = np.zeros(
-                    chunksize, dtype=dt
-                )  # receives the HITRAN 160-character data.
+                # Re-use the same buffer for the next read (`df` copies the
+                # record data in `_ndarray2df`, so overwriting `b` is safe).
+                # A partial last block may have been trimmed above (byte count):
+                # restore the full-size buffer in that case.
+                if len(b) != chunksize:
+                    b = np.zeros(
+                        chunksize, dtype=dt
+                    )  # receives the HITRAN 160-character data.
         writer.combine_temp_batch_files(local_file)  # used for vaex mode only
         if pbar_last:
             pb.done()
