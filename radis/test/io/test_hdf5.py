@@ -140,6 +140,48 @@ def test_local_hdf5_lines_loading(*args, **kwargs):
     assert hdf2df(path, load_wavenum_max=2500).wav.max() <= 2500
 
 
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    "selection, expected_wav",
+    [
+        ({"within": [("iso", "2")]}, [2001.0]),
+        ({"within": [("iso", "1,2")]}, [2000.0, 2001.0, 2002.0]),
+        ({"lower_bound": [("wav", 2001.5)]}, [2002.0]),
+        ({"upper_bound": [("wav", 2000.5)]}, [2000.0]),
+        ({"lower_bound": [("wav", 1999)]}, [2000.0, 2001.0, 2002.0]),
+        ({}, [2000.0, 2001.0, 2002.0]),
+    ],
+)
+def test_feather_load_applies_selection(tmp_path, selection, expected_wav):
+    """The feather engine applies ``within`` / ``lower_bound`` / ``upper_bound``
+    in :py:meth:`~radis.api.hdf5.DataFileManager.load` like pytables does.
+
+    See https://github.com/radis/radis/issues/1054
+    """
+    pytest.importorskip("pyarrow")
+    import pandas as pd
+
+    df0 = pd.DataFrame(
+        {
+            "wav": [2000.0, 2001.0, 2002.0],
+            "iso": [1, 2, 1],
+            "int": [1e-20, 2e-20, 3e-20],
+        }
+    )
+    fname_feather = str(tmp_path / "lines.feather")
+    df0.to_feather(fname_feather)
+    fname_h5 = str(tmp_path / "lines.h5")
+    DataFileManager("pytables").write(
+        fname_h5, df0, append=False, data_columns=["wav", "iso"]
+    )
+
+    df_feather = DataFileManager("feather").load(fname_feather, **selection)
+    df_pytables = DataFileManager("pytables").load(fname_h5, **selection)
+
+    assert list(df_feather["wav"]) == expected_wav
+    pd.testing.assert_frame_equal(df_feather, df_pytables)
+
+
 if __name__ == "__main__":
     test_hdf5_io_engines()
     test_local_hdf5_lines_loading()
