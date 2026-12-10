@@ -176,7 +176,6 @@ def hit2df(
     output="pandas",
     parse_quanta=True,
     cache_directory_path=None,
-    fast_parsing=True,
 ):
     """Convert a HITRAN/HITEMP [1]_ file to a Pandas dataframe
 
@@ -207,9 +206,6 @@ def hit2df(
     parse_quanta: bool
         if ``True``, parse local & global quanta (required to identify lines
         for non-LTE calculations ; but sometimes lines are not labelled.)
-    fast_parsing: bool
-        Retained for compatibility. Fast quantum parsing is temporarily
-        disabled because it mishandles unassigned quantum numbers.
     output : str
         output format of data as pandas Dataformat or vaex Dataformat
     cache_directory_path : str or None, optional
@@ -310,7 +306,6 @@ def hit2df(
         molecule=mol,
         dataframe_type=output,
         parse_quanta=parse_quanta,
-        fast_parsing=fast_parsing,
     )
     # cached file mode but cached file doesn't exist yet (else we had returned)
     if cache:
@@ -358,7 +353,6 @@ def post_process_hitran_data(
     parse_quanta=True,
     add_HITRAN_uncertainty_code=False,
     dataframe_type="pandas",
-    fast_parsing=True,
 ):
     """Parsing non-equilibrium parameters in HITRAN/HITEMP [1]_ file to and return final Pandas Dataframe
 
@@ -384,9 +378,6 @@ def post_process_hitran_data(
         if ``True``, a column which contains HITRAN uncertainty code is converted to integer and not dropped.
     dataframe_type: str
         pandas or vaex
-    fast_parsing: bool
-        Retained for compatibility. Fast quantum parsing is temporarily
-        disabled because it mishandles unassigned quantum numbers.
 
     Returns
     -------
@@ -445,7 +436,6 @@ def post_process_hitran_data(
                 molecule,
                 verbose=verbose,
                 dataframe_type=dataframe_type,
-                fast_parsing=fast_parsing,
             )
         except ValueError as err:
             # Empty strings (unlabelled lines) have been reported for HITEMP2010-H2O.
@@ -465,7 +455,6 @@ def post_process_hitran_data(
                 molecule,
                 verbose=verbose,
                 dataframe_type=dataframe_type,
-                fast_parsing=fast_parsing,
             )
         except ValueError as err:
             # Empty strings (unlabelled lines) have been reported for HITEMP2010-H2O.
@@ -1455,9 +1444,7 @@ def _parse_HITRAN_group7(df, mol, dataframe_type="pandas"):
 # %% Reading function
 
 
-def parse_local_quanta(
-    df, mol, verbose=True, dataframe_type="pandas", fast_parsing=True
-):
+def parse_local_quanta(df, mol, verbose=True, dataframe_type="pandas"):
     r"""
     Parameters
     ----------
@@ -1477,11 +1464,9 @@ def parse_local_quanta(
     labels are removed by pandas post-processing when ``drop_non_numeric`` is
     true; parsing these fields does not itself enable non-LTE calculations.
     These formats update HITRAN2020 (Gordon et al., 2022); see
-    :mod:`radis.api.hitranapi`. Edited with AI assistance. ``fast_parsing`` is
-    retained for compatibility but currently has no effect.
+    :mod:`radis.api.hitranapi`. Edited with AI assistance.
     """
 
-    # Fast paths are disabled until they preserve unassigned quantum numbers.
     if mol in HITRAN_GROUP1:
         df = _parse_HITRAN_group1(df, verbose=verbose, dataframe_type=dataframe_type)
 
@@ -1505,9 +1490,7 @@ def parse_local_quanta(
     return df
 
 
-def parse_global_quanta(
-    df, mol, verbose=True, dataframe_type="pandas", fast_parsing=True
-):
+def parse_global_quanta(df, mol, verbose=True, dataframe_type="pandas"):
     r"""
 
     Parameters
@@ -1527,8 +1510,7 @@ def parse_global_quanta(
     to preserve partial labels. String-valued fields are dropped when
     ``post_process_hitran_data`` is called with ``drop_non_numeric=True``.
     These formats update HITRAN2020 (Gordon et al., 2022); see
-    :mod:`radis.api.hitranapi`. Edited with AI assistance. ``fast_parsing`` is
-    retained for compatibility but currently has no effect.
+    :mod:`radis.api.hitranapi`. Edited with AI assistance.
     """
     if mol in HITRAN_CLASS1:
         if mol in ("O2", "NO", "OH", "ClO", "SO", "S2"):
