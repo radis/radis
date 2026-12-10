@@ -20,7 +20,15 @@ Example using GPU calculation with :py:meth:`~radis.lbl.SpectrumFactory.eq_spect
 
 """
 
+import radis
 from radis import SpectrumFactory, plot_diff
+
+# The GPU backend (eq_spectrum_gpu) is not implemented with the shipped default
+# SPARSE_WAVERANGE='multi_sparse_grid'. Fall back to the legacy "simple" sparse
+# grid so the CPU and GPU parts of this example run identically to previous
+# versions.
+_sparse_waverange_init = radis.config["SPARSE_WAVERANGE"]
+radis.config["SPARSE_WAVERANGE"] = "simple"
 
 sf = SpectrumFactory(
     2150,
@@ -28,6 +36,7 @@ sf = SpectrumFactory(
     molecule="CO2",
     isotope="1",
     wstep=0.002,
+    optimization="simple",  # LDM, as in the GPU tests, to bound CPU memory
 )
 
 sf.fetch_databank(
@@ -63,3 +72,6 @@ s_gpu.apply_slit(w_slit, unit="cm-1")
 plot_diff(s_cpu, s_gpu, var="emissivity", wunit="nm", method="diff")
 
 # s_gpu.exit_gpu()
+
+# restore the user configuration (SPARSE_WAVERANGE is a global setting)
+radis.config["SPARSE_WAVERANGE"] = _sparse_waverange_init
