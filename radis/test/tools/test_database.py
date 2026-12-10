@@ -439,6 +439,34 @@ def test_store_roundtrip_via_buffer(verbose=True, *args, **kwargs):
     assert s.compare_with(s2, spectra_only=True, plot=False, verbose=verbose)
 
 
+@pytest.mark.fast
+def test_load_spec_lines_without_id(tmp_path):
+    """Spectra of polyatomic molecules (``v1u`` columns) stored with their lines
+    can be loaded again, although the lines have no molecule ``id`` column.
+    See https://github.com/radis/radis/issues/1076"""
+    import numpy as np
+    import pandas as pd
+
+    from radis.tools.database import load_spec
+
+    w = np.linspace(2000, 2010, 101)
+    lines = pd.DataFrame({"wav": [2005.0], "int": [1e-20], "v1u": [1], "v1l": [0]})
+    lines.attrs["id"] = 2  # CO2, as set by the line-by-line code; not stored
+    s = Spectrum(
+        {"wavenumber": w, "abscoeff": np.exp(-((w - 2005) ** 2))},
+        units={"abscoeff": "cm-1"},
+        conditions={"molecule": "CO2", "path_length": 1},
+        cond_units={"path_length": "cm"},
+        lines=lines,
+        waveunit="cm-1",
+    )
+
+    file = str(tmp_path / "co2_lines.spec")
+    s.store(file, discard=[], compress=False)
+    s2 = load_spec(file)
+    assert list(s2.lines.columns) == ["wav", "int", "v1u", "v1l"]
+
+
 if __name__ == "__main__":
     import pytest
 
