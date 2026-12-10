@@ -28,6 +28,9 @@ def func1(**kwargs):
 
 
 @pytest.mark.needs_connection
+# validation vs external NIST/SpectraPlot references with ~1% tolerance:
+# run without multi_sparse_grid, whose grid-splitting error exceeds it
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_Kurucz_vs_NISTandSpectraplot(plot=True, verbose=True):
     def broad_arbitrary(**kwargs):
         """An arbitrary broadening formula in SpectraPlot (https://spectraplot.com/)"""
@@ -62,7 +65,8 @@ def test_Kurucz_vs_NISTandSpectraplot(plot=True, verbose=True):
             wavelength_max=778,
             wstep=0.001,
             species="O_I",
-            optimization="simple",
+            # optimization left to default (None): "simple" is incompatible
+            # with the default SPARSE_WAVERANGE='multi_sparse_grid'
             path_length=1,  # cm
             pressure=1,  # atm
             verbose=0,
@@ -88,10 +92,20 @@ def test_Kurucz_vs_NISTandSpectraplot(plot=True, verbose=True):
 
 @pytest.mark.needs_connection
 @pytest.mark.skipif(isinstance(vaex, NotInstalled), reason="Vaex not available")
+# same as above: tolerance vs external reference is tighter than multi_sparse_grid
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_Kurucz_vs_NISTandSpectraplot_4000(plot=True, verbose=True):
     initial_engine = radis.config["DATAFRAME_ENGINE"]
     radis.config["DATAFRAME_ENGINE"] = "vaex"
+    try:
+        _test_Kurucz_vs_NISTandSpectraplot_4000(plot=plot, verbose=verbose)
+    finally:
+        # always restore the engine, even on failure, so that later tests
+        # don't unexpectedly run with vaex dataframes
+        radis.config["DATAFRAME_ENGINE"] = initial_engine
 
+
+def _test_Kurucz_vs_NISTandSpectraplot_4000(plot=True, verbose=True):
     w, I = np.loadtxt(
         getValidationCase("spectraplot_O_4000K.csv"),
         skiprows=1,
@@ -136,8 +150,6 @@ def test_Kurucz_vs_NISTandSpectraplot_4000(plot=True, verbose=True):
         )
 
     assert np.isclose(I_RADIS, I_SpectraPlot, rtol=1.4e-2)
-
-    radis.config["DATAFRAME_ENGINE"] = initial_engine
 
 
 if __name__ == "__main__":

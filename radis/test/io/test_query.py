@@ -19,6 +19,7 @@ except ImportError:
     vaex = NotInstalled(*not_installed_vaex_args)
 
 # pytestmark = pytest.mark.random_order(disabled=True)
+# (fixture no_sparse_waverange is defined in radis/test/conftest.py)
 
 
 # ignored by pytest with argument -m "not needs_connection"
@@ -169,9 +170,14 @@ def test_hitran_isotopologues(*args, **kwargs):
 
 
 @pytest.mark.needs_connection
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_calc_hitran_spectrum(verbose=True, plot=False, *args, **kwargs):
     """
     Test full range & partial loading of CO spectrum
+
+    Runs with SPARSE_WAVERANGE=False: with multi_sparse_grid the wing values
+    depend on the loaded line set at the level of the coarse grid blocks, so
+    full-range vs partial-range loading differ slightly more than rtol=0.007.
     """
 
     from radis import spectrum_test
@@ -201,6 +207,7 @@ def test_calc_hitran_spectrum(verbose=True, plot=False, *args, **kwargs):
 
 @pytest.mark.needs_connection
 @pytest.mark.skipif(isinstance(vaex, NotInstalled), reason="Vaex not available")
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_pytable_vs_vaex(verbose=True):
     import numpy as np
     from astropy import units as u
@@ -216,6 +223,9 @@ def test_pytable_vs_vaex(verbose=True):
         "mole_fraction": 0.1,
         "path_length": 1,  # cm
         "broadening_method": "fft",
+        # fft requires the LDM optimization (was the former default
+        # optimization='simple') and is incompatible with multi_sparse_grid
+        "optimization": "simple",
         "verbose": verbose,
     }
     Tgas = 1000

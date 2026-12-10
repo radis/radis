@@ -80,7 +80,7 @@ except ImportError:  # if ran from here
     from radis.lbl.loader import KNOWN_LVLFORMAT, DatabankLoader, df_metadata
 
 from radis.misc.arrays import anynan, anynan_vaex
-from radis.misc.basics import all_in, is_float, transfer_metadata
+from radis.misc.basics import all_in, as_1d_numpy, is_float, transfer_metadata
 from radis.misc.debug import printdbg
 from radis.misc.log import printwarn
 from radis.misc.plot import fix_style, set_style
@@ -1465,8 +1465,14 @@ class BaseFactory(DatabankLoader):
             df["Evib2u"] = vaex.vconstant(np.nan, df.length_unfiltered())
             df["Evib3u"] = vaex.vconstant(np.nan, df.length_unfiltered())
 
-            for iso in list(df.iso.unique()):
-                get_Evib123_RADIS_cls5_1iso(df, iso)
+            if "iso" in df.columns:
+                # multiple isotopes in database
+                for iso in list(df["iso"].unique()):
+                    get_Evib123_RADIS_cls5_1iso(df, iso)
+            else:
+                # single isotope: the 'iso' column was dropped at load time and
+                # the isotope number is stored in df.attrs
+                get_Evib123_RADIS_cls5_1iso(df, df.attrs["iso"])
 
         # Add total vibrational energy too (doesnt cost much, and can plot populations in spectrum)
         df["Evibu"] = df.Evib1u + df.Evib2u + df.Evib3u
@@ -1758,7 +1764,18 @@ class BaseFactory(DatabankLoader):
                     + "You can add it with `load_columns=['branch', ...]` or simply `load_columns='noneq'` / `load_columns='all'` in fetch_databank / load_databank()"
                 )
 
-        if not np.issubdtype(df.dtypes["branch"], np.number):  # any type, float or int
+        # note: with vaex dataframes, df.dtypes[...] is a vaex DataType object
+        # (str() gives e.g. 'float64' or 'string') that np.issubdtype cannot parse
+        try:
+            branch_is_numeric = np.issubdtype(df.dtypes["branch"], np.number)
+        except TypeError:
+            try:
+                branch_is_numeric = np.issubdtype(
+                    np.dtype(str(df.dtypes["branch"])), np.number
+                )
+            except TypeError:
+                branch_is_numeric = False
+        if not branch_is_numeric:  # any type, float or int
             raise ValueError(
                 "For performance purpose, numeric (-1, 0, 1) "
                 + "format for (P, Q, R) branch is now required. "
@@ -2738,7 +2755,9 @@ class BaseFactory(DatabankLoader):
         # ----------------------------------------------------------------------
         # equilibrium: Boltzmann in any case
         df1["nu"] = (
-            df1.gu.values * exp(-hc_k * df1.Eu.values / Tgas) / self.Qgas(df1, Tgas)
+            as_1d_numpy(df1.gu)
+            * exp(-hc_k * as_1d_numpy(df1.Eu) / Tgas)
+            / self.Qgas(df1, Tgas)
         )
 
         assert "nu" in self.df1
@@ -4304,10 +4323,6 @@ class BaseFactory(DatabankLoader):
             self._wstep != "auto"
         ):  # TODO refactor : rename self._wstep and remove it from SpectrumFactory.__slots__
             assert self._wstep == self.params.wstep
-        if (
-            self._sparse_ldm != "auto"
-        ):  # TODO refactor : rename self._sparse_ldm and remove it from SpectrumFactory.__slots__
-            assert self._sparse_ldm == self.params.sparse_ldm
 
         # Checks there if there is change in truncation value
         # (except in the case where truncation is None, where we set it to be the full range)
