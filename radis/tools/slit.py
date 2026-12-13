@@ -1604,16 +1604,18 @@ def triangular_slit(
         wunit = waveunit
 
     # Build first half
-    slope = 1 / (FWHM - wstep)
+    slope = 1 / FWHM
     a = int(FWHM / wstep)
-    I = 1 - np.arange(0, a) * slope * wstep  # slope
+    I = 1 - np.arange(0, a + 1) * slope * wstep  # slope
 
     # Zeros
-    if FWHM % wstep:  # add one extra zero when not a divider
+    if I[-1] <= 0 or np.isclose(I[-1], 0.0, atol=1e-12):
+        I[-1] = 0.0
+    else:  # add one extra zero when not an exact divider
         footerspacing += 1
     f = int(footerspacing)  # add zeros (footer)
     I = np.hstack((I, np.zeros(f)))
-    w = np.linspace(0, len(I) * wstep, len(I))
+    w = np.linspace(0, (len(I) - 1) * wstep, len(I))
 
     # Mirror to get second half
     I = np.hstack((I[1:][::-1], I))
@@ -1757,7 +1759,7 @@ def trapezoidal_slit(
 
     # Mirror to get second half, add top
     I = np.hstack((I[1:][::-1], np.ones(b), I[1:]))
-    w = wstep * np.linspace(-len(I) / 2, len(I) / 2, len(I)) + center
+    w = wstep * np.linspace(-(len(I) - 1) / 2, (len(I) - 1) / 2, len(I)) + center
 
     # Normalize
     if norm_by == "area":  # normalize by the area

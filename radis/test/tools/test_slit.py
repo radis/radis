@@ -814,6 +814,48 @@ def test_rejects_axis_crossing_zero():
         )
 
 
+@pytest.mark.fast
+def test_slit_grid_spacing_and_footerspacing():
+    """Ensure trapezoidal and triangular slits use exact wstep and keep active
+    wavelengths and normalized values invariant when footerspacing changes (see #1077).
+    """
+    from radis.tools.slit import get_slit_function
+
+    cases = [
+        ("trapezoidal", (0.36, 0.44), 0.01),
+        ("triangular", 0.4, 0.01),
+        ("triangular", 0.4, 0.05),
+        ("triangular", 1.0, 0.25),
+        ("triangular", 0.5, 0.25),
+        ("triangular", 0.14, 0.002),
+        ("triangular", 0.45, 0.1),
+    ]
+    for shape, arg, wstep in cases:
+        w0, I0 = get_slit_function(
+            arg,
+            "nm",
+            shape=shape,
+            center_wavespace=600.0,
+            wstep=wstep,
+            footerspacing=0,
+            verbose=False,
+        )
+        w10, I10 = get_slit_function(
+            arg,
+            "nm",
+            shape=shape,
+            center_wavespace=600.0,
+            wstep=wstep,
+            footerspacing=10,
+            verbose=False,
+        )
+        assert np.isclose((w0[-1] - w0[0]) / (len(w0) - 1), wstep)
+        assert np.isclose((w10[-1] - w10[0]) / (len(w10) - 1), wstep)
+        assert I0[0] == 0.0 and I0[-1] == 0.0
+        assert np.allclose(w0[I0 > 0], w10[I10 > 0])
+        assert np.allclose(I0[I0 > 0], I10[I10 > 0])
+
+
 def _run_testcases(plot=True, close_plots=False, verbose=True, *args, **kwargs):
 
     # Validation
