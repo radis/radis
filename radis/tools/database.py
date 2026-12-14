@@ -822,15 +822,23 @@ def _fix_format(file, sload):
         lines = sload["lines"]
         from radis.db.classes import HITRAN_CLASS1, get_molecule
 
-        if "v1u" in lines and get_molecule(lines.id.iloc[0]) in HITRAN_CLASS1:
-            printr(
-                f"File {basename(file)}"
-                + " has a deprecated structure "
-                + "(v1u in lines is now called vu). Fixed this time, but regenerate "
-                + "database ASAP."
-            )
-            # Fix it:
-            lines.rename(columns={"v1u": "vu", "v1l": "vl"}, inplace=True)
+        if "v1u" in lines and len(lines) > 0:
+            if "id" in lines:
+                molecule = get_molecule(lines.id.iloc[0])
+            elif "id" in lines.attrs:
+                molecule = get_molecule(lines.attrs["id"])
+            else:
+                cond = sload.get("conditions", {})
+                molecule = cond.get("molecule") or cond.get("species")
+            if molecule in HITRAN_CLASS1:
+                printr(
+                    f"File {basename(file)}"
+                    + " has a deprecated structure "
+                    + "(v1u in lines is now called vu). Fixed this time, but regenerate "
+                    + "database ASAP."
+                )
+                # Fix it:
+                lines.rename(columns={"v1u": "vu", "v1l": "vl"}, inplace=True)
 
     # Fix syntax of RAdis <= 0.9.26
     # -----------------------------

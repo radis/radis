@@ -17,6 +17,7 @@ Run only fast tests (i.e: tests that a  'fast' label)::
 """
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from radis.los.slabs import MergeSlabs, SerialSlabs
@@ -213,6 +214,94 @@ def test_serial_slabs_radiance(
     # Test operators
     s_serial = s > s
     assert s_serial == s_los
+
+
+@pytest.mark.fast
+def test_loaded_spectrum_lines_without_id(tmp_path):
+    """Ensure load_spec, MergeSlabs, and line_survey work when lines lack id."""
+    from radis.spectrum import Spectrum
+    from radis.tools.database import load_spec
+
+    wav = np.linspace(2100.0, 2110.0, 50)
+    abscoeff = np.full_like(wav, 0.01)
+
+    co_lines = pd.DataFrame(
+        {
+            "wav": [2102.0, 2105.0],
+            "shiftwav": [2102.0, 2105.0],
+            "int": [1e-20, 2e-20],
+            "S": [1e-20, 2e-20],
+            "vu": [1, 2],
+            "vl": [0, 1],
+            "jl": [1, 2],
+            "branch": ["P", "R"],
+            "iso": [1, 1],
+            "A": [1.0, 1.0],
+            "fwhm_voigt": [0.1, 0.1],
+            "El": [100.0, 200.0],
+        }
+    )
+    co_lines.attrs["id"] = 5
+    co_cond = {
+        "wavenum_min": 2100.0,
+        "wavenum_max": 2110.0,
+        "species": "CO",
+        "isotope": "1",
+        "dbformat": "hitran",
+        "path_length": 1.0,
+        "Tgas": 700.0,
+        "mole_fraction": 0.1,
+        "cutoff": 0.0,
+        "medium": "air",
+        "waveunit": "cm-1",
+        "thermal_equilibrium": True,
+        "db_use_cached": True,
+    }
+    co_spec = Spectrum(
+        {"wavenumber": wav, "abscoeff": abscoeff},
+        lines=co_lines,
+        conditions=co_cond,
+        cond_units={"path_length": "cm"},
+        units={"abscoeff": "cm-1", "wavenumber": "cm-1"},
+    )
+    co_file = tmp_path / "co_lines.spec"
+    co_spec.store(str(co_file), discard=[], compress=False)
+
+    loaded_co = load_spec(str(co_file), binary=False)
+    assert "id" not in loaded_co.lines
+
+    survey_html = tmp_path / "survey.html"
+    loaded_co.line_survey(
+        overlay="abscoeff",
+        barwidth="fwhm_voigt",
+        writefile=str(survey_html),
+    )
+    assert survey_html.exists()
+
+    merged = MergeSlabs(loaded_co, loaded_co)
+    assert (merged.lines["id"] == 5).all()
+
+    co2_lines = pd.DataFrame(
+        {
+            "wav": [2102.0, 2105.0],
+            "int": [1e-20, 2e-20],
+            "v1u": [1, 2],
+            "v1l": [0, 1],
+        }
+    )
+    co2_cond = dict(co_cond, species="CO2")
+    co2_spec = Spectrum(
+        {"wavenumber": wav, "abscoeff": abscoeff},
+        lines=co2_lines,
+        conditions=co2_cond,
+        cond_units={"path_length": "cm"},
+        units={"abscoeff": "cm-1", "wavenumber": "cm-1"},
+    )
+    co2_file = tmp_path / "co2_lines.spec"
+    co2_spec.store(str(co2_file), discard=[], compress=False)
+
+    loaded_co2 = load_spec(str(co2_file), binary=False)
+    assert "v1u" in loaded_co2.lines
 
 
 def _run_testcases(
