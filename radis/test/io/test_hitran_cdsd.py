@@ -777,6 +777,42 @@ def test_hitran_unsupported_engine_error(tmp_path, monkeypatch):
         fetch_hitran("CO", **kwargs)
 
 
+@pytest.mark.fast
+@pytest.mark.parametrize("isotope", [2, "2"])
+def test_fetch_hitran_isotope_int_or_str(isotope, tmp_path, monkeypatch):
+    """``isotope`` can be given as an int or a str, like in
+    :py:func:`~radis.io.hitemp.fetch_hitemp`"""
+    import pandas as pd
+
+    from radis.api.hdf5 import DataFileManager
+    from radis.api.hitranapi import HITRANDatabaseManager
+    from radis.io.hitran import fetch_hitran
+
+    def write_lines(self, local_file, **kwargs):
+        lines = pd.DataFrame({"wav": [2000.0, 2001.0, 2002.0], "iso": [1, 2, 1]})
+        DataFileManager("pytables").write(
+            local_file[0], lines, append=False, data_columns=["wav", "iso"]
+        )
+
+    # no download, and do not change the user's radis.json
+    monkeypatch.setattr(HITRANDatabaseManager, "download_and_parse", write_lines)
+    monkeypatch.setattr(HITRANDatabaseManager, "register", lambda self, *args: None)
+    monkeypatch.setattr(
+        HITRANDatabaseManager, "clean_download_files", lambda self: None
+    )
+
+    df = fetch_hitran(
+        "CO",
+        isotope=isotope,
+        local_databases=str(tmp_path),
+        databank_name="HITRAN-CO-ISOTOPE-TEST",
+        engine="pytables",
+        verbose=False,
+    )
+
+    assert list(df["wav"]) == [2001.0]
+
+
 def _run_testcases(verbose=True, *args, **kwargs):
 
     test_hitran_names_match(verbose=verbose, *args, **kwargs)
