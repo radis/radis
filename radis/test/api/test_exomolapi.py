@@ -75,6 +75,37 @@ def test_pickup_gE_line_positions_from_states(engine, with_trans_wavenumber):
     out = out.sort_values("i_upper")
 
     np.testing.assert_allclose(out["nu_lines"], [1431.977929, 1368.700414])
+    # E_upper is not kept (recoverable as nu_lines + elower)
+    assert "eupper" not in out.columns
+    np.testing.assert_allclose(
+        out["nu_lines"] + out["elower"], [1431.977929, 2800.678343]
+    )
     assert any("differ from the states-file" in str(x.message) for x in w) == (
         with_trans_wavenumber
     )
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("engine", ["pytables", "vaex"])
+def test_cache_has_states_nu_lines(engine, tmp_path):
+    """.trans caches are trusted only if flagged as written with line positions
+    from the states file"""
+    import pandas as pd
+
+    from radis.api.exomolapi import NU_LINES_SOURCE_METADATA, cache_has_states_nu_lines
+    from radis.api.hdf5 import DataFileManager
+
+    if engine == "vaex":
+        pytest.importorskip("vaex")
+    mgr = DataFileManager(engine)
+    df = pd.DataFrame({"nu_lines": [1.0, 2.0], "elower": [0.0, 1.0]})
+    if engine == "vaex":
+        import vaex
+
+        df = vaex.from_pandas(df)
+    cache_file = mgr.cache_file(tmp_path / "test.trans.bz2")
+    mgr.write(cache_file, df)
+
+    assert not cache_has_states_nu_lines(mgr, cache_file)  # old cache
+    mgr.add_metadata(cache_file, NU_LINES_SOURCE_METADATA)
+    assert cache_has_states_nu_lines(mgr, cache_file)
