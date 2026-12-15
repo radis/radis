@@ -122,3 +122,42 @@ def test_broadening_from_recipes_signed_m0():
     # m:             -1    1     2     1    -2     3    -3(min) 3(max)  none
     assert alpha_ref.tolist() == [0.20, 0.11, 0.13, 0.11, 0.21, 0.12, 0.22, 0.12, 0.07]
 
+
+@pytest.mark.fast
+def test_broadening_from_recipes_half_integer_signed_m0():
+    """Half-integer J (e.g. 16O-1H__air.broad): m = -0.5 and +0.5 are distinct
+    table entries, and the result does not depend on the table row order"""
+    import pandas as pd
+
+    from radis.api.exomolapi import broadening_from_recipes
+
+    m0 = pd.DataFrame(
+        {
+            "code": ["m0"] * 6,
+            "alpha_ref": [0.0790, 0.0785, 0.0780, 0.0775, 0.0770, 0.0765],
+            "n_Texp": [0.70, 0.69, 0.68, 0.67, 0.66, 0.65],
+            "jlower": [-1.5, -0.5, 0.5, 1.5, 2.5, -2.5],
+        }
+    )
+    #               Q(0.5) R(0.5) P(1.5) Q(1.5) R(1.5) P(0.5)->m=-0.5
+    jlower = np.array([0.5, 0.5, 1.5, 1.5, 1.5, 0.5])
+    jupper = np.array([0.5, 1.5, 0.5, 1.5, 2.5, -0.5])
+    # m:                0.5   1.5   -1.5   1.5   2.5   -0.5
+    expected = [0.0780, 0.0775, 0.0790, 0.0775, 0.0770, 0.0785]
+    for order in (m0, m0.iloc[::-1], m0.sample(frac=1, random_state=0)):
+        alpha_ref, n_Texp = broadening_from_recipes(order, jlower, jupper)
+        np.testing.assert_allclose(alpha_ref, expected)
+        np.testing.assert_allclose(n_Texp, [0.68, 0.67, 0.70, 0.67, 0.66, 0.69])
+
+    # |m| tables with half-integer m
+    m0_abs = pd.DataFrame(
+        {
+            "code": ["m0"] * 3,
+            "alpha_ref": [0.08, 0.07, 0.06],
+            "n_Texp": [0.5] * 3,
+            "jlower": [0.5, 1.5, 2.5],
+        }
+    )
+    alpha_ref, _ = broadening_from_recipes(m0_abs, jlower, jupper)
+    np.testing.assert_allclose(alpha_ref, [0.08, 0.07, 0.07, 0.07, 0.06, 0.08])
+

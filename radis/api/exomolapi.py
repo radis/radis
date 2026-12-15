@@ -867,12 +867,16 @@ def broadening_from_recipes(
 
     if (codes == "m0").any():
         m0 = bdat[codes == "m0"]
-        dj = ju - jl
+        # m is half-integer for half-integer J (e.g. OH, NO), where the signed
+        # tables have different values for m = -0.5 and +0.5: work with the
+        # original J and use the integer 2m as the lookup index on both sides.
+        dj = np.rint(jupper - jlower).astype(int)
         pqr = np.isin(dj, (-1, 0, 1))  # other lines have no m
-        m_table = np.asarray(m0["jlower"], dtype=int)
+        m_table = np.rint(2 * np.asarray(m0["jlower"], dtype=float)).astype(int)
         # ExoMol 2024 tabulates |m|; older files (most air ones) the signed m
         signed = (m_table < 0).any()
-        m = np.where(dj == -1, -jl, np.where(dj == 1, jl + 1, jl))
+        m = np.where(dj == -1, -jlower, np.where(dj == 1, jlower + 1, jlower))
+        m = np.rint(2 * m).astype(int)  # 2m
         if not signed:
             m = np.abs(m)
         if not used:
