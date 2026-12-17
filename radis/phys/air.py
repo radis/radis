@@ -32,30 +32,27 @@ def air_index_dispersion(lbd):
     Standard air: dry air at 15 °C, 101.325 kPa and with 450 ppm CO2 content
     Range of validity: "approximately 300 nm to 1690 nm"
     """
+    import warnings
+
+    import numpy as np
 
     n = 1 + 0.05792105 / (238.0185 - lbd**-2) + 0.00167917 / (57.362 - lbd**-2)
 
     # outside validity range
     left = 0.3
 
-    if type(lbd) in (int, float) and lbd < left:
-        n = 1
-
-        import warnings
-
-        warnings.warn(
-            f"air_index_dispersion used below its lower limit of validity: {left*1000:.0f} nm"
-        )
-
-    import numpy as np
-
-    if type(lbd) == np.ndarray and any(lbd < left):
+    if np.ndim(lbd) == 0:
+        if lbd < left:
+            n = 1
+            warnings.warn(
+                "air_index_dispersion used below its lower limit of "
+                f"validity: {left*1000:.0f} nm"
+            )
+    elif isinstance(lbd, np.ndarray) and np.any(lbd < left):
         n[lbd < left] = 1
-
-        import warnings
-
         warnings.warn(
-            f"air_index_dispersion used below its lower limit of validity: {left*1000:.0f} nm"
+            "air_index_dispersion used below its lower limit of "
+            f"validity: {left*1000:.0f} nm"
         )
     return n
 
