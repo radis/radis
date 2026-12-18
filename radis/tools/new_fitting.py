@@ -224,7 +224,7 @@ def residual_NonLTE(params, conditions, s_data, sf, log, verbose):
     # Deal with the case of multiple Tvib temperatures
     if "Tvib0" in kwargs:  # There is trace of a "Tvib fragmentation" before
         Tvib = []
-        for kw in kwargs:
+        for kw in list(kwargs):
             if "Tvib" in kw:  # Such as "Tvib0", "Tvib1" or so
                 Tvib.append(kwargs[kw])  # Bring them altogether, uwu
                 kwargs.pop(kw)  # Dispose the fragmented one in kwargs
