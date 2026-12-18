@@ -199,6 +199,15 @@ def test_nonnan_index(*args, **kwargs):
     assert first_nonnan_index(a) == None
     assert last_nonnan_index(a) == None  # len(a)-1
 
+    # Only the first value is not nan: both indexes are 0
+    a = np.array([1.0, np.nan, np.nan])
+    assert first_nonnan_index(a) == 0
+    assert last_nonnan_index(a) == 0
+
+    a = np.array([1.0])
+    assert first_nonnan_index(a) == 0
+    assert last_nonnan_index(a) == 0
+
 
 @pytest.mark.fast
 def test_find_first(*args, **kwargs):
