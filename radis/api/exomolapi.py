@@ -118,11 +118,20 @@ def read_def(deff):
     maxnu = 0.0
     quantum_labels = []
     unc = False
+
+    def _parse_optional_float(value):
+        if pd.isna(value):
+            return None
+        text = str(value).strip()
+        if not text or text.lower() in ("none", "nan"):
+            return None
+        return float(text)
+
     for i, com in enumerate(dat["COMMENT"]):
         if "Default value of Lorentzian half-width" in com:
-            alpha_ref = float(dat["VAL"][i])
+            alpha_ref = _parse_optional_float(dat["VAL"][i])
         elif "Default value of temperature exponent" in com:
-            n_Texp = float(dat["VAL"][i])
+            n_Texp = _parse_optional_float(dat["VAL"][i])
         elif "No. of transition files" in com:
             ntransf = int(dat["VAL"][i])
         elif "Maximum wavenumber (in cm-1)" in com:
