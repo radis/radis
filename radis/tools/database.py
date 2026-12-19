@@ -176,7 +176,7 @@ def save(
         If ``2``, removes all quantities that can be regenerated with s.update(),
         e.g, transmittance if abscoeff and path length are given, radiance if
         emisscoeff and abscoeff are given in non-optically thin case, etc.
-        Default ``False``
+        Default ``True``
     add_info: list, or None/False
         append these parameters and their values if they are in conditions.
         e.g::
@@ -225,7 +225,7 @@ def save(
                 sjson, path, compression=True, properties={"ndarray_compact": True}
             )
         else:
-            json_tricks.dump(sjson, path, indent=4)
+            json_tricks.dump(sjson, path, indent=4, allow_nan=True)
 
         if verbose:
             print(f"Spectrum stored to buffer ({path.tell() / 1e6:.2f} MB)")
@@ -251,7 +251,7 @@ def save(
     else:
         with open(fout, "w") as f:
             #        json.dump(sjson, f)
-            json_tricks.dump(sjson, f, indent=4)  # takes more space but more readable
+            json_tricks.dump(sjson, f, indent=4, allow_nan=True)  # takes more space but more readable
 
     if verbose:
         print(f"Spectrum stored in {fout} ({getsize(fout) / 1024 * 1e-3:.1f}Mb)")
