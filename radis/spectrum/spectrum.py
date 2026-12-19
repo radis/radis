@@ -3036,43 +3036,61 @@ class Spectrum(object):
         mode,
         plot_slit,
         store,
+        slit_dispersion,
+        slit_dispersion_threshold,
         auto_recenter_crop,
         assert_evenly_spaced,
         verbose,
+        inplace,
         *args,
         **kwargs,
     ):
+        """Apply a slit given in nm to a Spectrum stored in cm-1.
+
+        The spectrum is resampled on an evenly spaced wavelength grid, convolved
+        there, and interpolated back on its original wavenumber grid, so that the
+        slit keeps the same width in nm over the whole range. Called by
+        :py:meth:`~radis.spectrum.spectrum.Spectrum.apply_slit`, which documents
+        the parameters.
+        """
+        if slit_dispersion is not None:
+            raise NotImplementedError(
+                "slit_dispersion is not supported yet when a slit in nm is "
+                "applied to a Spectrum stored in cm-1"
+            )
+
         from scipy.interpolate import interp1d
 
         from radis.tools.slit import convolve_with_slit, get_slit_function
 
+        waveunit = self.get_waveunit()  # 'cm-1'
         w_cm = self._q["wavespace"]
         w_nm = cm2nm(w_cm[::-1])  # increasing order
         w_uniform = np.linspace(w_nm.min(), w_nm.max(), len(w_nm))
 
-        I_conv_slices = {}
+        # Get slit once and for all, in nm
+        wslit_nm, Islit_nm = get_slit_function(
+            slit_function,
+            unit="nm",
+            norm_by=norm_by,
+            shape=shape,
+            center_wavespace=center_wavespace,
+            return_unit="nm",
+            wstep=np.diff(w_uniform).min(),
+            auto_recenter_crop=auto_recenter_crop,
+            verbose=verbose,
+            plot=plot_slit,
+            *args,
+            **kwargs,
+        )
 
+        I_conv = {}
         for qns in varlist:
-            q = qns[:-7]
+            q = qns[:-7]  # new name  (minus '_noslit')
             I = self._q[qns][::-1]
 
             interp_to_nm = interp1d(w_nm, I, kind="linear", fill_value="extrapolate")
             I_interp = interp_to_nm(w_uniform)
-
-            wslit_nm, Islit_nm = get_slit_function(
-                slit_function,
-                unit="nm",
-                norm_by=norm_by,
-                shape=shape,
-                center_wavespace=center_wavespace,
-                return_unit="nm",
-                wstep=np.diff(w_uniform).min(),
-                auto_recenter_crop=auto_recenter_crop,
-                verbose=verbose,
-                plot=plot_slit,
-                *args,
-                **kwargs,
-            )
 
             _, I_conv_nm = convolve_with_slit(
                 w_uniform,
@@ -3088,12 +3106,10 @@ class Spectrum(object):
             interp_back = interp1d(
                 w_uniform, I_conv_nm, kind="linear", fill_value="extrapolate"
             )
-            I_final = interp_back(w_nm)[::-1]
-
-            I_conv_slices[q] = [I_final]
+            I_conv[q] = interp_back(w_nm)[::-1]  # back on the original w_cm grid
 
         new_units = {}
-        for q in I_conv_slices.keys():
+        for q in I_conv.keys():
             qns = q + "_noslit"
             if norm_by == "area":
                 new_units[q] = self.units[qns]
@@ -3102,27 +3118,56 @@ class Spectrum(object):
             else:
                 raise ValueError(f"Unknown normalization type: {norm_by}")
 
-        for q in I_conv_slices.keys():
-            I_conv = np.hstack(I_conv_slices[q])
-            self._q[q] = I_conv
-            self.units[q] = new_units[q]
+        # Store all variables (same as the main path of apply_slit). Convolved
+        # arrays are on the original grid, so they can always be stored inplace.
+        if inplace:
+            for q in I_conv.keys():
+                self._q[q] = I_conv[q]
+                self.units[q] = new_units[q]
+            s_out = self
+        else:
+            # make new spectrum, with only the convolved arrays
+            quantities = {"wavespace": w_cm}  # a copy is created in Spectrum creation
+            quantities.update(I_conv)
+            s_out = Spectrum(
+                quantities,
+                units=new_units,
+                conditions=self.conditions.copy(),
+                cond_units=self.cond_units.copy(),
+                wunit=waveunit,
+                name=self.name,
+                check_wavespace=False,
+            )
 
+        # Store slit in Spectrum, in the Spectrum unit (as get_slit, plot_slit
+        # and copy expect)
         if store:
-            self._slit["wavespace"] = wslit_nm
-            self._slit["intensity"] = Islit_nm
+            wslit, Islit = get_slit_function(
+                slit_function,
+                unit="nm",
+                norm_by=norm_by,
+                shape=shape,
+                center_wavespace=center_wavespace,
+                return_unit=waveunit,
+                wstep=np.abs(np.diff(w_cm)).min(),
+                auto_recenter_crop=auto_recenter_crop,
+                verbose=False,
+                plot=False,
+                *args,
+                **kwargs,
+            )
+            s_out._slit["wavespace"] = wslit  # in 'waveunit'
+            s_out._slit["intensity"] = Islit
 
-        self.conditions.update(
-            {
-                "slit_function": slit_function,
-                "slit_unit": "nm",
-                "slit_dispersion": None,
-                "slit_dispersion_threshold": None,
-                "slit_shape": shape,
-                "norm_by": norm_by,
-            }
-        )
+        # Update conditions
+        s_out.conditions["slit_function"] = slit_function
+        s_out.conditions["slit_unit"] = "nm"  # input slit unit
+        s_out.conditions["slit_dispersion"] = slit_dispersion
+        s_out.conditions["slit_dispersion_threshold"] = slit_dispersion_threshold
+        s_out.conditions["slit_shape"] = shape
+        s_out.conditions["norm_by"] = norm_by
 
-        return self
+        return s_out
 
     def apply_slit(
         self,
@@ -3227,6 +3272,10 @@ class Spectrum(object):
                 if your spectrum is stored in ``cm-1`` the wavenumbers are
                 converted to wavelengths before being forwarded to the dispersion
                 function
+
+            .. note::
+                not supported yet when a slit in ``nm`` is applied to a Spectrum
+                stored in ``cm-1``: raises a ``NotImplementedError``.
 
             See :func:`~radis.test.tools.test_slit.test_auto_correct_dispersion`
             for an example of the slit dispersion effect.
@@ -3384,6 +3433,28 @@ class Spectrum(object):
             elif waveunit == "nm" and unit == "cm-1":
                 center_wavespace = nm2cm(center_wavespace)  # wavelen > wavenum
 
+        if unit == "nm" and waveunit == "cm-1":
+            # Convolve in wavelength space, so that the slit keeps the same
+            # width in nm over the whole range
+            return self._apply_slit_nm_on_cm1(
+                varlist,
+                slit_function,
+                norm_by,
+                shape,
+                center_wavespace,
+                mode,
+                plot_slit,
+                store,
+                slit_dispersion,
+                slit_dispersion_threshold,
+                auto_recenter_crop,
+                assert_evenly_spaced,
+                verbose,
+                inplace,
+                *args,
+                **kwargs,
+            )
+
         # Get slit once and for all (and convert the slit unit
         # to the Spectrum `waveunit` if wavespaces are different)
         # -------
@@ -3425,25 +3496,6 @@ class Spectrum(object):
             q = qns[:-7]  # new name  (minus '_noslit')
             w_conv_slices = []
             I_conv_slices[q] = []
-
-        if unit == "nm" and waveunit == "cm-1":
-            # special handling for wavelength-space convolution
-            # for constant nm slit
-            return self._apply_slit_nm_on_cm1(
-                varlist,
-                slit_function,
-                norm_by,
-                shape,
-                center_wavespace,
-                mode,
-                plot_slit,
-                store,
-                auto_recenter_crop,
-                assert_evenly_spaced,
-                verbose,
-                *args,
-                **kwargs,
-            )
 
         # Loop over all waverange slices (needed if slit changes over the spectral range)
         for islice, slice_window in enumerate(slice_windows):

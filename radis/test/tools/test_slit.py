@@ -29,11 +29,12 @@ import pytest
 from numpy import abs, cos, linspace, pi, sqrt, tan
 from scipy.integrate import trapezoid
 
+from radis.lbl.calc import calc_spectrum
 from radis.lbl.factory import SpectrumFactory
 from radis.misc.arrays import nantrapz
 from radis.misc.plot import fix_style, set_style
 from radis.misc.printer import printm
-from radis.phys.convert import dcm2dnm, dnm2dcm
+from radis.phys.convert import cm2nm, dcm2dnm, dnm2dcm
 from radis.phys.units import is_homogeneous
 
 # from radis.lbl import SpectrumFactory
@@ -812,6 +813,57 @@ def test_rejects_axis_crossing_zero():
         import_experimental_slit(
             slit, auto_recenter=False, auto_crop=False, norm_by=None
         )
+
+
+# Slit in nm applied to a Spectrum stored in cm-1 (convolved in wavelength space)
+
+
+@pytest.fixture(scope="module")
+def s_cm():
+    setup_test_line_databases()  # registers HITRAN-CO-TEST, works offline
+    return calc_spectrum(
+        2000,
+        2300,
+        molecule="CO",
+        isotope="1",
+        Tgas=1500,
+        mole_fraction=0.1,
+        path_length=1,
+        databank="HITRAN-CO-TEST",
+        verbose=False,
+        warnings={"HighTemperatureWarning": "ignore"},
+    )
+
+
+@pytest.mark.fast
+def test_nm_slit_on_cm1_inplace_false(s_cm):
+    """``inplace=False`` returns a new Spectrum and leaves the original untouched"""
+    s = s_cm.copy()
+    ref = s.copy().apply_slit(0.5, "nm", verbose=False)
+    out = s.apply_slit(0.5, "nm", inplace=False, verbose=False)
+    assert out is not s
+    assert "radiance" not in s.get_vars() and "slit_function" not in s.conditions
+    assert np.allclose(out.get("radiance")[1], ref.get("radiance")[1], equal_nan=True)
+
+
+@pytest.mark.fast
+def test_nm_slit_on_cm1_dispersion_not_ignored(s_cm):
+    """``slit_dispersion`` is not supported yet: raise rather than ignore it"""
+    with pytest.raises(NotImplementedError):
+        s_cm.copy().apply_slit(
+            0.5, "nm", slit_dispersion=lambda l: 1e-3 * l, verbose=False
+        )
+
+
+@pytest.mark.fast
+def test_nm_slit_on_cm1_slit_in_spectrum_unit(s_cm):
+    """The stored slit is in the Spectrum unit (cm-1), as get_slit() documents"""
+    s = s_cm.copy().apply_slit(0.5, "nm", verbose=False)
+    wslit, Islit = s.get_slit()
+    w, w_peak = s.get_wavenumber(), wslit[np.argmax(Islit)]
+    assert w.min() < w_peak < w.max()  # cm-1, inside the spectrum
+    expected = 1e7 * 0.5 / cm2nm(w_peak) ** 2  # 0.5 nm expressed in cm-1
+    assert np.isclose(get_FWHM(wslit, Islit), expected, rtol=0.02)
 
 
 def _run_testcases(plot=True, close_plots=False, verbose=True, *args, **kwargs):
