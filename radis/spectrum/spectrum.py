@@ -931,6 +931,11 @@ class Spectrum(object):
         r"""Convert a :py:mod:`specutils` :py:class:`~specutils.spectra.spectrum.Spectrum`
         to a ``radis`` :py:class:`~radis.spectrum.spectrum.Spectrum` object.
 
+        The spectral axis is read as wavelength in vacuum (any length unit:
+        ``Å``, ``nm``, ``µm``, ``cm``...), wavenumber or frequency/energy
+        (converted to ``cm-1``), as in ``specutils``. Other axes (e.g. pixels or
+        velocities) raise a ``ValueError``.
+
         Parameters
         ----------
         spectrum: a ``specutils`` :py:class:`specutils.spectra.spectrum.Spectrum`
@@ -985,18 +990,31 @@ class Spectrum(object):
                 f"Specutils only handles wavelengths in vacuum. Expected `spectrum.meta['waveunit']` to be one of {WAVELENVAC_UNITS}, got  {spectrum.meta['waveunit']}`"
             )
 
+        import astropy.units as u
+
         conditions = spectrum.meta.copy()
 
-        if spectrum.spectral_axis.unit == "nm":
-            # note : in Specutils wavelengths are given as wavelength in vacuum (1e7/X conversion
-            # to wavenumbers)
-            waverange = spectrum.wavelength
+        # Choose the branch by the physical type of the axis, not by its exact
+        # unit, and always pass an explicit ``wunit`` so that ``from_array``
+        # never has to guess vacuum vs. air from a unit string.
+        # Lengths must be checked first: with ``u.spectral()`` equivalencies a
+        # length is also convertible to a wavenumber.
+        axis = spectrum.spectral_axis
+        if axis.unit.is_equivalent(u.m):  # Å, nm, µm, cm, m...
+            waverange = axis.to_value(u.nm)
             waveunit = "nm_vac"
-            if "waveunit" in conditions:
-                conditions["waveunit"] = waveunit
-        else:
-            waverange = spectrum.spectral_axis
-            waveunit = None  # use default
+        elif axis.unit.is_equivalent(u.cm**-1, equivalencies=u.spectral()):
+            # wavenumbers, frequencies, energies
+            waverange = axis.to_value(u.cm**-1, equivalencies=u.spectral())
+            waveunit = "cm-1"
+        else:  # pixels, velocities...
+            raise ValueError(
+                f"Cannot convert a spectral axis in `{axis.unit}` to wavelength "
+                "or wavenumber. Convert it first, e.g. "
+                "`spectrum.with_spectral_axis_unit('nm')`"
+            )
+        if "waveunit" in conditions:
+            conditions["waveunit"] = waveunit  # keep metadata consistent
 
         # Convert to radis Spectrum
         return Spectrum.from_array(
