@@ -589,6 +589,80 @@ def pickup_gE(states, trans, dic_def, skip_optional_data=True, engine="vaex"):
     return trans
 
 
+# HDF5 compression filter applied when writing the ExoMol transition cache to
+# disk (see :py:func:`radis.api.hdf5.compress_hdf5_datasets`). ``zstd`` with
+# level 9 compresses the transition caches ~25% more than ``gzip`` (e.g.
+# ~307 MB vs ~400 MB for a 1.1 GB CoYuTe segment), at the price of requiring
+# ``hdf5plugin`` — a dependency of RADIS — in every environment that reads
+# the cache files (RADIS, Vaex, ExoJAX).
+EXOMOL_CACHE_COMPRESSION = "zstd-9"
+
+
+def compact_trans_cache_columns(trans):
+    """Drop columns that are not needed once the cache file is written, and
+    downcast the small-integer columns (engine-agnostic: works for pandas and
+    Vaex DataFrames).
+
+    Removed columns
+    ---------------
+    - ``i_upper`` / ``i_lower``: only used during the states lookup in
+      :py:func:`~radis.api.exomolapi.pickup_gE`;
+    - ``eupper``: strictly equal to ``nu_lines + elower``, and never used by
+      RADIS calculations. It is only created by :py:func:`pickup_gE` when
+      ``nu_lines`` contains NaNs.
+
+    Downcast columns
+    ----------------
+    ``gup``, ``jlower``, ``jupper`` are small integers (degeneracy, J): int64
+    is a waste, ``int32`` is more than enough.
+
+    Kept as float64
+    ---------------
+    ``nu_lines``, ``Sij0``, ``elower``, ``A``. ``Sij0`` in particular can span
+    many orders of magnitude (down to ~1e-69 for the weakest lines): casting
+    it to float32 would silently underflow a large fraction of the lines to 0.
+
+    Parameters
+    ----------
+    trans: pandas.DataFrame or vaex DataFrame
+        transition DataFrame (as built by :py:func:`read_trans` +
+        :py:func:`pickup_gE` + linestrength computation)
+
+    Returns
+    -------
+    trans: pruned and downcast DataFrame
+    """
+    columns = (
+        list(trans.columns)
+        if isinstance(trans, pd.DataFrame)
+        else list(trans.column_names)
+    )
+    drop = [c for c in ("i_upper", "i_lower", "eupper") if c in columns]
+    cast = [c for c in ("gup", "jlower", "jupper") if c in columns]
+
+    if isinstance(trans, pd.DataFrame):
+        if drop:
+            trans = trans.drop(columns=drop)
+        for col in cast:
+            trans[col] = trans[col].astype("int32")
+    else:
+        # Vaex DataFrames are immutable. Materialize the (small) int arrays up
+        # front, drop the int64 originals, then add the int32 arrays as plain
+        # columns: assigning a numpy array creates a physical column with no
+        # reference to the dropped one, so no ``__``-suffixed copies appear.
+        final_columns = [c for c in trans.column_names if c not in cast] + list(cast)
+        cast_data = {col: trans[col].values.astype("int32") for col in cast}
+        if drop:
+            trans = trans.drop(drop)
+        trans = trans.drop(cast)
+        for col in cast:
+            trans[col] = cast_data[col]
+        leftover = [c for c in trans.column_names if c not in final_columns]
+        if leftover:
+            trans = trans.drop(leftover)
+    return trans
+
+
 # def pickup_gEslow(states, trans):
 #     """Slow version to extract g_upper (gup) and E_lower (elower) from states DataFrame and insert them to transition DataFrame.
 
@@ -1223,13 +1297,19 @@ class MdbExomol(DatabaseManager):
     logsij0 (np array): log line strength at T=Tref
     A (np array): Einstein A coefficient
     elower (np array): the lower state energy (cm-1)
-    gpp (np array): statistical weight
+    gup (np array): statistical weight (upper-state degeneracy)
     jlower (np array): J_lower
     jupper (np array): J_upper
     n_Tref (np array): temperature exponent
     alpha_ref (np array): alpha_ref (gamma0)
     n_Tref_def: default temperature exponent in .def file, used for jlower not given in .broad
     alpha_ref_def: default alpha_ref (gamma0) in .def file, used for jlower not given in .broad
+
+    Columns stored in the cache file: ``nu_lines``, ``Sij0``, ``A``, ``elower``,
+    ``gup``, ``jlower``, ``jupper``. ``eupper = nu_lines + elower``, ``i_upper``
+    and ``i_lower`` are not kept to save disk space (see
+    :py:func:`~radis.api.exomolapi.compact_trans_cache_columns`): recompute
+    ``eupper`` on the fly if needed.
 
     References
     ----------
@@ -1635,7 +1715,17 @@ class MdbExomol(DatabaseManager):
 
                 trans["Sij0"] = self.Sij0
 
-                mgr.write(mgr.cache_file(trans_file), trans)
+                # Compact the cache: drop columns that are not needed once
+                # written (i_upper/i_lower, only used during pickup_gE;
+                # eupper = nu_lines + elower) and downcast small integers
+                # (Sij0 stays float64: float32 would underflow weak lines).
+                trans = compact_trans_cache_columns(trans)
+
+                mgr.write(
+                    mgr.cache_file(trans_file),
+                    trans,
+                    compression=EXOMOL_CACHE_COMPRESSION,
+                )
                 if mgr.engine in ("pytables", "vaex"):
                     mgr.add_metadata(
                         mgr.cache_file(trans_file), NU_LINES_SOURCE_METADATA
@@ -2189,7 +2279,11 @@ if __name__ == "__main__":
             # Load them: #temperature dependent criterion
             jdict = mdb.load(
                 local_files,
-                columns=[k for k in self.__slots__ if k not in ["logsij0"]],
+                columns=[
+                    k
+                    for k in self.__slots__
+                    if k not in ["logsij0", "eupper", "gupper"]
+                ],
                 lower_bound=([("nu_lines", wavenum_min)] if wavenum_min else [])
                 + ([("Sij0", mdb.crit)] if not np.isneginf(mdb.crit) else []),
                 upper_bound=([("nu_lines", wavenum_max)] if wavenum_max else []),
@@ -2199,6 +2293,11 @@ if __name__ == "__main__":
             # set attributes, accessible as e.g:  mdb.nu_lines
             for k in jdict.keys():
                 setattr(self, k, jdict[k])
+
+            # eupper and gupper are not stored in the cache:
+            # eupper = nu_lines + elower, and the degeneracy is cached as "gup"
+            self.eupper = self.nu_lines + self.elower
+            self.gupper = self.gup
 
     nus = np.linspace(1e7 / 1.630e4, 1e7 / 1.6305e4)
 
