@@ -29,6 +29,25 @@ import pandas as pd
 
 from radis.api.hdf5 import vaexsafe_colname
 
+# Allowed difference (cm-1) between the .trans wavenumber column and the
+# states-file energy difference before warning. Both are written to 1e-6 cm-1.
+NU_LINES_TOLERANCE = 1e-4
+
+# Cache metadata marking .trans caches whose nu_lines come from the states file
+# (E_upper - E_lower). Caches without it may hold the .trans wavenumbers.
+NU_LINES_SOURCE_METADATA = {"nu_lines_source": "states"}
+
+
+def cache_has_states_nu_lines(mgr, cache_file):
+    """True if the .trans cache ``cache_file`` was written with line positions
+    from the states file (see :py:data:`NU_LINES_SOURCE_METADATA`).
+
+    Engines without cache metadata (e.g. feather) are always trusted."""
+    if mgr.engine not in ("pytables", "vaex"):
+        return True
+    metadata = mgr.read_metadata(cache_file)
+    return all(metadata.get(k) == v for k, v in NU_LINES_SOURCE_METADATA.items())
+
 
 def exact_molname_exomol_to_simple_molname(exact_exomol_molecule_name):
     """convert the exact molname (used in ExoMol) to the simple molname.
@@ -528,6 +547,7 @@ def pickup_gE(states, trans, dic_def, skip_optional_data=True, engine="vaex"):
     trans = map_add(trans, "J", "jlower", "i_lower")
     trans = map_add(trans, "J", "jupper", "i_upper")
     trans = map_add(trans, "E", "elower", "i_lower")
+    trans = map_add(trans, "E", "eupper", "i_upper")
 
     def has_nan(column):
         try:  # Vaex
@@ -535,9 +555,29 @@ def pickup_gE(states, trans, dic_def, skip_optional_data=True, engine="vaex"):
         except AttributeError:  # Pandas
             return column.hasnans
 
-    if not "nu_lines" in trans or has_nan(trans["nu_lines"]):
-        trans = map_add(trans, "E", "eupper", "i_upper")
-        trans["nu_lines"] = trans["eupper"] - trans["elower"]
+    # Line positions always come from the states file, which holds the
+    # recommended (e.g. MARVEL-corrected) energies. The optional wavenumber
+    # column of the .trans file can be stale: for 24Mg-1H__XAB it was computed
+    # from the calculated energies and is off by up to 27 cm-1.
+    # E_upper is only needed here: it is not kept, since it can be recovered
+    # as nu_lines + elower (RADIS does so in BaseFactory._add_Eu).
+    nu_states = trans["eupper"] - trans["elower"]
+    if "nu_lines" in trans and not has_nan(trans["nu_lines"]):
+        dnu_max = float(abs(trans["nu_lines"] - nu_states).max())
+        if dnu_max > NU_LINES_TOLERANCE:
+            warnings.warn(
+                f"Wavenumbers in the .trans file differ from the states-file "
+                f"energy differences by up to {dnu_max:.3g} cm-1. Using the "
+                "states-file values (E_upper - E_lower)."
+            )
+    trans["nu_lines"] = nu_states
+    if engine == "vaex":
+        # nu_lines is a virtual column computed from eupper: make it a real
+        # column before dropping eupper
+        trans.materialize("nu_lines", inplace=True)
+        trans.drop("eupper", inplace=True)
+    else:
+        trans = trans.drop(columns="eupper")
 
     ### Step 2. Extra quantum numbers (e/f parity, vib and rot numbers)
     # -----------------------------------------------------------------
@@ -978,7 +1018,6 @@ def make_j2b_m0(bdat, alpha_ref_default=0.07, n_Texp_default=0.5, jlower_max=Non
 
     # Raise a minor warning if default values are used for high J values
     if Nblower > (np.max(jlower_arr) + 1):
-        import warnings
 
         from radis.misc.warning import AccuracyWarning
 
@@ -1673,6 +1712,18 @@ class MdbExomol(DatabaseManager):
                     )
                 os.remove(mgr.cache_file(trans_file))
 
+            if mgr.cache_file(trans_file).exists() and cache != "force":
+                # Caches written before nu_lines was always taken from the states
+                # file lack the metadata flag and may hold the .trans
+                # wavenumbers: regenerate.
+                if not cache_has_states_nu_lines(mgr, mgr.cache_file(trans_file)):
+                    self._printer.info(
+                        f"Cache {mgr.cache_file(trans_file).name} predates line positions "
+                        "from the states file. Regenerating it.",
+                        indent=2,
+                    )
+                    os.remove(mgr.cache_file(trans_file))
+
             if not mgr.cache_file(trans_file).exists():
                 if cache == "force":
                     raise ValueError(
@@ -1716,6 +1767,10 @@ class MdbExomol(DatabaseManager):
                 trans["Sij0"] = self.Sij0
 
                 mgr.write(mgr.cache_file(trans_file), trans)
+                if mgr.engine in ("pytables", "vaex"):
+                    mgr.add_metadata(
+                        mgr.cache_file(trans_file), NU_LINES_SOURCE_METADATA
+                    )
 
     def set_broadening_coef(
         self,

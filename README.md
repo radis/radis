@@ -1,5 +1,5 @@
 [![PyPI](https://img.shields.io/pypi/v/radis.svg)](https://pypi.python.org/pypi/radis) [![Downloads](https://img.shields.io/pypi/dw/radis.svg)](https://pypistats.org/packages/radis) [![Article](https://zenodo.org/badge/doi/10.1016/j.jqsrt.2018.09.027.svg)](https://linkinghub.elsevier.com/retrieve/pii/S0022407318305867) [![Spectral Synthesis Algorithm](https://zenodo.org/badge/doi/10.1016/j.jqsrt.2020.107476.svg)](https://linkinghub.elsevier.com/retrieve/pii/S0022407320310049) [![Documentation Status](https://readthedocs.org/projects/radis/badge/)](https://readthedocs.org/projects/radis/) [![Binder](https://mybinder.org/badge.svg)](https://radis.github.io/radis-lab/)
-[![Slack](https://img.shields.io/badge/slack-join-green.svg?logo=slack)](https://radis.github.io/slack-invite/) [![Contributors](https://img.shields.io/github/contributors/radis/radis.svg)](https://github.com/radis/radis/graphs/contributors) [![Tests](https://app.travis-ci.com/radis/radis.svg?branch=develop)](https://app.travis-ci.com/github/radis/radis) [![Coverage](https://codecov.io/gh/radis/radis/branch/develop/graph/badge.svg)](https://codecov.io/gh/radis/radis) [![Benchmarks](http://img.shields.io/badge/benchmarked%20by-asv-blue.svg?style=flat)](https://github.com/radis/radis-benchmark) [![License](https://img.shields.io/badge/License-LGPL3-blue.svg)](./License.md)
+[![Slack](https://img.shields.io/badge/slack-join-green.svg?logo=slack)](https://radis.github.io/slack-invite/) [![Contributors](https://img.shields.io/github/contributors/radis/radis.svg)](https://github.com/radis/radis/graphs/contributors) [![Tests](https://app.travis-ci.com/radis/radis.svg?branch=develop)](https://app.travis-ci.com/github/radis/radis) [![Coverage](https://codecov.io/gh/radis/radis/branch/develop/graph/badge.svg)](https://codecov.io/gh/radis/radis) [![Benchmarks](http://img.shields.io/badge/benchmarked%20by-asv-blue.svg?style=flat)](https://github.com/radis/radis-benchmark) [![License](https://img.shields.io/badge/License-LGPL3-blue.svg)](https://github.com/radis/radis/blob/develop/LICENSE)
 
 # [RADIS](https://radis.readthedocs.io/)
 
@@ -60,7 +60,7 @@ For *high temperature* cases, you may need to use other line databases such as [
 automatically, or can be downloaded manually and described in a `~/radis.json`
 [Configuration file](https://radis.readthedocs.io/en/latest/lbl/lbl.html#label-lbl-config-file).
 
-More complex [examples](https://radis.readthedocs.io/en/latest/examples.html#label-examples) will require to use the [SpectrumFactory](https://radis.readthedocs.io/en/latest/source/radis.lbl.factory.html#radis.lbl.factory.SpectrumFactory)
+More complex [examples](https://radis.readthedocs.io/en/latest/auto_examples/index.html) will require to use the [SpectrumFactory](https://radis.readthedocs.io/en/latest/source/radis.lbl.factory.html#radis.lbl.factory.SpectrumFactory)
 class, which is the core of RADIS line-by-line calculations.
 [calc_spectrum](https://radis.readthedocs.io/en/latest/source/radis.lbl.calc.html#radis.lbl.calc.calc_spectrum) is a wrapper to [SpectrumFactory](https://radis.readthedocs.io/en/latest/source/radis.lbl.factory.html#radis.lbl.factory.SpectrumFactory)
 for the simple cases.
@@ -80,9 +80,9 @@ plot_diff(sexp, s)    # comparing with spectrum 's' calculated previously
 
 Typical output of [plot_diff](https://radis.readthedocs.io/en/latest/source/radis.spectrum.compare.html#radis.spectrum.compare.plot_diff):
 
-[![comparison](docs/spectrum/cdsd4000_vs_hitemp_3409K.svg)](https://radis.readthedocs.io/en/latest/spectrum/spectrum.html#compare-two-spectra)
+[![comparison](https://raw.githubusercontent.com/radis/radis/develop/docs/spectrum/cdsd4000_vs_hitemp_3409K.svg)](https://radis.readthedocs.io/en/latest/spectrum/spectrum.html#compare-two-spectra)
 
-Refer to the [Examples](https://radis.readthedocs.io/en/latest/examples/examples.html) section for more examples, and to the
+Refer to the [Examples](https://radis.readthedocs.io/en/latest/auto_examples/index.html) section for more examples, and to the
 [Spectrum page](https://radis.readthedocs.io/en/latest/spectrum/spectrum.html) for more post-processing functions.
 
 ### GPU Acceleration
@@ -134,7 +134,7 @@ RADIS internals are also described in the [full documentation](https://radis.rea
 ### License
 
 The code is available on this repository under
-[GNU LESSER GENERAL PUBLIC LICENSE (v3)](./LICENSE) [![License](https://img.shields.io/badge/License-LGPL3-blue.svg)](./License.md)
+[GNU LESSER GENERAL PUBLIC LICENSE (v3)](https://github.com/radis/radis/blob/develop/LICENSE) [![License](https://img.shields.io/badge/License-LGPL3-blue.svg)](https://github.com/radis/radis/blob/develop/LICENSE)
 
 ---
 
@@ -148,7 +148,7 @@ The code is available on this repository under
 
 - Articles: [![Article](https://zenodo.org/badge/doi/10.1016/j.jqsrt.2018.09.027.svg)](https://linkinghub.elsevier.com/retrieve/pii/S0022407318305867) [![Spectral Synthesis Algorithm](https://zenodo.org/badge/doi/10.1016/j.jqsrt.2020.107476.svg)](https://linkinghub.elsevier.com/retrieve/pii/S0022407320310049)
 
-- Source Code: [![GitHub](https://img.shields.io/github/stars/radis/radis.svg?style=social&label=Star)](https://github.com/radis/radis/stargazers) [![Contributors](https://img.shields.io/github/contributors/radis/radis.svg)](https://github.com/radis/radis/graphs/contributors) [![License](https://img.shields.io/badge/License-LGPL3-blue.svg)](./License.md)
+- Source Code: [![GitHub](https://img.shields.io/github/stars/radis/radis.svg?style=social&label=Star)](https://github.com/radis/radis) [![Contributors](https://img.shields.io/github/contributors/radis/radis.svg)](https://github.com/radis/radis/graphs/contributors) [![License](https://img.shields.io/badge/License-LGPL3-blue.svg)](https://github.com/radis/radis/blob/develop/LICENSE)
 
 - Test Status: [![Tests](https://app.travis-ci.com/radis/radis.svg?branch=develop)](https://app.travis-ci.com/github/radis/radis) [![Coverage](https://codecov.io/gh/radis/radis/branch/develop/graph/badge.svg)](https://codecov.io/gh/radis/radis) [![Benchmarks](http://img.shields.io/badge/benchmarked%20by-asv-blue.svg?style=flat)](https://github.com/radis/radis-benchmark)
 
