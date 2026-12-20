@@ -60,6 +60,7 @@ dependencies = [
     "cryptography",  # for encryption and security features
     "habanero>=1.2.0",  # CrossRef API to retrieve data from doi
     "h5py>=3.2.1",  # load HDF5
+    "hdf5plugin",  # zstd compression filter for the ExoMol trans cache (HDF5)
     "hjson",  # Json with comments (for default_radis.json)
     "hitran-api",  # HAPI, used to access TIPS partition functions
     "joblib",  # for parallel loading of SpecDatabase

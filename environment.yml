@@ -20,6 +20,7 @@ dependencies:
 #- cython          # Not needed, see #647
 - habanero>=1.2.0  # CrossRef API to retrieve data from doi
 - h5py>=3.2.1   # load HDF5
+- hdf5plugin    # zstd compression filter for the ExoMol trans cache (HDF5)
 - joblib  # for parallel loading of SpecDatabase
 - lmfit  # for new fitting modules
 - matplotlib
