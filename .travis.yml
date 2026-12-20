@@ -7,6 +7,12 @@ os: linux
 dist: noble # this gives us Ubuntu 24.04 LTS
 
 name: Test and Coverage
+
+branches:
+  only: #to avoid running travis on "Pull request" and "Merge"
+    - master
+    - develop
+
 before_install:
 install:
   # Install Vulkan (needed for the vulkan package)
