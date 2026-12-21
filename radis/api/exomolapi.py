@@ -613,8 +613,12 @@ def compact_trans_cache_columns(trans):
 
     Downcast columns
     ----------------
-    ``gup``, ``jlower``, ``jupper`` are small integers (degeneracy, J): int64
-    is a waste, ``int32`` is more than enough.
+    ``gup`` is an integer degeneracy: ``int64`` is a waste, ``int32`` is more
+    than enough. ``jlower`` and ``jupper`` contain rotational quantum numbers
+    which may be half-integers for doublet electronic states (e.g. OH X2Pi,
+    S=1/2), so they must not be cast to integers: ``float32`` represents
+    half-integral J exactly (up to 2**24) at the same 4-bytes-per-column cost
+    as ``int32``.
 
     Kept as float64
     ---------------
@@ -638,20 +642,24 @@ def compact_trans_cache_columns(trans):
         else list(trans.column_names)
     )
     drop = [c for c in ("i_upper", "i_lower", "eupper") if c in columns]
-    cast = [c for c in ("gup", "jlower", "jupper") if c in columns]
+    # ``gup`` is an integer degeneracy. ``jlower``/``jupper`` hold J, which may
+    # be half-integer (doublet molecules, e.g. OH X2Pi): ``float32`` keeps the
+    # same 4-bytes-per-column cost as ``int32`` without truncating J.
+    cast_dtype = {"gup": "int32", "jlower": "float32", "jupper": "float32"}
+    cast = [c for c in cast_dtype if c in columns]
 
     if isinstance(trans, pd.DataFrame):
         if drop:
             trans = trans.drop(columns=drop)
         for col in cast:
-            trans[col] = trans[col].astype("int32")
+            trans[col] = trans[col].astype(cast_dtype[col])
     else:
-        # Vaex DataFrames are immutable. Materialize the (small) int arrays up
-        # front, drop the int64 originals, then add the int32 arrays as plain
+        # Vaex DataFrames are immutable. Materialize the (small) arrays up
+        # front, drop the int64 originals, then add the downcast arrays as plain
         # columns: assigning a numpy array creates a physical column with no
         # reference to the dropped one, so no ``__``-suffixed copies appear.
         final_columns = [c for c in trans.column_names if c not in cast] + list(cast)
-        cast_data = {col: trans[col].values.astype("int32") for col in cast}
+        cast_data = {col: trans[col].values.astype(cast_dtype[col]) for col in cast}
         if drop:
             trans = trans.drop(drop)
         trans = trans.drop(cast)
@@ -1717,8 +1725,10 @@ class MdbExomol(DatabaseManager):
 
                 # Compact the cache: drop columns that are not needed once
                 # written (i_upper/i_lower, only used during pickup_gE;
-                # eupper = nu_lines + elower) and downcast small integers
-                # (Sij0 stays float64: float32 would underflow weak lines).
+                # eupper = nu_lines + elower) and downcast what is safe
+                # (gup -> int32; jlower/jupper -> float32 so half-integer J
+                # is kept; Sij0 stays float64: float32 would underflow weak
+                # lines).
                 trans = compact_trans_cache_columns(trans)
 
                 mgr.write(
