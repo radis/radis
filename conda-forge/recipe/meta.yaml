@@ -1,0 +1,100 @@
+{% set name = "radis" %}
+# NOTE: the version here is not important - it is only a placeholder used for
+# standalone tests (T1/T2/T3) and local builds. publish-condaforge.yml
+# overwrites it (together with the sha256) with the actual release version
+# before opening the feedstock PR.
+{% set version = "0.17.1" %}
+# Written by AI: conda-forge automation (radis/radis -> conda-forge feed).
+# This file is the SINGLE SOURCE OF TRUTH for the conda-forge recipe. The
+# publish-condaforge workflow replaces `version` and `sha256` with the new
+# release values before opening the feedstock PR (see
+# conda-forge/scripts/render_recipe.py).
+
+package:
+  name: {{ name|lower }}
+  version: {{ version }}
+
+source:
+  url: https://files.pythonhosted.org/packages/source/{{ name[0] }}/{{ name }}/radis-{{ version }}.tar.gz
+  sha256: 067589974fe04215f2b103d3a20d809d884c5ed3371bfb35ab343a34c135eac5
+
+build:
+  # radis is pure python since v0.15 (Cython extensions removed); the sdist
+  # builds a py3-none-any wheel, so no compilers / cython are needed.
+  script: {{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
+  number: 0
+  # pyproject.toml sets requires-python = ">=3.10"; skip older pythons that are
+  # still present in the feedstock CI matrix.
+  skip: true  # [py<310]
+
+requirements:
+  host:
+    # build backend (pip needs it for --no-build-isolation) + numpy for the pin
+    - python >=3.10
+    - pip
+    - setuptools
+    - wheel
+    - numpy
+  run:
+    # Deps mirror pyproject.toml `dependencies` (radis/radis, develop branch).
+    # Conda-specific names differ from pip for:
+    #   astropy -> astropy-base   (base package, as recommended by the linter)
+    #   tables  -> pytables | json-tricks -> json_tricks | hjson -> hjson-py
+    #   matplotlib -> matplotlib-base
+    # vaex-* are kept for python < 3.15 (same marker as pyproject.toml).
+    # publib, vulkan, hitran-api are NOT packaged on conda-forge; they are only
+    # imported lazily (optional plot style / GPU backend / embedded hapi fallback).
+    - python >=3.10
+    - astropy-base >=4.3.1
+    - astroquery >=0.4.6
+    - beautifulsoup4 >=4.10.0
+    - configparser
+    - cryptography
+    - habanero >=1.2.0
+    - h5py >=3.2.1
+    - hjson-py
+    - joblib >=1.3
+    - json_tricks >=3.15.0
+    - lmfit
+    - lxml
+    - matplotlib-base <3.11
+    - mpldatacursor
+    - numba
+    - pandas
+    - peakutils
+    - periodictable
+    - plotly >=2.5.1
+    - psutil
+    - python-dotenv
+    - pytables
+    - requests
+    - ruamel.yaml
+    - scipy >=1.4.0
+    - seaborn
+    - termcolor
+    - toml
+    - tqdm
+    - vaex-core  # [py<315]
+    - vaex-hdf5  # [py<315]
+    - vaex-viz  # [py<315]
+    - {{ pin_compatible('numpy') }}
+
+test:
+  imports:
+    - radis
+  commands:
+    - pip check
+
+about:
+  home: https://github.com/radis/radis
+  license: LGPL-3.0-only
+  license_family: LGPL
+  license_file: LICENSE
+  summary: A fast line-by-line code for high-resolution infrared molecular spectra
+  doc_url: https://radis.readthedocs.io/en/latest/
+  dev_url: https://github.com/radis/radis
+
+extra:
+  recipe-maintainers:
+    - arunavabasucom
+    - erwanp
