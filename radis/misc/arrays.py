@@ -377,7 +377,7 @@ def first_nonnan_index(a):
 
 @numba.njit
 def last_nonnan_index(a):
-    """Returns index of first non-nan value in ``a``
+    """Returns index of last non-nan value in ``a``
 
     Returns None is all values are :py:attr:`~numpy.nan`
 
@@ -386,7 +386,7 @@ def last_nonnan_index(a):
 
     :func:`~radis.misc.arrays.first_nonnan_index`
     """
-    for i in range(a.size - 1, 0, -1):
+    for i in range(a.size - 1, -1, -1):
         if not np.isnan(a[i]):
             return i
     return None
