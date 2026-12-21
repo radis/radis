@@ -67,6 +67,7 @@ from numba import float64, jit
 from numpy import arange, exp
 from numpy import log as ln
 from numpy import pi, sin, sqrt, zeros, zeros_like
+from psutil import virtual_memory
 
 import radis
 from radis.db.references import doi
@@ -2538,6 +2539,22 @@ class BroadenFactory(BaseFactory):
 
         return wavenumber, sumoflines
 
+    def _resolve_chunksize(self, chunksize, nlines, ngridpoints):
+        """Resolve ``chunksize='auto'`` into ``None`` or a numeric chunksize.
+
+        Uses available system memory to estimate how many ``float64``
+        lineshape elements (with a 4x overhead factor for intermediate
+        arrays and a 50% safety margin on available RAM) can fit in memory.
+        """
+        if chunksize != "auto":
+            return chunksize
+
+        # 8 bytes per float64, ~4x overhead for intermediate arrays, 50% of available RAM
+        max_elements = int(virtual_memory().available * 0.5 / (8 * 4))
+        if nlines * ngridpoints <= max_elements:
+            return None
+        return float(max(max_elements, ngridpoints))
+
     def _broaden_lines(self, df):
         """Divide over chunks not to process to many lines in memory at the
         same time (note that this is not where the parallelisation is done: all
@@ -2608,7 +2625,9 @@ class BroadenFactory(BaseFactory):
         # Init arrays
         wavenumber = self.wavenumber
         # Get number of groups for memory splitting
-        chunksize = self.misc.chunksize
+        chunksize = self._resolve_chunksize(
+            self.misc.chunksize, len(df), len(wavenumber)
+        )
         # Get which optimization method to use:
         optimization = self.params.optimization
 
@@ -2782,7 +2801,9 @@ class BroadenFactory(BaseFactory):
         # Init arrays
         wavenumber = self.wavenumber
         # Get number of groups for memory splitting
-        chunksize = self.misc.chunksize
+        chunksize = self._resolve_chunksize(
+            self.misc.chunksize, len(df), len(wavenumber)
+        )
         # Get which optimization method to use:
         optimization = self.params.optimization
 
