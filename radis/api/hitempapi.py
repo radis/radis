@@ -663,7 +663,9 @@ def _parse_hitran_file_chunked(fname, columns, parse_quanta=True, verbose=True):
                 verbose=verbose,
             )
             if blocks is None:
-                blocks = {c: np.empty(n_buf_rows, dtype=df[c].dtype) for c in df.columns}
+                blocks = {
+                    c: np.empty(n_buf_rows, dtype=df[c].dtype) for c in df.columns
+                }
             i1 = i_row + len(df)
             for c in df.columns:
                 blocks[c][i_row:i1] = df[c].to_numpy()
