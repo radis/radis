@@ -218,6 +218,97 @@ def test_sparse_multigrid_small_truncation_does_not_crash():
     assert np.isfinite(s_multi.get("abscoeff")).all()
 
 
+@pytest.mark.fast
+def test_sparse_multigrid_noneq_matches_single_grid():
+    """``multi_sparse_grid`` must reproduce the legacy single-grid
+    non-equilibrium calculation (both abscoeff and emisscoeff) within a
+    documented tolerance.
+
+    The multi-sparse grid is built from line positions and broadening widths
+    only, so it applies unchanged to non-equilibrium: populations,
+    linestrength and emission integrals are grid-independent per-line
+    quantities.  This test checks the non-eq path end to end
+    (``SpectrumFactory.non_eq_spectrum`` -> ``_calc_broadening_noneq`` with
+    the ``wavenumber_group=(grid, group)`` line splitting -> stitching of
+    both abscoeff and emisscoeff on a common regular grid).
+
+    Tolerances: the junction/interpolation error of the multi grid (the same
+    effect already documented for equilibrium, PR #788) concentrates on the
+    line wings; normalized to the spectrum maximum it stays below 2%, and the
+    relative RMS over the absorption/emission lines below 5% for this case.
+    """
+    init_config = radis.config["SPARSE_WAVERANGE"]
+    args = dict(
+        molecule="CO2",
+        isotope="1",
+        wavenum_min=2380,
+        wavenum_max=2398,
+        pressure=0.1,
+        mole_fraction=0.1,
+        path_length=1,
+        wstep=0.002,
+        truncation=0.5,
+        neighbour_lines=0,
+        optimization=None,
+        broadening_method="voigt_poly",  # same lineshape for both
+        verbose=0,
+    )
+    try:
+        radis.config["SPARSE_WAVERANGE"] = "multi_sparse_grid"
+        sf = SpectrumFactory(**args)
+        sf.load_databank("HITRAN-CO2-TEST")
+        s_multi = sf.non_eq_spectrum(Tvib=2000, Trot=500)
+
+        radis.config["SPARSE_WAVERANGE"] = False
+        sf = SpectrumFactory(**args)
+        sf.load_databank("HITRAN-CO2-TEST")
+        s_single = sf.non_eq_spectrum(Tvib=2000, Trot=500)
+
+        for quantity in ["abscoeff", "emisscoeff"]:
+            max_diff_over_kmax, rel_rms = _sparse_grid_residual_metrics(
+                s_single, s_multi, quantity
+            )
+            print(
+                f"non-eq {quantity}: max|dk|/kmax={max_diff_over_kmax:.2e} "
+                f"rel.RMS(lines)={rel_rms:.2e}"
+            )
+            assert max_diff_over_kmax < 2e-2, (
+                f"multi_sparse_grid non-eq {quantity} deviates from the single"
+                f" grid by max {max_diff_over_kmax:.2%} of the peak (tolerance 2%)"
+            )
+            assert rel_rms < 5e-2, (
+                f"multi_sparse_grid non-eq {quantity} rel.RMS over lines ="
+                f" {rel_rms:.2%} (tolerance 5%)"
+            )
+    finally:
+        radis.config["SPARSE_WAVERANGE"] = init_config
+
+
+# Written by AI: local helper, #1 (relative-RMS comparison of two spectra)
+def _sparse_grid_residual_metrics(s_ref, s_other, quantity, thr=1e-2):
+    """Return (max|dk|/kmax, rel.RMS over lines) of ``s_other`` vs ``s_ref``.
+
+    ``s_other`` is interpolated on the ``s_ref`` wavenumber grid.  The
+    relative RMS is computed on the points where the reference is above
+    ``thr * max(reference)`` (the absorption/emission lines): the near-zero
+    continuum between lines would otherwise dominate the norm.  Both spectra
+    must share the same regular wavenumber grid (which the multigrid path
+    guarantees after stitching).
+    """
+    w_ref = s_ref.get_wavenumber()
+    w_other = s_other.get_wavenumber()
+    k_ref = np.asarray(s_ref.get(quantity)[1])
+    k_other = np.interp(w_ref, w_other, np.asarray(s_other.get(quantity)[1]))
+    kmax = np.nanmax(np.abs(k_ref))
+    d = np.abs(k_other - k_ref)
+    sig = np.abs(k_ref) > thr * kmax
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rel = np.abs(k_other - k_ref) / (np.abs(k_ref) + 1e-300)
+    rel = rel[sig & ~np.isnan(rel)]
+    rel_rms = float(np.sqrt(np.mean(rel**2))) if rel.size else float("nan")
+    return float(np.nanmax(d / kmax)), rel_rms
+
+
 if __name__ == "__main__":
     # save original config
     init_config0 = radis.config["SPARSE_WAVERANGE"]
