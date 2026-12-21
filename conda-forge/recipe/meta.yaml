@@ -28,9 +28,6 @@ build:
   noarch: python
   script: {{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
   number: 0
-  # pyproject.toml sets requires-python = ">=3.10"; skip older pythons that are
-  # still present in the feedstock CI matrix.
-  skip: true  # [py<310]
 
 requirements:
   host:
@@ -46,7 +43,10 @@ requirements:
     #   astropy -> astropy-base   (base package, as recommended by the linter)
     #   tables  -> pytables | json-tricks -> json_tricks | hjson -> hjson-py
     #   matplotlib -> matplotlib-base
-    # vaex-* are kept for python < 3.15 (same marker as pyproject.toml).
+    # vaex-* are required (pyproject.toml `dependencies` marks them `python_version
+    # < "3.15"`), and every python conda-forge builds today is < 3.15. A noarch
+    # recipe cannot use runtime `# [py<...]` selectors (conda smithy lint), so the
+    # vaex deps are unconditional; revisit when vaex ships python 3.15 builds.
     # publib, vulkan, hitran-api are NOT packaged on conda-forge; they are only
     # imported lazily (optional plot style / GPU backend / embedded hapi fallback).
     - python >=3.10
@@ -79,9 +79,9 @@ requirements:
     - termcolor
     - toml
     - tqdm
-    - vaex-core  # [py<315]
-    - vaex-hdf5  # [py<315]
-    - vaex-viz  # [py<315]
+    - vaex-core
+    - vaex-hdf5
+    - vaex-viz
     - {{ pin_compatible('numpy') }}
 
 test:
