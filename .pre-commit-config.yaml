@@ -45,6 +45,12 @@ repos:
               ^.+\.levels
           )
       - id: check-yaml
+        # conda-forge recipes are jinja2 templates: plain YAML parsing fails
+        # on the `{% %}` version block (validated by conda-smithy instead)
+        exclude: |
+          (?x)(
+              ^.*/meta\.yaml$
+          )
       - id: check-toml
       - id: check-added-large-files
       - id: debug-statements

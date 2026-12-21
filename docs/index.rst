@@ -134,7 +134,7 @@ the work! See :ref:`How to cite? <label_cite>`
                    :alt: Article
 
 .. |badge_stars| image:: https://img.shields.io/github/stars/radis/radis.svg?style=social&label=GitHub
-                :target: https://github.com/radis/radis/stargazers
+                :target: https://github.com/radis/radis
                 :alt: GitHub
 
 .. |badge_contributors| image:: https://img.shields.io/github/contributors/radis/radis.svg
@@ -142,7 +142,7 @@ the work! See :ref:`How to cite? <label_cite>`
                         :alt: Contributors
 
 .. |badge_license| image:: https://img.shields.io/badge/License-LGPL3-blue.svg
-                   :target: ./License.md
+                   :target: https://github.com/radis/radis/blob/develop/LICENSE
                    :alt: License
 
 .. |badge_tests| image:: https://github.com/radis/radis/actions/workflows/tests-develop.yml/badge.svg
