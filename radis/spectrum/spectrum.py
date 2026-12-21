@@ -3426,10 +3426,11 @@ class Spectrum(object):
             w_conv_slices = []
             I_conv_slices[q] = []
 
-        if unit == "nm" and waveunit == "cm-1":
+        if unit == "nm" and waveunit == "cm-1" and slit_dispersion is None:
             # special handling for wavelength-space convolution
-            # for constant nm slit
-            return self._apply_slit_nm_on_cm1(
+            # for constant nm slit (slit_dispersion goes through the general path)
+            target = self if inplace else self.copy()
+            return target._apply_slit_nm_on_cm1(
                 varlist,
                 slit_function,
                 norm_by,

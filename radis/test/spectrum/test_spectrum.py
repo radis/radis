@@ -682,6 +682,33 @@ def _run_testcases(
     test_fitting_lineshape(plot=plot, *args, **kwargs)
 
 
+def test_apply_slit_nm_on_cm1_inplace_false(*args, **kwargs):
+    """apply_slit(unit='nm') on a spectrum stored in cm-1 must honour
+    inplace=False and store the slit in the spectrum unit (cm-1)"""
+    w = np.linspace(2000, 2300, 3001)  # cm-1
+    T = np.exp(-(((w - 2150) / 5) ** 2))
+    s = Spectrum.from_array(w, T, "transmittance_noslit", wunit="cm-1", unit="")
+    T_before = s.get("transmittance_noslit")[1].copy()
+
+    s_out = s.apply_slit(0.5, "nm", inplace=False, verbose=False)
+    assert s_out is not s, "apply_slit(inplace=False) returned the original Spectrum"
+    assert np.allclose(
+        s.get("transmittance_noslit")[1], T_before
+    ), "apply_slit(inplace=False) modified the original Spectrum"
+    assert "transmittance" in s_out.get_vars(), "convolved quantity missing"
+
+    a = s.copy().apply_slit(0.5, "nm", verbose=False)
+    b = s.copy().apply_slit(
+        0.5,
+        "nm",
+        slit_dispersion=lambda l: 0.01 * np.ones_like(l),
+        verbose=False,
+    )
+    assert not np.allclose(
+        a.get("transmittance")[1], b.get("transmittance")[1], equal_nan=True
+    ), "slit_dispersion was ignored on an nm slit applied to a cm-1 spectrum"
+
+
 if __name__ == "__main__":
     print(("Test spectrum: ", _run_testcases(debug=False, close_plots=False)))
 
