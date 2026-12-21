@@ -61,6 +61,8 @@ def test_norm_on():
     assert np.max(np.abs(norm_on(a, w, wmin=2, wmax=5))) > 0
     assert np.allclose(norm_on(a, w), a / 10)
     assert norm_on(a, w, wmin=2, wmax=5, how="mean") is not None
+    assert np.allclose(norm_on(a, w, wmin=5, wmax=2), norm_on(a, w, wmin=2, wmax=5))
+    assert np.allclose(norm_on(a, w, wmin=3, wmax=3), a / 4)
 
 
 @pytest.mark.fast
@@ -228,6 +230,15 @@ def test_bining(*args, **kwargs):
 
 
 @pytest.mark.fast
+def test_bining_warnings(capsys):
+    a = np.arange(20).reshape(4, 5)
+    bining(a, ymin=-1)
+    assert "ymin (-1) < 0" in capsys.readouterr().out
+    assert (bining(a, ymax=10) == bining(a)).all()
+    assert "ymax (10) > yaxis length (5)" in capsys.readouterr().out
+
+
+@pytest.mark.fast
 def test_calc_diff(*args, **kwargs):
     t1 = np.arange(5)
     t2 = np.arange(5)
@@ -258,6 +269,7 @@ def test_autoturn(*args, **kwargs):
     assert (autoturn(dat, key=0) == dat).all()
     assert (autoturn(dat, key=1) == dat_rot).all()
     assert (autoturn(dat) == dat).all()
+    assert (autoturn(dat_rot) == dat).all()
 
 
 @pytest.mark.fast
@@ -323,6 +335,13 @@ def test_find_nearest(*args, **kwargs):
 
     assert (find_nearest(np.array([1, 3]), np.array([2])) == np.array([1])).all()
     assert (find_nearest(np.array([3, 1]), np.array([2])) == np.array([3])).all()
+
+    with pytest.raises(ValueError):
+        find_nearest(np.array([]), np.array([1]), True)
+
+    x5, y5 = find_nearest(np.array([1, 3, 5]), 3, True)
+    assert x5 == [3]
+    assert y5[1] == True
 
 
 # @pytest.mark.fast
