@@ -20,7 +20,12 @@ source:
 
 build:
   # radis is pure python since v0.15 (Cython extensions removed); the sdist
-  # builds a py3-none-any wheel, so no compilers / cython are needed.
+  # builds a py3-none-any wheel, so it is built as a `noarch: python` package
+  # (single linux-64 build on conda-forge) and no compilers / cython are needed.
+  # `noarch: python` also keeps `conda smithy lint --conda-forge` green: it
+  # disables the "non-noarch packages must not pin python" lint (a noarch
+  # recipe pins a floor version only, see `python >=3.10` in requirements).
+  noarch: python
   script: {{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
   number: 0
   # pyproject.toml sets requires-python = ">=3.10"; skip older pythons that are

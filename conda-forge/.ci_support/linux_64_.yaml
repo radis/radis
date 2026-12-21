@@ -1,0 +1,14 @@
+# Written by AI: conda-forge automation (radis/radis -> conda-forge feed).
+# Placeholder platform variant config that mirrors what
+# `conda smithy rerender` would generate for this `noarch: python` recipe
+# (a noarch package is built on a single linux-64 platform).
+#
+# It exists only so `conda smithy lint --conda-forge conda-forge/recipe`
+# (T2 in tests-condaforge.yml) sees a valid feedstock layout
+# (conda-forge/.ci_support/*.yaml); it is never used to build anything
+# here - the real variant files are generated inside the feedstock by
+# conda-smithy when the publish-condaforge.yml PR is built there.
+channel_sources:
+- conda-forge
+channel_targets:
+- conda-forge main

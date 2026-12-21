@@ -115,8 +115,12 @@ jobs:
       - uses: mamba-org/setup-micromamba@v2
         with:
           environment-name: smithy
-          channels: conda-forge
-          channel-priority: strict
+          # setup-micromamba@v2 has no `channels` / `channel-priority` inputs
+          # (those were setup-miniconda@v1 inputs); configure them via .condarc.
+          condarc: |
+            channels:
+              - conda-forge
+            channel_priority: strict
           create-args: >-
             conda-smithy
             python=3.13
