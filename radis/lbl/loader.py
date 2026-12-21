@@ -714,6 +714,7 @@ class DatabankLoader(object):
         "_multisparsegrid",
         "_truncation_multigrid",
         "_ix_ranges",
+        "_warned_multigrid_accuracy",
     ]
 
     def __init__(self):

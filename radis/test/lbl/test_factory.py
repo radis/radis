@@ -610,49 +610,42 @@ def test_wstep_auto_method_sf(verbose=True, plot=False, *args, **kwargs):
     )
 
 
-# @pytest.mark.fast #not fast, Nicolas Minesi 08/04/2024
+# (not @pytest.mark.fast: Nicolas Minesi 08/04/2024)
 def test_all_spectrum_using_wstep_auto(verbose=True, plot=False, *args, **kwargs):
     """Checks all methods to calculate Spectrum works with "auto" mode"""
     Tgas = 1000
 
-    # eq_bands / non_eq_bands are not implemented with multi_sparse_grid:
-    # run this test without multisparse
-    init_sparse = config["SPARSE_WAVERANGE"]
-    config["SPARSE_WAVERANGE"] = False
-    try:
-        sf = SpectrumFactory(
-            wavelength_min=4165,
-            wavelength_max=4200,
-            mole_fraction=1,
-            path_length=0.3,
-            cutoff=1e-23,
-            molecule="CO2",
-            isotope=1,
-            wstep="auto",
-            optimization=None,
-            verbose=verbose,
-        )
-        sf.warnings["MissingSelfBroadeningWarning"] = "ignore"
-        sf.warnings["NegativeEnergiesWarning"] = "ignore"
-        sf.warnings["HighTemperatureWarning"] = "ignore"
-        sf.load_databank("HITRAN-CO2-TEST")
+    sf = SpectrumFactory(
+        wavelength_min=4165,
+        wavelength_max=4200,
+        mole_fraction=1,
+        path_length=0.3,
+        cutoff=1e-23,
+        molecule="CO2",
+        isotope=1,
+        wstep="auto",
+        optimization=None,
+        verbose=verbose,
+    )
+    sf.warnings["MissingSelfBroadeningWarning"] = "ignore"
+    sf.warnings["NegativeEnergiesWarning"] = "ignore"
+    sf.warnings["HighTemperatureWarning"] = "ignore"
+    sf.load_databank("HITRAN-CO2-TEST")
 
-        sf.eq_spectrum(Tgas)
-        wstep_1 = sf.params.wstep
+    sf.eq_spectrum(Tgas)
+    wstep_1 = sf.params.wstep
 
-        sf.non_eq_spectrum(Tvib=Tgas, Trot=Tgas)
-        wstep_2 = sf.params.wstep
+    sf.non_eq_spectrum(Tvib=Tgas, Trot=Tgas)
+    wstep_2 = sf.params.wstep
 
-        sf.eq_bands(Tgas)
-        wstep_3 = sf.params.wstep
+    sf.eq_bands(Tgas)
+    wstep_3 = sf.params.wstep
 
-        sf.non_eq_bands(Tvib=Tgas, Trot=Tgas)
-        wstep_4 = sf.params.wstep
+    sf.non_eq_bands(Tvib=Tgas, Trot=Tgas)
+    wstep_4 = sf.params.wstep
 
-        assert wstep_1 == wstep_2 == wstep_3 == wstep_4
-        assert sf._wstep == "auto"
-    finally:
-        config["SPARSE_WAVERANGE"] = init_sparse
+    assert wstep_1 == wstep_2 == wstep_3 == wstep_4
+    assert sf._wstep == "auto"
 
 
 @pytest.mark.skipif(isinstance(vaex, NotInstalled), reason="Vaex not available")

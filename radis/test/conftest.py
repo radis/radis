@@ -26,7 +26,7 @@ def no_sparse_waverange():
 
     For tests using features not implemented with any sparse grid
     (e.g. broadening_method='fft' with multi_sparse_grid, pseudo-continuum,
-    eq_bands/non_eq_bands with multi_sparse_grid).
+    neighbour_lines/truncation combinations incompatible with multi_sparse_grid).
     """
     import radis
 

@@ -4197,6 +4197,11 @@ class BaseFactory(DatabankLoader):
         if __debug__:
             printdbg("called ._clean_factory()")
 
+        # reset the once-per-spectrum AccuracyWarning dedup flag (raised by
+        # _interpolate_and_sum_multisparsegrid when the multi grid is not
+        # accurate enough on the current range / line density)
+        self._warned_multigrid_accuracy = False
+
         self.profiler.start("reinitialize", 2)
 
         keep_initial_database = not self.save_memory
