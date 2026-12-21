@@ -988,6 +988,27 @@ def test_broadening_chunksize_eq(verbose=True, plot=False, *args, **kwargs):
                 s_chunk, s_no_chunk, "abscoeff", title=f"Optimization: {optimization}"
             )
 
+        sf.misc["chunksize"] = "auto"
+        s_auto = sf.eq_spectrum(Tgas=Tgas)
+        assert s_auto.c["chunksize"] == "auto"
+        assert get_residual(s_no_chunk, s_auto, "abscoeff") < 1e-6
+
+    # Verify _resolve_chunksize returns None when data fits in RAM, and a float when constrained
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    with patch(
+        "radis.lbl.broadening.virtual_memory",
+        return_value=SimpleNamespace(available=1024**3),
+    ):
+        assert sf._resolve_chunksize("auto", nlines=100, ngridpoints=1000) is None
+    with patch(
+        "radis.lbl.broadening.virtual_memory",
+        return_value=SimpleNamespace(available=1024),
+    ):
+        resolved = sf._resolve_chunksize("auto", nlines=100, ngridpoints=1000)
+        assert isinstance(resolved, float) and resolved >= 1000
+
 
 # @pytest.mark.fast #not fast due to connection, Nicolas Minesi 08/04/2024
 def test_non_air_diluent(verbose=True, plot=False, *args, **kwargs):
