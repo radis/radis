@@ -25,7 +25,7 @@ Install
 
     pip install radis
 
-For performance purposes, we also recommend using Python 3.12 or earlier, as the latest versions of Python 3.13 and 3.14 are not yet fully supported by all dependencies.
+For performance purposes, we also recommend using Python 3.14 or earlier, as the latest version of Python 3.15 is not yet fully supported by all dependencies.
 For the development version from `GitHub <https://github.com/radis/radis>`_, refer to the :ref:`detailed installation procedure <label_install>`. For those preferring installation via ``conda`` from conda-forge (which may not always host the latest RADIS version), use: ::
 
     conda install radis -c conda-forge
@@ -134,7 +134,7 @@ the work! See :ref:`How to cite? <label_cite>`
                    :alt: Article
 
 .. |badge_stars| image:: https://img.shields.io/github/stars/radis/radis.svg?style=social&label=GitHub
-                :target: https://github.com/radis/radis/stargazers
+                :target: https://github.com/radis/radis
                 :alt: GitHub
 
 .. |badge_contributors| image:: https://img.shields.io/github/contributors/radis/radis.svg
@@ -142,7 +142,7 @@ the work! See :ref:`How to cite? <label_cite>`
                         :alt: Contributors
 
 .. |badge_license| image:: https://img.shields.io/badge/License-LGPL3-blue.svg
-                   :target: ./License.md
+                   :target: https://github.com/radis/radis/blob/develop/LICENSE
                    :alt: License
 
 .. |badge_tests| image:: https://github.com/radis/radis/actions/workflows/tests-develop.yml/badge.svg

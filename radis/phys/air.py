@@ -38,7 +38,10 @@ def air_index_dispersion(lbd):
     # outside validity range
     left = 0.3
 
-    if type(lbd) in (int, float) and lbd < left:
+    import numpy as np
+
+    # np.ndim(lbd) == 0 also covers NumPy scalars, which are not of type float
+    if np.ndim(lbd) == 0 and lbd < left:
         n = 1
 
         import warnings
@@ -47,9 +50,7 @@ def air_index_dispersion(lbd):
             f"air_index_dispersion used below its lower limit of validity: {left*1000:.0f} nm"
         )
 
-    import numpy as np
-
-    if type(lbd) == np.ndarray and any(lbd < left):
+    elif type(lbd) == np.ndarray and any(lbd < left):
         n[lbd < left] = 1
 
         import warnings
