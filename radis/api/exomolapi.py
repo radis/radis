@@ -302,10 +302,18 @@ def read_trans(transf, engine="vaex"):
         import vaex
 
         try:  # bz2 compression
+            # Use the single-space delimiter with ``skipinitialspace=True``
+            # rather than the regex ``sep=r"\s+"``: ExoMol transition files are
+            # whitespace-separated without headers, and the C parser handles
+            # the single-space delimiter ~25% faster (decompression is the
+            # bottleneck), for identical columns and values.
+            #
+            # Written by AI (ported from PR #1075)
             dat = vaex.from_csv(
                 transf,
                 compression="bz2",
-                sep=r"\s+",
+                sep=" ",
+                skipinitialspace=True,
                 names=("i_upper", "i_lower", "A", "nu_lines"),
                 convert=False,  #  file is created by MdbMol
             )
@@ -313,7 +321,8 @@ def read_trans(transf, engine="vaex"):
             try:
                 dat = vaex.read_csv(
                     transf,
-                    sep=r"\s+",
+                    sep=" ",
+                    skipinitialspace=True,
                     names=("i_upper", "i_lower", "A", "nu_lines"),
                     convert=False,  #  file is created by MdbMol
                 )
@@ -323,16 +332,22 @@ def read_trans(transf, engine="vaex"):
                 ) from err
     elif engine == "csv":
         try:  # bz2 compression
+            # Written by AI (ported from PR #1075): same single-space delimiter
+            # + ``skipinitialspace=True`` as the vaex branch above
             dat = pd.read_csv(
                 transf,
                 compression="bz2",
-                sep=r"\s+",
+                sep=" ",
+                skipinitialspace=True,
                 names=("i_upper", "i_lower", "A", "nu_lines"),
             )
         except Exception:
             try:
                 dat = pd.read_csv(
-                    transf, sep=r"\s+", names=("i_upper", "i_lower", "A", "nu_lines")
+                    transf,
+                    sep=" ",
+                    skipinitialspace=True,
+                    names=("i_upper", "i_lower", "A", "nu_lines"),
                 )
             except Exception as err:
                 raise Exception(
