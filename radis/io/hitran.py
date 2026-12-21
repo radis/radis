@@ -47,7 +47,7 @@ def fetch_hitran(
     databank_name: str
         name of the databank in RADIS :ref:`Configuration file <label_lbl_config_file>`
         Default ``"HITRAN-{molecule}"``
-    isotope: str
+    isotope: str, int or None
         load only certain isotopes : ``'2'``, ``'1,2'``, etc. If ``None``, loads
         everything. Default ``None``.
     load_wavenum_min, load_wavenum_max: float (cm-1)
@@ -235,6 +235,9 @@ def fetch_hitran(
 
     if download_files and clean_cache_files:
         ldb.clean_download_files()
+
+    if isinstance(isotope, int):
+        isotope = str(isotope)
 
     # Load and return
     df = ldb.load(
