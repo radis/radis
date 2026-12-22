@@ -31,7 +31,8 @@ w, T = s.get("transmittance", wunit="cm-1")
 - **`wstep`** is 0.01 cm-1 by default. That is too coarse at low pressure: CO at 300 K and 10 mbar stops with an
   `AccuracyError`. RADIS stops below 1 grid point per line width and warns below 3. Use `"auto"`, or a number small
   enough to give 3 points. Do not silence the error. `"auto"` rounds the step, so it can still give an `AccuracyWarning`.
-  To see line shapes without a slit, take a finer step than `"auto"` and check that halving it changes nothing.
+  `"auto"` is a compromise: at 10 to 50 mbar it was about 1% off the peak, even after a slit. For better, set a number
+  and check that halving it changes nothing.
 - **`neighbour_lines`** is 0 by default: lines just outside the range are ignored, so the edges of the spectrum are
   wrong. Set a few cm-1 (more at high pressure), or calculate a wider range and `crop` it.
 - **`truncation`** is 50 cm-1 by default; keep it. `truncation=None` works only with `broadening_method="fft"`.
