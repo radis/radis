@@ -2,8 +2,9 @@
 """Fast sum of Voigt lines, used with ``optimization="ladder"``.
 
 The line shape is the one of ``broadening_method="voigt_poly"``. The aim is a relative
-error below 1e-3 at every wavenumber, compared to a direct sum of all lines with the same
-smooth end (see below). The main function is :py:func:`~radis.lbl.ladder.sum_lines`.
+error of about 1e-3 or less at every wavenumber, compared to a direct sum of all lines with
+the same smooth end (see below). The error is usually much smaller, but it reached 4e-3 in
+tests with shared kernels and Lorentz widths spread over a factor 20 or more. The main function is :py:func:`~radis.lbl.ladder.sum_lines`.
 
 Steps of the calculation
 ------------------------
@@ -21,7 +22,10 @@ Steps 2 to 4 are done for each group:
 
    4a. Line by line: compute the line shape at the points of each grid, and add it.
 
-   4b. Shared kernels: all lines of the group share ``M`` kernels (10 to 25).
+   4b. Shared kernels: all lines of the group share ``M`` kernels. ``M`` is not a fixed
+   number: kernels are added one by one until their error is small enough (``TOL``).
+   ``M`` is often between 5 and 30, and at most 48. If 48 kernels are not enough, the group
+   uses 4a on all grids.
 
    - 4b.1 Compute the ``M`` kernels of the group.
    - 4b.2 Heights of lines: for each line, compute ``M`` heights.
@@ -37,7 +41,7 @@ Notation
 - ``S``: number of grid points in the spectral range
 - ``W``: number of points in one line shape, on the fine grid
 - ``w``: number of points in one line shape, with several grids
-- ``M``: number of kernels of a group
+- ``M``: number of kernels of a group, chosen by the code (see step 4b)
 - ``h``: step of the fine grid. Grid number ``l`` has a step ``h * 2**l``
 - ``gamma_L``, ``gamma_G``: Lorentz and Gauss half widths at half maximum
 
@@ -85,12 +89,14 @@ from radis.lbl.broadening import olivero_1977
 F = np.float32
 NJ = dict(fastmath=True, cache=True, error_model="numpy", nogil=True)  # Numba options
 
-# Accuracy settings. With these values the relative error is below 1e-3
+# Accuracy settings. With these values, the relative error was below 2e-4 in tests line by
+# line. With shared kernels it is usually below 1e-3, but it reached 4e-3 in a few tests,
+# mostly if the Lorentz widths of a group are spread over a factor 20 or more
 GRID_START = 5.0  # a grid is used from 5 of its steps away from the line center
 WINDOW_RATIO = 3.0  # windows go from 0 to 1 between the distances a and 3 * a
 SMOOTH_END = 0.2  # lines go smoothly to zero over the last 20 % of the truncation
 CENTER_POINTS = 8.0  # at least 8 grid points per half width for line centers
-TOL = 4e-4  # largest relative error of the shared kernels
+TOL = 4e-4  # kernels are added until their error on example line shapes is below this
 GROUP_RATIO = 2.0  # in a group, the largest gamma_G is at most 2 times the smallest
 
 PADDING = 8  # extra points on each side of all grids, for the interpolation
@@ -333,7 +339,7 @@ def _first_shared_grid(
 
     Times are estimates in ns. The constants were fitted on an ARM Neoverse V1 processor,
     with 1 and 16 threads and 12 to 5 million lines. On another processor the choice may
-    not be the fastest, but the result is as accurate.
+    not be the fastest.
 
     Written by AI [Claude Opus 5.6]
     """
@@ -553,7 +559,8 @@ def _example_shapes(distances, grids, offsets, gamma_L, gamma_G, windows, trunc)
 def _choose_distances(examples, tol, max_kernels):
     """Step 4b.1: choose M distances, and compute the M kernels
 
-    M is the number of kernels. ``examples`` is a table with one row for each distance and
+    M is the number of kernels. It is not fixed: kernels are added until the error on the
+    examples is below tol, and at most max_kernels. ``examples`` is a table with one row for each distance and
     one column for each example of line shape. We look for a few rows (distances d_1 ...
     d_M) that are enough to rebuild all the others: the row of a distance x is
     ``f_1(x) * row(d_1) + ... + f_M(x) * row(d_M)``, where f_1 ... f_M are the kernels.
@@ -652,7 +659,8 @@ def shared_kernels(h, S, trunc, first, last, gamma_L, gamma_G, tol=TOL, max_kern
       line center. ``None`` if it is not included
     - wings, wing_kernels: parts and kernels of the wings
     - to_wings: matrix to get the stick spectra of the wings from those of the center
-    - error: largest relative error
+    - error: largest relative error on the examples of line shapes. The error of a spectrum
+      can be a few times larger, because other lines are not exactly like the examples
     - M: number of kernels for the center and for the wings
 
     Written by AI [Claude Opus 5.6]
@@ -1450,7 +1458,9 @@ def _add_group(
     kernels = None
     if first <= coarsest_grid:
         kernels = shared_kernels(h, S, trunc, first, last, wide_L, wide_G)
-        if kernels["error"] >= TOL:  # widths too different: not reached for groups
+        # not accurate enough with 48 kernels, because widths are too different (e.g. some
+        # lines have no Lorentz width): use 4a on all grids
+        if kernels["error"] >= TOL:
             first, kernels = last, None
 
     # Step 4a: line by line. With several threads, one thread for each grid
@@ -1521,8 +1531,8 @@ def sum_lines(
         number of the first grid that uses shared kernels (step 4b). Finer grids are
         computed line by line (step 4a). 0 is the fine grid. A number larger than the one
         of the coarsest grid means line by line everywhere. Default ``None``: the code
-        estimates the time of each choice and takes the fastest one (step 3). Results are
-        as accurate with all choices, so this is only useful for tests.
+        estimates the time of each choice and takes the fastest one (step 3). This is
+        only useful for tests.
     threads: int
         number of threads. Default ``None``: the number of threads of Numba. Only one
         thread is used for 2000 lines or less.

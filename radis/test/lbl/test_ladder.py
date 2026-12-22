@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Test ``optimization="ladder"``: relative error below 1e-3 at every wavenumber, compared to a direct sum of lines"""
+"""Test ``optimization="ladder"``: comparison with a direct sum of lines, and tests of each function"""
 
 import numpy as np
 import pytest
@@ -95,7 +95,7 @@ def error(k, ref):
     ],
 )
 def test_ladder_accuracy(N, S, h, trunc, limits_L, limits_G, *args, **kwargs):
-    """The error is below 1e-3 with all choices: line by line, shared kernels, or both
+    """For these cases, the error is below 1e-3 line by line, with shared kernels, or both
 
     Written by AI [Claude Opus 5.6]
     """

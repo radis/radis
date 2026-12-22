@@ -265,9 +265,9 @@ def calc_spectrum(
         How line shapes are computed and added:
 
         - ``"ladder"`` : line centers are computed on a fine grid and line wings on coarser grids. Lines are computed
-          one by one if there are few of them, or with shared kernels if there are many. It is fast in both cases, and
-          the relative error is below 1e-3 at every wavenumber. It requires ``broadening_method="voigt_poly"``. See
-          :py:func:`~radis.lbl.ladder.sum_lines`.
+          one by one if there are few of them, or with shared kernels if there are many. It is fast in both cases. The
+          relative error is usually below 1e-3 (it reached 4e-3 in tests with very different line widths). It requires
+          ``broadening_method="voigt_poly"``. See :py:func:`~radis.lbl.ladder.sum_lines`.
         - ``"LDM-linear"`` : lines are projected on a database of line shapes (LDM), with weights equal to their
           relative position in the grid. See [Spectral-Synthesis-Algorithm]_
         - ``"LDM-min-RMS"`` : same, with weights optimized by analytical minimization of the RMS-error.
