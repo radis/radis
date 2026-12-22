@@ -582,15 +582,18 @@ to calculate the lineshapes efficiently.
   (Gaussian x Lorentzian calculation times scale as a square with that parameter.)
   Parameters: :py:attr:`~radis.lbl.loader.Parameters.broadening_max_width`
 
-- *Voigt approximation* : Voigt is calculated with an analytical approximation.
+- *Voigt function* : by default (``broadening_method="voigt"``), Voigt is calculated with fractions,
+  without convolution: see :py:func:`~radis.lbl.broadening.voigt_function`. The approximation of
+  Whiting, default until RADIS 0.17.1, is still available with ``broadening_method="voigt_poly"``.
   Parameter : :py:attr:`~radis.lbl.loader.Parameters.broadening_max_width` and
   default values in the arguments of :py:meth:`~radis.lbl.factory.SpectrumFactory.eq_spectrum`.
-  See :py:func:`~radis.lbl.broadening.voigt_lineshape`.
+  See :py:func:`~radis.lbl.broadening.voigt_lineshape_accurate` and
+  :py:func:`~radis.lbl.broadening.voigt_lineshape`.
 
-- *Fortran precompiled* : previous Voigt analytical approximation is
+- *Fortran precompiled* : the previous Voigt function is
   precompiled in Fortran to improve performance times. This is always the
   case and cannot be changed on the user side at the moment. See the source code
-  of :py:func:`~radis.lbl.broadening.voigt_lineshape`.
+  of :py:func:`~radis.lbl.broadening.voigt_function`.
 
 - *Multiple spectral grids* : many LBL codes use different spectral grids to
   calculate the lineshape wings with a lower resolution. This strategy is not
