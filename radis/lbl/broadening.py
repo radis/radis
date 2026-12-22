@@ -2545,9 +2545,16 @@ class BroadenFactory(BaseFactory):
         Uses available system memory to estimate how many ``float64``
         lineshape elements (with a 4x overhead factor for intermediate
         arrays and a 50% safety margin on available RAM) can fit in memory.
+
+        With LDM (``optimization="simple"`` or ``"min-RMS"``), memory does not
+        scale with ``nlines * ngridpoints`` and chunking only adds overhead,
+        so ``'auto'`` always resolves to ``None``.
         """
         if chunksize != "auto":
             return chunksize
+
+        if self.params.optimization in ("simple", "min-RMS"):
+            return None
 
         # 8 bytes per float64, ~4x overhead for intermediate arrays, 50% of available RAM
         max_elements = int(virtual_memory().available * 0.5 / (8 * 4))

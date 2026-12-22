@@ -997,6 +997,7 @@ def test_broadening_chunksize_eq(verbose=True, plot=False, *args, **kwargs):
     from types import SimpleNamespace
     from unittest.mock import patch
 
+    sf.params["optimization"] = None
     with patch(
         "radis.lbl.broadening.virtual_memory",
         return_value=SimpleNamespace(available=1024**3),
@@ -1008,6 +1009,11 @@ def test_broadening_chunksize_eq(verbose=True, plot=False, *args, **kwargs):
     ):
         resolved = sf._resolve_chunksize("auto", nlines=100, ngridpoints=1000)
         assert isinstance(resolved, float) and resolved >= 1000
+
+        # With LDM, chunking only adds overhead: 'auto' must resolve to None
+        for optimization in ["simple", "min-RMS"]:
+            sf.params["optimization"] = optimization
+            assert sf._resolve_chunksize("auto", nlines=100, ngridpoints=1000) is None
 
 
 # @pytest.mark.fast #not fast due to connection, Nicolas Minesi 08/04/2024
