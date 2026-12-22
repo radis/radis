@@ -1214,7 +1214,7 @@ def _convolve(pool, sticks, points, jobs):
                 pool.do(*task)
             else:
                 task[0](*args)
-    pool.wait()
+        pool.wait()  # the next job may add to the same points (left and right wings)
 
 
 def _add_with_kernels(

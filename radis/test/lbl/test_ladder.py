@@ -130,11 +130,26 @@ def test_ladder_many_lines(*args, **kwargs):
         d = np.abs(start + i * h - a[0])
         y = a[1] / (2 * h * half) * whiting1968(d, 2 * a[2], width)
         assert abs(k[i] - (y * end(d, trunc)).sum()) < 1e-3 * y[d <= trunc].sum()
-    assert np.allclose(k, sum_lines(*a, start, h, S, trunc, threads=4), rtol=1e-5)
+    assert np.allclose(k, sum_lines(*a, start, h, S, trunc, threads=4), 1e-5, 0)
     order = np.argsort(a[0])
     assert np.allclose(
-        k, sum_lines(*(x[order] for x in a), start, h, S, trunc), rtol=1e-5
+        k, sum_lines(*(x[order] for x in a), start, h, S, trunc), rtol=1e-5, atol=0
     )
+
+
+@pytest.mark.fast
+def test_ladder_threads(*args, **kwargs):
+    """Two threads must never add to the same points: results with 8 threads were random
+
+    Written by AI [Claude Opus 5.6]
+    """
+    start, h, S, trunc = 2100.0, 0.002, 100001, 50.0
+    a = lines(100000, start, start + 200, (0.02, 0.45), (0.0038, 0.0042))
+    k = sum_lines(*a, start, h, S, trunc, threads=1)
+    for _ in range(10):
+        assert np.allclose(
+            k, sum_lines(*a, start, h, S, trunc, threads=8), rtol=1e-4, atol=0
+        )
 
 
 @pytest.mark.fast
