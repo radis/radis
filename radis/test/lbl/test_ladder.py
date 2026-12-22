@@ -191,6 +191,10 @@ def test_ladder_line_shape(*args, **kwargs):
         points = width * np.array([1, 5, 20])
         half = quad(whiting1968, 0, trunc, (2 * l, width), points=points, limit=200)[0]
         assert np.isclose(area, 2 * half, rtol=1e-5)
+        for n in (0.1, 1, 3, 6.9, 7.1):  # lines cut n widths away from their center
+            half = quad(whiting1968, 0, n * width, (2 * l, width))[0]
+            area = ladder._widths(l, g, n * width)[2]
+            assert np.isclose(area, 2 * half, rtol=2e-5)
 
 
 @pytest.mark.fast

@@ -215,7 +215,8 @@ def _widths(gamma_L, gamma_G, trunc):
     The Voigt width comes from [Olivero-1977]_. The area is computed with a formula, not on
     the grid: integral of _whiting from -infinity to +infinity, minus the two tails beyond
     trunc. In the tails, the exponentials are zero and 10 / (10 + x**2.25) is replaced by
-    the first two terms of its series, 10 / x**2.25 - 100 / x**4.5.
+    the first two terms of its series, 10 / x**2.25 - 100 / x**4.5. This is only right far
+    from the center: if trunc is less than 7 full widths, the area is integrated instead.
 
     Returns the Voigt full width, the ratio Lorentz / Voigt, and the area of _whiting
     between -trunc and trunc.
@@ -227,6 +228,18 @@ def _widths(gamma_L, gamma_G, trunc):
     ratio_L = l / width
     x = trunc / width
     correction = 0.016 * (1 - ratio_L) * ratio_L
+    if x < 7:  # Simpson's rule with 65 points, except for the Lorentzian (exact)
+        total = 0.0
+        for i in range(65):
+            y = i * x / 64
+            y225 = y * y * np.sqrt(np.sqrt(y))
+            weight = 1 if i in (0, 64) else 2 + 2 * (i % 2)
+            total += weight * (
+                (1 - ratio_L) * np.exp(-2.772 * y * y)
+                + correction * (np.exp(-0.4 * y225) - 10 / (10 + y225))
+            )
+        area = width * (ratio_L * np.arctan(2 * x) + 2 * total * x / 64 / 3)
+        return width, ratio_L, area
     x125 = x * np.sqrt(np.sqrt(x))  # x**1.25
     tails = ratio_L * (0.5 * pi - np.arctan(2 * x)) - 20 * correction * (
         1 / (1.25 * x125) - 10 / (3.5 * x125 * x125 * x)
