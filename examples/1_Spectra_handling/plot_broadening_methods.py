@@ -46,19 +46,17 @@ sf.fetch_databank(databank)
 s_conv = sf.eq_spectrum(Tgas=Tgas)
 s_conv.name = f"Convolution : {s_conv.c['calculation_time']:.1f}s"
 
-# Using a polynomial approximation, no optimization
-conditions["broadening_method"] = (
-    "voigt_poly"  # Voigt = polynomial approximation derived from Whithing
-)
+# Using the Voigt function (default), no optimization
+conditions["broadening_method"] = "voigt"
 sf = SpectrumFactory(**conditions)
 sf.fetch_databank(databank, database=database)
-s_poly = sf.eq_spectrum(Tgas=Tgas)
-s_poly.name = f"Poly. : {s_poly.c['calculation_time']:.1f}s"
+s_voigt = sf.eq_spectrum(Tgas=Tgas)
+s_voigt.name = f"Voigt : {s_voigt.c['calculation_time']:.1f}s"
 
 # Compare the spectra
 plot_diff(
     s_conv,
-    s_poly,
+    s_voigt,
     var="absorbance",
     yscale="log",
     # yscale="linear",
@@ -77,7 +75,7 @@ changing from 'LDM = linear' to 'LDM = min-RMS' for a small cost in time.
 """
 s_ref = s_conv
 LDM_dic = {}
-for method in ["convolve", "voigt_poly", "fft"]:
+for method in ["convolve", "voigt", "fft"]:
     for LDM in ["simple", "min-RMS"]:
         conditions["optimization"] = LDM
         conditions["broadening_method"] = method
@@ -120,7 +118,7 @@ from radis import get_residual
 # Prepare the parameter grid for progress bar
 trunc_values0 = [0.05, 0.1, 0.5, 1, 2, 3, 4, 5, 7]
 LDM_values = [None, "simple", "min-RMS"]
-method_values = ["convolve", "voigt_poly"]
+method_values = ["convolve", "voigt"]
 
 conditions["verbose"] = False
 total_iterations = (
@@ -173,7 +171,7 @@ for LDM in ["simple", "min-RMS"]:
     progress.update(1)
 
 linestyles = {None: ":", "simple": "-", "min-RMS": "--"}
-colors = {"convolve": "k", "voigt_poly": "r", "fft": "b"}
+colors = {"convolve": "k", "voigt": "r", "fft": "b"}
 
 plt.figure("Time")
 for LDM in LDM_values:

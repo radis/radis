@@ -4040,7 +4040,7 @@ class Spectrum(object):
                    NwG                  3
                    NwL                  5
                    Tref                 296 K
-                   broadening_method    voigt_poly
+                   broadening_method    voigt
                    cutoff               1e-27 cm-1/(#.cm-2)
                    dbformat             hitran
                    dbpath               C:\Users\erwan\.radisdb\hitran\CO.hdf5
