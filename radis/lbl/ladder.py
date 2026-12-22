@@ -1,33 +1,72 @@
 # -*- coding: utf-8 -*-
 """Fast sum of Voigt lines, used with ``optimization="ladder"``.
 
-The line shape is the one of ``broadening_method="voigt_poly"``. The aim is a relative error below 1e-3 at every
-wavenumber, compared to a direct sum of all lines with the same smooth end (see below).
+The line shape is the one of ``broadening_method="voigt_poly"``. The aim is a relative
+error below 1e-3 at every wavenumber, compared to a direct sum of all lines with the same
+smooth end (see below). The main function is :py:func:`~radis.lbl.ladder.sum_lines`.
 
-How it works
-------------
-1. **Several grids.** A line is sharp near its center and smooth far from it. So the center is computed on a fine
-   grid, and the wings on coarser and coarser grids, with steps ``wstep``, ``2 * wstep``, ``4 * wstep``... At the end,
-   each grid is interpolated on the next finer one and added to it. This is done once, whatever the number of lines.
-2. **Few lines:** each line is computed directly on each grid.
-3. **Many lines:** all lines share about 10 curves ("shared kernels"). The shape of a line is a weighted sum of these
-   curves, and the weights are the heights of the line at about 10 chosen distances from its center. The weights of
-   all lines are added in a table, and each column of the table is convolved once with its curve.
+Steps of the calculation
+------------------------
+The numbers are those of the RADIS paper, in preparation (2027), and of the figure in the
+documentation (:ref:`Lineshape optimizations <label_lbl_lineshape_optimizations>`). The
+docstring of each function says which step it does.
 
-The code estimates which of 2. or 3. is faster. Ranges without lines cost almost nothing.
+1. Make groups of lines with similar Gauss widths.
+
+Steps 2 to 4 are done for each group:
+
+2. Choose the grids, and split line shapes between them. Line centers are on a fine grid,
+   wings on coarser and coarser grids, with steps ``2 h``, ``4 h``, ``8 h``...
+3. For each grid, estimate the time of 4a and 4b with a formula, and take the faster one.
+
+   4a. Line by line: compute the line shape at the points of each grid, and add it.
+
+   4b. Shared kernels: all lines of the group share ``M`` kernels (10 to 25).
+
+   - 4b.1 Compute the ``M`` kernels of the group.
+   - 4b.2 Heights of lines: for each line, compute ``M`` heights.
+   - 4b.3 Stick spectra: each line adds its heights at its closest grid point.
+   - 4b.4 Convolve each stick spectrum with its kernel, and add.
+
+5. From the coarsest grid to the finest, interpolate and add to the next grid.
+6. Output.
+
+Notation
+--------
+- ``N``: number of lines
+- ``S``: number of grid points in the spectral range
+- ``W``: number of points in one line shape, on the fine grid
+- ``w``: number of points in one line shape, with several grids
+- ``M``: number of kernels of a group
+- ``h``: step of the fine grid. Grid number ``l`` has a step ``h * 2**l``
+- ``gamma_L``, ``gamma_G``: Lorentz and Gauss half widths at half maximum
 
 Difference with the other methods
 ---------------------------------
-Lines stay at their exact position, and their area is computed with a formula. Other methods of RADIS compute the area
-on the grid: results differ by more than 1e-3 if a line has less than about 2 grid points per full width.
+Lines stay at their exact position. Other methods of RADIS split each line between its two
+closest grid points, which makes it a bit too wide: near line centers, results differ by up
+to about 1 / n**2, with n grid points per full width (2 % for n = 7).
 
-Lines have a smooth end: they go to zero between 80 % and 100 % of the ``truncation`` distance. Other methods of RADIS
-cut them sharply at this distance. A sharp cut is not physical, and it would need fine grids far from the line center.
+The area of lines is computed with a formula. Other methods of RADIS compute it on the grid.
+If lines have less than about 2 grid points per full width, the area of the spectrum is not
+kept, because the ladder gives the exact value at each grid point: use a smaller step.
 
-References
-----------
-Grids with doubling steps: Fomin 1995 (doi:10.1016/0022-4073(95)00029-K). Convolutions shared by many lines: Tan 2013
-(doi:10.1016/j.jqsrt.2013.05.036) and the LDM, van den Bekerom & Pannier 2021 (doi:10.1016/j.jqsrt.2020.107476).
+Lines have a smooth end: they go to zero between 80 % and 100 % of the ``truncation``
+distance. Other methods of RADIS cut them sharply at this distance. A sharp cut is not
+physical, and it would need fine grids far from the line center.
+
+Where the approximations come from
+----------------------------------
+- Line shape: [Whiting-1968]_, as in :py:func:`~radis.lbl.broadening.whiting1968`.
+- Voigt width: [Olivero-1977]_, with :py:func:`~radis.lbl.broadening.olivero_1977`.
+- Grids with doubling steps, interpolated once for all lines: Fomin 1995
+  (doi:10.1016/0022-4073(95)00029-K).
+- Convolutions shared by many lines: Tan 2013 (doi:10.1016/j.jqsrt.2013.05.036), and the
+  LDM, van den Bekerom & Pannier 2021 (doi:10.1016/j.jqsrt.2020.107476).
+- Choice of the kernels: similar to methods of fast summation that choose points one by
+  one until the error is small enough, for instance Casenave 2014 (arXiv:1408.0210).
+- The accuracy settings below and the time formula of step 3 are not from a paper. They
+  were chosen with tests on random lines.
 
 All functions of this file were written by AI [Claude Opus 5.6].
 """
@@ -39,55 +78,56 @@ from math import ceil, floor, gamma, log2, pi, sin
 import numba as nb
 import numpy as np
 
+from radis.lbl.broadening import olivero_1977
+
+# Numbers of 32 bits: precise enough here, and loops are faster than with 64 bits. In the
+# compiled functions, constants are also written F(...), else Numba would use 64 bits.
 F = np.float32
-NJ = dict(fastmath=True, cache=True, error_model="numpy", nogil=True)
+NJ = dict(fastmath=True, cache=True, error_model="numpy", nogil=True)  # Numba options
 
-# Accuracy settings (see plan). With these values the relative error is below 1e-3
-C = 5.0  # a grid is used from C of its steps away from the line center
-E = 3.0  # windows go from 0 to 1 between the distances a and E * a
-R = 0.2  # lines go smoothly to zero over the last part R of the truncation distance
-OVER = 8.0  # at least OVER grid points per half width for line centers
+# Accuracy settings. With these values the relative error is below 1e-3
+GRID_START = 5.0  # a grid is used from 5 of its steps away from the line center
+WINDOW_RATIO = 3.0  # windows go from 0 to 1 between the distances a and 3 * a
+SMOOTH_END = 0.2  # lines go smoothly to zero over the last 20 % of the truncation
+CENTER_POINTS = 8.0  # at least 8 grid points per half width for line centers
 TOL = 4e-4  # largest relative error of the shared kernels
-GROUP = 1.0  # in a group of lines, Gauss widths differ by a factor 2**GROUP at most
-GH = 8  # extra points on each side of all grids, for the interpolation
-GRAIN = 1e7  # operations worth starting a thread (about 1 ms)
+GROUP_RATIO = 2.0  # in a group, the largest gamma_G is at most 2 times the smallest
 
-_C1 = 2 * gamma(1 + 1 / 2.25) * 0.4 ** (-1 / 2.25)
-_C2 = 2 * 10 ** (1 / 2.25) * (pi / 2.25) / sin(pi / 2.25)
-_G = (pi / 2.772) ** 0.5
-f0, f1, f4, f10, fm40, f256, h2, h3, h4, h5, fgs, f016, f04, r0, r1, r2, r3, r4 = (
-    F(x)
-    for x in (
-        0,
-        1,
-        4,
-        10,
-        -40,
-        1 / 256,
-        1 / 2,
-        1 / 6,
-        1 / 24,
-        1 / 120,
-        -2.772,
-        0.016,
-        -0.4,
-        126,
-        -420,
-        540,
-        -315,
-        70,
-    )
+PADDING = 8  # extra points on each side of all grids, for the interpolation
+THREAD_COST = 1e7  # number of operations worth starting a thread (about 1 ms)
+
+# Areas of the terms of the Whiting formula between -infinity and +infinity, where x is the
+# distance to the line center / Voigt full width. They are exact integrals:
+AREA_GAUSS = (pi / 2.772) ** 0.5  # exp(-2.772 x**2)
+AREA_LORENTZ = 0.5 * pi  # 1 / (1 + 4 x**2)
+AREA_EXP = 2 * gamma(1 + 1 / 2.25) * 0.4 ** (-1 / 2.25)  # exp(-0.4 x**2.25)
+AREA_FRACTION = (  # 10 / (10 + x**2.25)
+    2 * 10 ** (1 / 2.25) * (pi / 2.25) / sin(pi / 2.25)
 )
+
+
+# %% Line shape
+
+# compiled version of the function used by the other methods
+_olivero = nb.njit(inline="always", **NJ)(olivero_1977)
 
 
 @nb.njit(inline="always", **NJ)
 def _exp(x):
-    """Fast exp(x) for x < 0. Returns 0 below -40.
+    """Fast exp(x) for x < 0, with a relative error of about 1e-5
+
+    exp(x) = exp(x / 256)**256. The first factor is computed with its Taylor series. Below
+    x = -40 the result is exp(-40), about 4e-18: small enough to be zero here. This is only
+    sums and products, so the processor computes several values at once.
 
     Written by AI [Claude Opus 5.6]
     """
-    y = max(x, fm40) * f256
-    e = f1 + y * (f1 + y * (h2 + y * (h3 + y * (h4 + y * h5))))
+    y = max(x, F(-40)) * F(1 / 256)
+    # 1 + y + y**2 / 2! + y**3 / 3! + y**4 / 4! + y**5 / 5!
+    e = F(1) + y * (
+        F(1) + y * (F(1 / 2) + y * (F(1 / 6) + y * (F(1 / 24) + y * F(1 / 120))))
+    )
+    # power 256: square 8 times. Without a loop, else the code is not as fast
     e *= e
     e *= e
     e *= e
@@ -100,310 +140,351 @@ def _exp(x):
 
 
 @nb.njit(inline="always", **NJ)
-def _shape(x, r, c, q):
-    """Voigt line shape, with the formula of Whiting 1968. The area is not normalized here.
+def _whiting(x, ratio_L, correction, ratio_G):
+    """Voigt line shape of [Whiting-1968]_, not normalized. Used in steps 4a and 4b
+
+    Same formula as :py:func:`~radis.lbl.broadening.whiting1968`, written for one point and
+    numbers of 32 bits. The original function gives the same results, but the ladder would be
+    up to 3.6 times slower with it. ``test_ladder_line_shape`` checks that both are the same.
 
     x: distance to the line center / Voigt full width
-    r: Lorentz full width / Voigt full width
-    c, q: 0.016 * (1 - r) * r and 1 - r, computed once for each line
+    ratio_L: Lorentz full width / Voigt full width
+    ratio_G, correction: 1 - ratio_L and 0.016 * (1 - ratio_L) * ratio_L, computed once
+    for each line
 
     Written by AI [Claude Opus 5.6]
     """
     x2 = x * x
-    x225 = x2 * np.sqrt(np.sqrt(x))
+    x225 = x2 * np.sqrt(np.sqrt(x))  # x**2.25
     return (
-        q * _exp(fgs * x2)
-        + r / (f1 + f4 * x2)
-        + c * (_exp(f04 * x225) - f10 / (f10 + x225))
+        ratio_G * _exp(F(-2.772) * x2)
+        + ratio_L / (F(1) + F(4) * x2)
+        + correction * (_exp(F(-0.4) * x225) - F(10) / (F(10) + x225))
     )
 
 
 @nb.njit(inline="always", **NJ)
-def _wing(x, r, c):
-    """Same as _shape far from the line center, where the exponentials are zero
+def _whiting_wing(x, ratio_L, correction):
+    """Same as _whiting without the exponentials (step 4a)
+
+    Used more than 4 widths away from the line center: they are below 1e-7 of its maximum.
 
     Written by AI [Claude Opus 5.6]
     """
     x2 = x * x
     x225 = x2 * np.sqrt(np.sqrt(x))
-    a, b = f1 + f4 * x2, f10 + x225
-    return (r * b - c * f10 * a) / (a * b)
+    a, b = F(1) + F(4) * x2, F(10) + x225
+    return (ratio_L * b - correction * F(10) * a) / (a * b)  # only one division
 
 
 @nb.njit(inline="always", **NJ)
-def _ramp(u):
-    """Smooth step: 0 for u <= 0, 1 for u >= 1. Used to go from one grid to the next without a jump
+def _smooth_step(u):
+    """Smooth step: 0 for u <= 0, 1 for u >= 1. Used to split line shapes (step 2)
+
+    It is the polynomial of degree 9 whose first 4 derivatives are zero at both ends, so
+    that each part of a line is smooth enough to be interpolated.
 
     Written by AI [Claude Opus 5.6]
     """
-    u = min(max(u, f0), f1)
+    u = min(max(u, F(0)), F(1))
     u2 = u * u
-    return u2 * u2 * u * (r0 + u * (r1 + u * (r2 + u * (r3 + u * r4))))
-
-
-@nb.njit(inline="always", **NJ)
-def _widths(gl, gg, T):
-    """Widths and area of a line, from its Lorentz and Gauss half widths
-
-    Returns the Voigt full width, the ratio Lorentz / Voigt, and the area of _shape between -T and T.
-
-    Written by AI [Claude Opus 5.6]
-    """
-    l, g = 2 * gl, 2 * gg
-    s = (l - g) / (l + g)
-    wv = (
-        1
-        - 0.18121 * (1 - s * s)
-        - (0.023665 * np.exp(0.6 * s) + 0.00418 * np.exp(-1.9 * s)) * np.sin(pi * s)
-    ) * (l + g)
-    r = l / wv
-    X = T / wv
-    c = 0.016 * (1 - r) * r
-    x125 = X * np.sqrt(np.sqrt(X))
-    tail = r * (0.5 * pi - np.arctan(2 * X)) - 20 * c * (
-        1 / (1.25 * x125) - 10 / (3.5 * x125 * x125 * X)
+    return (
+        u2
+        * u2
+        * u
+        * (F(126) + u * (F(-420) + u * (F(540) + u * (F(-315) + u * F(70)))))
     )
-    return wv, r, wv * ((1 - r) * _G + r * 0.5 * pi + c * (_C1 - _C2) - tail)
-
-
-@lru_cache(maxsize=256)
-def plan(h, W, T, gl, gg):
-    """Choose the grids for lines with half widths in the ranges gl (Lorentz) and gg (Gauss)
-
-    Grid number l has a step h * 2**l. Returns:
-
-    - b: number of the grid used for line centers
-    - w: distances to the line center where the window of each grid starts and ends to rise. The window of grid l is
-      up(l) - up(l + 1). The last row is the end of the lines: they go smoothly to zero before the truncation T.
-
-    Written by AI [Claude Opus 5.6]
-    """
-    gmin, gmax = 0.5346 * gl[0] + (0.2166 * gl[0] ** 2 + gg[0] ** 2) ** 0.5, gg[1]
-    # the end of the lines must be smooth on the coarsest grid, and each grid must be used in the spectral range
-    lim = min(R * T / 2, (W - 1) * h / (2 * E))
-    b = max(0, int(floor(log2(max(gmin / (OVER * h), 1)))))
-    while b and C * h * 2.0**b > lim:
-        b -= 1
-    w = [(-1.0, 0.0)] * (b + 1)  # always 1
-    while (a := max(C * h * 2.0 ** len(w), 5.2 * gmax)) <= lim:
-        w.append((a, E * a))
-    return b, np.array(w + [((1 - R) * T, T)])
-
-
-# %% Few lines: profiles computed line by line
-
-
-@nb.njit(**NJ)
-def _segment(out, x0, H, wv, r, A, w0, w1):
-    """Add a part of one line to a piece of a grid
-
-    The points are at a distance x = abs(x0 + j * H) of the line center. The line is multiplied by the window of the
-    grid, which rises between the distances w0 and goes down between the distances w1.
-
-    Written by AI [Claude Opus 5.6]
-    """
-    m = len(out)
-    iw = F(1 / wv)
-    c, q = F(0.016 * (1 - r) * r), F(1 - r)
-    wing = min(abs(x0), abs(x0 + (m - 1) * H)) > 4 * wv and x0 * (x0 + (m - 1) * H) > 0
-    x0, H, r, A = F(x0), F(H), F(r), F(A)
-    a0, i0, a1, i1 = F(w0[0]), F(1 / (w0[1] - w0[0])), F(w1[0]), F(1 / (w1[1] - w1[0]))
-    if wing:
-        for j in range(m):
-            x = abs(x0 + F(j) * H)
-            window = _ramp((x - a0) * i0) - _ramp((x - a1) * i1)
-            out[j] += A * _wing(x * iw, r, c) * window
-    else:
-        for j in range(m):
-            x = abs(x0 + F(j) * H)
-            window = _ramp((x - a0) * i0) - _ramp((x - a1) * i1)
-            out[j] += A * _shape(x * iw, r, c, q) * window
-
-
-@nb.njit(**NJ)
-def _line_by_line(v, S, gl, gg, scale, w0, h, T, w, out, off, rng, l0, l1):
-    """Few lines: add each line directly to grids l0 to l1 - 1
-
-    Written by AI [Claude Opus 5.6]
-    """
-    for i in range(len(v)):
-        wv, r, norm = _widths(gl[i], gg[i], T)
-        A, p = S[i] * scale / norm, v[i] - w0
-        for l in range(l0, l1):
-            o, H = out[off[l] : off[l + 1]], h * 2.0**l
-            lo, hi = w[l, 0], min(w[l + 1, 1], rng)
-            if lo <= 0:
-                sides = ((p - hi, p + hi), (1.0, 0.0))
-            else:  # left and right of the line
-                sides = ((p - hi, p - lo), (p + lo, p + hi))
-            for a, z in sides:
-                if z < a:
-                    continue
-                j0 = max(int(ceil(a / H)) + GH, 0)
-                j1 = min(int(floor(z / H)) + 1 + GH, len(o))
-                if j1 > j0:
-                    x0 = (j0 - GH) * H - p
-                    _segment(o[j0:j1], x0, H, wv, r, A, w[l], w[l + 1])
-
-
-# %% Many lines: kernels shared by all lines
-
-
-def _samples(h, rng, l0, l1, w):
-    """List the points where shared kernels are not zero, on grids l0 to l1 - 1
-
-    Returns a list of (grid, first point, number of points). The line center comes first, if it is included.
-
-    Written by AI [Claude Opus 5.6]
-    """
-    core, wings = [], []
-    for l in range(l0, l1):
-        s = h * 2.0**l
-        lo, hi = int(max(w[l, 0], 0) / s), int(ceil(min(w[l + 1, 1], rng) / s)) + 1
-        if lo == 0:
-            core.append((l, -hi, 2 * hi + 1))
-        else:
-            wings += [(l, -hi, hi - lo + 1), (l, lo, hi - lo + 1)]
-    return len(core), np.array(core + wings, dtype=np.int64)
 
 
 @nb.njit(inline="always", **NJ)
 def _window(x, a0, i0, a1, i1):
-    """Value of the window of one grid at a distance x of the line center
+    """Part of a line that is computed on one grid, at a distance x of its center (step 2)
+
+    The window goes from 0 to 1 from the distance a0, over a length 1 / i0. It goes back
+    to 0 from the distance a1, over a length 1 / i1.
 
     Written by AI [Claude Opus 5.6]
     """
-    return _ramp((x - a0) * i0) - _ramp((x - a1) * i1)
+    return _smooth_step((x - a0) * i0) - _smooth_step((x - a1) * i1)
 
 
 @nb.njit(inline="always", **NJ)
-def _coefficients(a, d, gl, gg, xr, sr, wr, T, amp):
-    """Weights of one line on the shared kernels: heights of the line at the chosen distances xr
+def _widths(gamma_L, gamma_G, trunc):
+    """Widths and area of a line, from its Lorentz and Gauss half widths
 
-    d: distance between the line and its grid point. sr: scale of each kernel. wr: windows at xr.
+    The Voigt width comes from [Olivero-1977]_. The area is computed with a formula, not on
+    the grid: integral of _whiting from -infinity to +infinity, minus the two tails beyond
+    trunc. In the tails, the exponentials are zero and 10 / (10 + x**2.25) is replaced by
+    the first two terms of its series, 10 / x**2.25 - 100 / x**4.5.
+
+    Returns the Voigt full width, the ratio Lorentz / Voigt, and the area of _whiting
+    between -trunc and trunc.
 
     Written by AI [Claude Opus 5.6]
     """
-    wv, r, norm = _widths(gl, gg, T)
-    amp, iw, c, q, r, d = (
-        F(amp / norm),
-        F(1 / wv),
-        F(0.016 * (1 - r) * r),
-        F(1 - r),
-        F(r),
-        F(d),
+    l, g = 2 * gamma_L, 2 * gamma_G
+    width = _olivero(g, l)
+    ratio_L = l / width
+    x = trunc / width
+    correction = 0.016 * (1 - ratio_L) * ratio_L
+    x125 = x * np.sqrt(np.sqrt(x))  # x**1.25
+    tails = ratio_L * (0.5 * pi - np.arctan(2 * x)) - 20 * correction * (
+        1 / (1.25 * x125) - 10 / (3.5 * x125 * x125 * x)
     )
-    a0, i0, a1, i1 = wr
-    for k in range(len(a)):
-        x = abs(xr[k] - d)
-        a[k] = (
-            sr[k]
-            * amp
-            * _shape(x * iw, r, c, q)
-            * _window(x, a0[k], i0[k], a1[k], i1[k])
-        )
+    area = width * (
+        (1 - ratio_L) * AREA_GAUSS
+        + ratio_L * AREA_LORENTZ
+        + correction * (AREA_EXP - AREA_FRACTION)
+        - tails
+    )
+    return width, ratio_L, area
+
+
+# %% Step 2: choose the grids
+
+
+@lru_cache(maxsize=256)
+def choose_grids(h, S, trunc, gamma_L, gamma_G):
+    """Step 2: choose the grids of a group of lines, and split line shapes between them
+
+    The steps of the grids double, as in Fomin 1995. The smooth windows between grids are
+    specific to this code.
+
+    gamma_L, gamma_G: smallest and largest half widths of the group
+
+    Returns:
+
+    - center_grid: number of the grid used for line centers. It is 0, the fine grid, except
+      if all lines are much larger than h
+    - windows: for each grid, distances to the line center where its window starts to rise
+      and where it reaches 1. The window of a grid goes down when the one of the next grid
+      rises, so the windows add up to 1. The last row is the smooth end of the lines.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    # smallest Voigt half width, and largest Gauss half width
+    smallest = olivero_1977(2 * gamma_G[0], 2 * gamma_L[0]) / 2
+    largest_G = gamma_G[1]
+    # the end of the lines must be smooth on the coarsest grid, and each grid must be used
+    # in the spectral range
+    limit = min(SMOOTH_END * trunc / 2, (S - 1) * h / (2 * WINDOW_RATIO))
+    center_grid = max(0, int(floor(log2(max(smallest / (CENTER_POINTS * h), 1)))))
+    while center_grid and GRID_START * h * 2.0**center_grid > limit:
+        center_grid -= 1
+    windows = [(-1.0, 0.0)] * (center_grid + 1)  # line center: no rise, always 1
+    # add coarser grids for the wings, until the limit. They start where the Gaussian part
+    # is zero: exp(-log(2) * 5.2**2) = 1e-8
+    while (a := max(GRID_START * h * 2.0 ** len(windows), 5.2 * largest_G)) <= limit:
+        windows.append((a, WINDOW_RATIO * a))
+    return center_grid, np.array(windows + [((1 - SMOOTH_END) * trunc, trunc)])
+
+
+# %% Step 3: choose between line by line and shared kernels
+
+
+def _table_size(step, gamma_L, gamma_G, center):
+    """Size of the table of heights made by _heights_table (step 4b.2)
+
+    The table must be fine enough to interpolate heights. The numbers were chosen with
+    accuracy tests.
+
+    step: step of the grid. center: True if this grid has the line centers
+
+    Returns the number of positions, and s_L and s_G: there are 2**s_L Lorentz widths and
+    2**s_G Gauss widths between a width and its double.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    if center:
+        # the Gaussian matters up to x half widths
+        x = log2(max(3 * gamma_G[0] / gamma_L[0], 1)) ** 0.5
+        voigt = olivero_1977(2 * gamma_G[0], 2 * gamma_L[0]) / 2
+        # largest relative change of a height with the position, and with gamma_G
+        d_position = max(1.4 / voigt, 1.386 * x / gamma_G[0]) * step
+        d_gamma_G = 1.386 * x * x
+    else:
+        d_position, d_gamma_G = 2.5 / GRID_START, 0.0
+    d_gamma_G = max(d_gamma_G, 1.5 * min(1, gamma_G[1] / gamma_L[0]))
+    return 2 + int(d_position / 0.05), 5, max(1, ceil(log2(d_gamma_G / 0.07)))
+
+
+@lru_cache(maxsize=256)
+def _first_shared_grid(
+    N, S, center_grid, coarsest_grid, h, gamma_L, gamma_G, threads=1
+):
+    """Step 3: choose the first grid where shared kernels (4b) are faster than 4a
+
+    Coarse grids have fewer points, so they are the first to use shared kernels: finer
+    grids than the result use 4a, the others use 4b. The result is ``coarsest_grid + 1`` if
+    all grids use 4a.
+
+    Times are estimates in ns. The constants were fitted on an ARM Neoverse V1 processor,
+    with 1 and 16 threads and 12 to 5 million lines. On another processor the choice may
+    not be the fastest, but the result is as accurate.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    # number of points of one line: w = w_center + w_wing * number of coarser grids
+    fine_step = h * 2.0**center_grid
+    w_center = 2 * WINDOW_RATIO * max(2 * GRID_START, 5.2 * gamma_G[1] / fine_step)
+    w_wing = 2 * (2 * WINDOW_RATIO - 1) * GRID_START
+    octaves_L, octaves_G = log2(gamma_L[1] / gamma_L[0]), log2(gamma_G[1] / gamma_G[0])
+    line_threads = min(threads, max(1, N // 20000))
+    best = None
+    for first in range(center_grid, coarsest_grid + 2):
+        time = 0.0
+        if first > center_grid:  # 4a on the finer grids, one thread per grid
+            time = N * (23 + w_center * 12.6 + (first - center_grid) * w_wing * 3.5)
+            time /= max(1, 0.95 * min(threads, first - center_grid))
+        if first <= coarsest_grid:  # 4b on the other grids
+            has_center = first == center_grid
+            time += 2.5e6 if has_center else 0.75e6  # 4b.1: kernels
+            # 4b.2 and 4b.3: heights and stick spectra
+            n_position, s_L, s_G = _table_size(
+                h * 2.0**first, gamma_L, gamma_G, has_center
+            )
+            table = n_position * (octaves_L * 2**s_L + 2) * (octaves_G * 2**s_G + 2)
+            if N > 2 * table:
+                time += table * 490 + N * 21.5 / line_threads
+            else:
+                time += N * 225 / line_threads
+            for grid in range(first, coarsest_grid + 1):  # 4b.4: convolutions
+                points = S / 2.0**grid
+                # fraction of the grid points that have lines
+                filled = 1 - np.exp(-(N if grid == first else 14 * N) / points)
+                points *= filled
+                center_here = grid == first and has_center
+                work = (
+                    points
+                    * w_wing
+                    * (w_center / w_wing * 3 + 0.75 if center_here else 2)
+                )
+                time += 5e4 + points * (267 if center_here else 20)  # move the sticks
+                time += (
+                    work
+                    * (0.167 if filled > 0.6 else 0.713)
+                    / min(threads, 4, max(1, work / THREAD_COST))
+                )
+        if best is None or time < best[0]:
+            best = (time, first)
+    return best[1]
+
+
+# %% Step 4a: line by line
 
 
 @nb.njit(**NJ)
-def _lowrank(M, tol, rmax):
-    """Choose the few rows of M that are enough to rebuild all the others
+def _add_line_part(out, x0, step, width, ratio_L, height, rise, fall):
+    """Step 4a: add a part of one line to a piece of a grid
 
-    M has one row for each distance and one column for each line shape. Rows are added one by one, always the one
-    that is the worst described by the rows already chosen, until the error is below tol.
-    Returns the chosen rows, the shared kernels, and the error. M is modified.
+    The points are at a distance x = abs(x0 + j * step) of the line center. The line is
+    multiplied by the window of the grid, which rises between the distances ``rise`` and
+    goes down between the distances ``fall``.
 
     Written by AI [Claude Opus 5.6]
     """
-    m, n = M.shape
-    P, A = np.empty((rmax, m), F), np.zeros((rmax, rmax))
-    piv, q = np.empty(rmax, np.int64), np.empty(n, F)
-    norm2 = np.empty(m, F)
-    err = f0
-    for i in range(m):
-        s, e = f0, f0
-        for t in range(n):
-            s += M[i, t] * M[i, t]
-            e = max(e, abs(M[i, t]))
-        norm2[i] = s
-        err = max(err, e)
-    k = 0
-    while k < rmax and err >= tol:
-        j = int(np.argmax(norm2))
-        if norm2[j] <= 0:
-            break
-        piv[k] = j
-        iq = F(1 / np.sqrt(norm2[j]))
-        for t in range(n):
-            q[t] = M[j, t] * iq
-        err = f0
-        for i in range(m):
-            row, s, z, e = M[i], f0, f0, f0
-            for t in range(n):
-                s += row[t] * q[t]
-            P[k, i] = s
-            for t in range(n):
-                y = row[t] - s * q[t]
-                row[t] = y
-                z += y * y
-                e = max(e, abs(y))
-            norm2[i] = z
-            err = max(err, e)
-        norm2[j] = f0
-        k += 1
-    # get the kernels from the chosen rows: solve a triangular system
-    for i in range(k):
-        for j in range(i, k):
-            A[i, j] = P[i, piv[j]]
-    phi = P[:k].copy()
-    for i in range(k - 1, -1, -1):
-        for j in range(i + 1, k):
-            f = F(A[i, j])
-            for t in range(m):
-                phi[i, t] -= f * phi[j, t]
-        f = F(1 / A[i, i])
-        for t in range(m):
-            phi[i, t] *= f
-    return piv[:k].copy(), phi, err
+    n = len(out)
+    i_width = F(1 / width)
+    correction, ratio_G = F(0.016 * (1 - ratio_L) * ratio_L), F(1 - ratio_L)
+    x1 = x0 + (n - 1) * step
+    is_wing = min(abs(x0), abs(x1)) > 4 * width and x0 * x1 > 0
+    x0, step, ratio_L, height = F(x0), F(step), F(ratio_L), F(height)
+    a0, i0 = F(rise[0]), F(1 / (rise[1] - rise[0]))
+    a1, i1 = F(fall[0]), F(1 / (fall[1] - fall[0]))
+    if is_wing:
+        for j in range(n):
+            x = abs(x0 + F(j) * step)
+            shape = _whiting_wing(x * i_width, ratio_L, correction)
+            out[j] += height * shape * _window(x, a0, i0, a1, i1)
+    else:
+        for j in range(n):
+            x = abs(x0 + F(j) * step)
+            shape = _whiting(x * i_width, ratio_L, correction, ratio_G)
+            out[j] += height * shape * _window(x, a0, i0, a1, i1)
 
 
 @nb.njit(**NJ)
-def _profiles(X, lev, D, A, B, w, T):
-    """Compute examples of line shapes, used to choose the shared kernels
+def _line_by_line(
+    position,
+    intensity,
+    gamma_L,
+    gamma_G,
+    scale,
+    start,
+    h,
+    trunc,
+    windows,
+    out,
+    offsets,
+    length,
+    first,
+    last,
+):
+    """Step 4a: add each line directly to grids ``first`` to ``last - 1``
 
-    One row for each distance X, one column for each example. Rows are scaled to compare errors with the height of
-    the line at the same distance.
+    length: length of the spectral range (cm-1). Other arguments: see _add_group.
 
     Written by AI [Claude Opus 5.6]
     """
-    m, n = len(X), len(D)
-    M, wt, par = np.empty((m, n), F), np.empty(m), np.empty((n, 3))
-    for t in range(n):
-        par[t] = _widths(A[t], B[t], T)
-    sc = par[:, 2].min()
-    iw, r, am, d = (
-        (1 / par[:, 0]).astype(F),
-        par[:, 1].astype(F),
-        (sc / par[:, 2]).astype(F),
-        D.astype(F),
-    )
-    c, q = F(0.016) * (f1 - r) * r, f1 - r
-    for k in range(m):
-        x0, row = F(X[k]), M[k]
-        lo, hi = F(1e30), f0
-        for t in range(n):
-            y = am[t] * _shape(abs(x0 - d[t]) * iw[t], r[t], c[t], q[t])
-            row[t] = y
-            lo, hi = min(lo, y), max(hi, y)
-        wt[k] = 1 / np.sqrt(np.float64(lo) * np.float64(hi))
-        s = F(wt[k])
-        a0, i0, a1, i1 = w[lev[k]]
-        for t in range(n):
-            row[t] *= s * _window(abs(x0 - d[t]), a0, i0, a1, i1)
-    return M, wt, sc
+    for i in range(len(position)):
+        width, ratio_L, area = _widths(gamma_L[i], gamma_G[i], trunc)
+        height, p = intensity[i] * scale / area, position[i] - start
+        for grid in range(first, last):
+            o, step = out[offsets[grid] : offsets[grid + 1]], h * 2.0**grid
+            # distances to the line center where this grid is used
+            near, far = windows[grid, 0], min(windows[grid + 1, 1], length)
+            if near <= 0:  # line center: one piece (the second one is empty)
+                sides = ((p - far, p + far), (1.0, 0.0))
+            else:  # left and right of the line
+                sides = ((p - far, p - near), (p + near, p + far))
+            for a, z in sides:
+                if z < a:
+                    continue
+                # grid points between a and z
+                j0 = max(int(ceil(a / step)) + PADDING, 0)
+                j1 = min(int(floor(z / step)) + 1 + PADDING, len(o))
+                if j1 > j0:
+                    x0 = (j0 - PADDING) * step - p
+                    _add_line_part(
+                        o[j0:j1],
+                        x0,
+                        step,
+                        width,
+                        ratio_L,
+                        height,
+                        windows[grid],
+                        windows[grid + 1],
+                    )
 
 
-def _cheb(a, b, n):
+# %% Step 4b.1: compute the kernels of the group
+
+
+def _kernel_points(h, length, first, last, windows):
+    """Step 4b.1: list the points where kernels are not zero, on grids first to last - 1
+
+    Returns 1 if the line center is included, else 0, and a list of parts of kernels:
+    (grid, number of the first point, number of points). Points are counted from the line
+    center. The part with the line center comes first.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    center, wings = [], []
+    for grid in range(first, last):
+        step = h * 2.0**grid
+        near = int(max(windows[grid, 0], 0) / step)
+        far = int(ceil(min(windows[grid + 1, 1], length) / step)) + 1
+        if near == 0:
+            center.append((grid, -far, 2 * far + 1))
+        else:  # left and right wings
+            wings += [(grid, -far, far - near + 1), (grid, near, far - near + 1)]
+    return len(center), np.array(center + wings, dtype=np.int64)
+
+
+def _chebyshev(a, b, n):
     """n values between a and b, closer to each other near a and b (Chebyshev nodes)
+
+    Used in step 4b.1: this is a good choice of samples to interpolate between them.
 
     Written by AI [Claude Opus 5.6]
     """
@@ -412,8 +493,126 @@ def _cheb(a, b, n):
     return 0.5 * (a + b) + 0.5 * (b - a) * np.cos(np.pi * (np.arange(n) + 0.5) / n)
 
 
+@nb.njit(**NJ)
+def _example_shapes(distances, grids, offsets, gamma_L, gamma_G, windows, trunc):
+    """Step 4b.1: compute examples of line shapes, used to choose the kernels
+
+    Returns:
+
+    - examples: one row for each distance to the grid point, one column for each example
+      (one offset between line and grid point, one gamma_L and one gamma_G). Rows are
+      scaled, to compare errors with the height of the line at the same distance.
+    - row_scale, area_scale: these scales
+
+    Written by AI [Claude Opus 5.6]
+    """
+    m, n = len(distances), len(offsets)
+    examples, row_scale = np.empty((m, n), F), np.empty(m)
+    par = np.empty((n, 3))
+    for t in range(n):
+        par[t] = _widths(gamma_L[t], gamma_G[t], trunc)
+    area_scale = par[:, 2].min()
+    i_width, ratio_L, height, d = (
+        (1 / par[:, 0]).astype(F),
+        par[:, 1].astype(F),
+        (area_scale / par[:, 2]).astype(F),
+        offsets.astype(F),
+    )
+    correction, ratio_G = F(0.016) * (F(1) - ratio_L) * ratio_L, F(1) - ratio_L
+    for k in range(m):
+        x0, row = F(distances[k]), examples[k]
+        low, high = F(1e30), F(0)
+        for t in range(n):
+            y = height[t] * _whiting(
+                abs(x0 - d[t]) * i_width[t], ratio_L[t], correction[t], ratio_G[t]
+            )
+            row[t] = y
+            low, high = min(low, y), max(high, y)
+        row_scale[k] = 1 / np.sqrt(np.float64(low) * np.float64(high))
+        s = F(row_scale[k])
+        a0, i0, a1, i1 = windows[grids[k]]
+        for t in range(n):
+            row[t] *= s * _window(abs(x0 - d[t]), a0, i0, a1, i1)
+    return examples, row_scale, area_scale
+
+
+@nb.njit(**NJ)
+def _choose_distances(examples, tol, max_kernels):
+    """Step 4b.1: choose M distances, and compute the M kernels
+
+    M is the number of kernels. ``examples`` is a table with one row for each distance and
+    one column for each example of line shape. We look for a few rows (distances d_1 ...
+    d_M) that are enough to rebuild all the others: the row of a distance x is
+    ``f_1(x) * row(d_1) + ... + f_M(x) * row(d_M)``, where f_1 ... f_M are the kernels.
+
+    Distances are chosen one by one. The next one is always the row with the largest
+    remainder (sum of squares), once the part described by the chosen rows is removed.
+    Stop when the largest error is below tol. This is a Gram-Schmidt orthogonalization with
+    pivots; Casenave 2014 (arXiv:1408.0210) also chooses points one by one, for fast
+    summation.
+
+    Returns the numbers of the chosen rows, the kernels (one row per kernel), and the
+    error. ``examples`` is modified.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    m, n = examples.shape
+    # coordinates of all rows on the orthogonal directions, and triangular system
+    P, A = np.empty((max_kernels, m), F), np.zeros((max_kernels, max_kernels))
+    chosen, q = np.empty(max_kernels, np.int64), np.empty(n, F)
+    remainder = np.empty(m, F)  # sum of squares of each row
+    error = F(0)
+    for i in range(m):
+        s, e = F(0), F(0)
+        for t in range(n):
+            s += examples[i, t] * examples[i, t]
+            e = max(e, abs(examples[i, t]))
+        remainder[i] = s
+        error = max(error, e)
+    M = 0
+    while M < max_kernels and error >= tol:
+        j = int(np.argmax(remainder))
+        if remainder[j] <= 0:
+            break
+        chosen[M] = j
+        # q: direction of the chosen row, with a length of 1
+        i_norm = F(1 / np.sqrt(remainder[j]))
+        for t in range(n):
+            q[t] = examples[j, t] * i_norm
+        # remove from each row its part along q
+        error = F(0)
+        for i in range(m):
+            row, s, z, e = examples[i], F(0), F(0), F(0)
+            for t in range(n):
+                s += row[t] * q[t]
+            P[M, i] = s
+            for t in range(n):
+                y = row[t] - s * q[t]
+                row[t] = y
+                z += y * y
+                e = max(e, abs(y))
+            remainder[i] = z
+            error = max(error, e)
+        remainder[j] = F(0)
+        M += 1
+    # get the kernels from the chosen rows: solve a triangular system
+    for i in range(M):
+        for j in range(i, M):
+            A[i, j] = P[i, chosen[j]]
+    kernels = P[:M].copy()
+    for i in range(M - 1, -1, -1):
+        for j in range(i + 1, M):
+            f = F(A[i, j])
+            for t in range(m):
+                kernels[i, t] -= f * kernels[j, t]
+        f = F(1 / A[i, i])
+        for t in range(m):
+            kernels[i, t] *= f
+    return chosen[:M].copy(), kernels, error
+
+
 def _pad4(a):
-    """Add rows of zeros to get a multiple of 4 rows: loops are faster
+    """Add rows of zeros to get a multiple of 4 rows: loops of step 4b are faster
 
     Written by AI [Claude Opus 5.6]
     """
@@ -423,407 +622,506 @@ def _pad4(a):
 
 
 @lru_cache(maxsize=32)
-def shared_kernels(h, W, T, l0, l1, gl, gg, tol=TOL, rmax=48):
-    """Compute the shared kernels of grids l0 to l1 - 1
+def shared_kernels(h, S, trunc, first, last, gamma_L, gamma_G, tol=TOL, max_kernels=48):
+    """Step 4b.1: compute the kernels of grids ``first`` to ``last - 1``
 
-    They depend on the ranges of widths gl (Lorentz) and gg (Gauss), not on the lines. They are kept in memory for the
-    next calls, for instance in a fit.
+    They depend on the smallest and largest widths of the group (gamma_L, gamma_G), not on
+    the lines. They are kept in memory for the next calls, for instance in a fit.
+
+    There are two sets of kernels, because wings need fewer kernels than line centers: one
+    for the grid of line centers (if included), and one for all the wings.
+
+    Returns a dictionary:
+
+    - distances, scales, windows: chosen distances d_1 ... d_M, and what is needed to
+      compute the heights of lines at these distances
+    - center, center_kernels: part (grid, first point, number of points) and kernels of the
+      line center. ``None`` if it is not included
+    - wings, wing_kernels: parts and kernels of the wings
+    - to_wings: matrix to get the stick spectra of the wings from those of the center
+    - error: largest relative error
+    - M: number of kernels for the center and for the wings
 
     Written by AI [Claude Opus 5.6]
     """
-    rng = (W - 1) * h
-    w = plan(h, W, T, gl, gg)[1]
-    core, seg = _samples(h, rng, l0, l1, w)
-    up = np.c_[w[:, 0], 1 / (w[:, 1] - w[:, 0])]
-    w = np.hstack([up[:-1], up[1:]]).astype(F)  # window of each grid
-    off = np.concatenate([[0], np.cumsum(seg[:, 2])])
-    X = np.concatenate([(m0 + np.arange(n)) * h * 2.0**l for l, m0, n in seg])
-    lev = np.repeat(seg[:, 0], seg[:, 2])
-    D, A, B = np.meshgrid(
-        _cheb(-0.5, 0.5, 6 if core else 4) * h * 2.0**l0,
-        np.exp(_cheb(*np.log(gl), 4 + int(log2(gl[1] / gl[0])))),
-        np.exp(_cheb(*np.log(gg), 4 + int(4 * log2(gg[1] / gg[0])))),
+    length = (S - 1) * h
+    rises = choose_grids(h, S, trunc, gamma_L, gamma_G)[1]
+    center, parts = _kernel_points(h, length, first, last, rises)
+    # window of each grid: start and 1 / length of its rise, then of its fall
+    rises = np.c_[rises[:, 0], 1 / (rises[:, 1] - rises[:, 0])]
+    windows = np.hstack([rises[:-1], rises[1:]]).astype(F)
+    # all distances where kernels are computed, and their grids
+    offsets = np.concatenate([[0], np.cumsum(parts[:, 2])])
+    distances = np.concatenate(
+        [(j0 + np.arange(n)) * h * 2.0**grid for grid, j0, n in parts]
+    )
+    grids = np.repeat(parts[:, 0], parts[:, 2])
+    # examples (about 200): offsets between line and grid point, gamma_L and gamma_G
+    d, l, g = np.meshgrid(
+        _chebyshev(-0.5, 0.5, 6 if center else 4) * h * 2.0**first,
+        np.exp(_chebyshev(*np.log(gamma_L), 4 + int(log2(gamma_L[1] / gamma_L[0])))),
+        np.exp(
+            _chebyshev(*np.log(gamma_G), 4 + int(4 * log2(gamma_G[1] / gamma_G[0])))
+        ),
         indexing="ij",
     )
-    M, wt, sc = _profiles(X, lev, D.ravel(), A.ravel(), B.ravel(), w, T)
-    nc = off[1] if core else 0
-    Mw = M[nc:].copy() if core else M
-    pw, chi, err = _lowrank(Mw, tol, rmax)
-    chi = _pad4((chi / (wt[nc:] * sc)).astype(F))
-    if core:
-        piv, ph, err_core = _lowrank(M, tol, rmax)
-        err = max(err, err_core)
-        phi = _pad4(_pad4((ph[:, :nc] / (wt[:nc] * sc)).astype(F).T).T).copy()
-        Cw = np.zeros(
-            (len(phi), len(chi)), F
-        )  # densities of the wings = densities @ Cw
-        Cw[: len(piv), : len(pw)] = ph[:, nc + pw]
-    else:
-        piv, phi, Cw = pw, None, None
-    xr, sr, wr = (
-        _pad4(X[piv].astype(F)),
-        _pad4((wt[piv] * sc).astype(F)),
-        _pad4(w[lev[piv]]).T.copy(),
+    examples, row_scale, area_scale = _example_shapes(
+        distances, grids, d.ravel(), l.ravel(), g.ravel(), windows, trunc
     )
-    chis = [
-        _pad4(chi[:, off[i] - nc : off[i + 1] - nc].T).T.copy()
-        for i in range(core, len(seg))
+    # kernels of the wings
+    n_center = offsets[1] if center else 0
+    wing_examples = examples[n_center:].copy() if center else examples
+    chosen_wings, kernels, error = _choose_distances(wing_examples, tol, max_kernels)
+    kernels = _pad4((kernels / (row_scale[n_center:] * area_scale)).astype(F))
+    wing_kernels = [
+        _pad4(kernels[:, offsets[i] - n_center : offsets[i + 1] - n_center].T).T.copy()
+        for i in range(center, len(parts))
     ]
+    # kernels of the line center
+    if center:
+        chosen, all_kernels, center_error = _choose_distances(
+            examples, tol, max_kernels
+        )
+        error = max(error, center_error)
+        center_kernels = all_kernels[:, :n_center] / (row_scale[:n_center] * area_scale)
+        center_kernels = _pad4(_pad4(center_kernels.astype(F).T).T).copy()
+        # stick spectra of the wings = stick spectra of the center @ to_wings
+        to_wings = np.zeros((len(center_kernels), len(kernels)), F)
+        to_wings[: len(chosen), : len(chosen_wings)] = all_kernels[
+            :, n_center + chosen_wings
+        ]
+    else:
+        chosen, center_kernels, to_wings = chosen_wings, None, None
     return dict(
-        xr=xr,
-        sr=sr,
-        wr=wr,
-        core=seg[0] if core else None,
-        seg=seg[core:],
-        phi=phi,
-        chi=chis,
-        Cw=Cw,
-        err=err,
-        rank=(len(piv), len(pw)),
+        distances=_pad4(distances[chosen].astype(F)),
+        scales=_pad4((row_scale[chosen] * area_scale).astype(F)),
+        windows=_pad4(windows[grids[chosen]]).T.copy(),
+        center=parts[0] if center else None,
+        center_kernels=center_kernels,
+        wings=parts[center:],
+        wing_kernels=wing_kernels,
+        to_wings=to_wings,
+        error=error,
+        M=(len(chosen), len(chosen_wings)),
     )
 
 
-@nb.njit(**NJ)
-def _cells(v, w0, iH, n):
-    """List the grid points that have at least one line, and find the grid point of each line
-
-    Written by AI [Claude Opus 5.6]
-    """
-    N = len(v)
-    k, last, ordered = np.empty(N, np.int32), -1, True
-    for i in range(N):
-        q = int(floor((v[i] - w0) * iH + 0.5))
-        ordered &= q >= last
-        k[i] = last = q
-    ids, c = np.empty(min(N, n), np.int64), 0
-    if ordered:
-        last = -1
-        for i in range(N):
-            if k[i] != last:
-                last = k[i]
-                ids[c] = last
-                c += 1
-            k[i] = c - 1
-        return k, ids[:c]
-    f = np.zeros(n, np.int32)
-    for i in range(N):
-        f[k[i]] = 1
-    for j in range(n):
-        if f[j]:
-            ids[c] = j
-            f[j] = c
-            c += 1
-    for i in range(N):
-        k[i] = f[k[i]]
-    return k, ids[:c]
-
-
-@nb.njit(**NJ)
-def _deposit(v, S, gl, gg, scale, w0, H, k, ids, rho, xr, sr, wr, T):
-    """Add the weights of each line to the row of its grid point, in the table rho
-
-    Written by AI [Claude Opus 5.6]
-    """
-    a = np.empty(len(xr), F)
-    for i in range(len(v)):
-        _coefficients(
-            a, v[i] - w0 - ids[k[i]] * H, gl[i], gg[i], xr, sr, wr, T, S[i] * scale
-        )
-        o = rho[k[i]]
-        for q in range(len(a)):
-            o[q] += a[q]
+# %% Step 4b.2: heights of lines
 
 
 @nb.njit(inline="always", **NJ)
-def _node(i, s):
-    """Width number i of the table made by _table. There are 2**s widths between w and 2 * w
+def _heights(out, offset, gamma_L, gamma_G, distances, scales, windows, trunc, factor):
+    """Step 4b.2: heights of one line at the M chosen distances
+
+    These heights are the weights of the line on the M kernels.
+
+    offset: distance between the line and its grid point, so the exact position is kept.
+    distances, scales, windows: see shared_kernels. factor: intensity of the line.
 
     Written by AI [Claude Opus 5.6]
     """
-    m = 1 << s
-    e = i // m
-    return 2.0 ** (e - 1023) * (1 + (i - e * m) / m)
-
-
-@nb.njit(**NJ)
-def _table(nd, nl, ng, sl, sg, l0, g0, H, xr, sr, wr, T):
-    """Compute the weights in advance, for a set of positions and widths
-
-    With many lines, reading this table is faster than computing the weights of each line.
-
-    Written by AI [Claude Opus 5.6]
-    """
-    t = np.empty((ng, nl, nd, len(xr)), F)
-    for ig in range(ng):
-        for il in range(nl):
-            for i in range(nd):
-                _coefficients(
-                    t[ig, il, i],
-                    (i / (nd - 1) - 0.5) * H,
-                    _node(l0 + il, sl),
-                    _node(g0 + ig, sg),
-                    xr,
-                    sr,
-                    wr,
-                    T,
-                    1.0,
-                )
-    return t
-
-
-@nb.njit(**NJ)
-def _deposit_table(v, S, gl, gg, scale, w0, iH, k, ids, table, sl, sg, l0, g0, rho):
-    """Same as _deposit, with weights interpolated in the table made by _table
-
-    If k is empty, rho has one row for each point of the grid.
-
-    Written by AI [Claude Opus 5.6]
-    """
-    ng, nl, nd, R = table.shape
-    t = table.reshape(-1)
-    bl, bg = gl.view(np.int64), gg.view(np.int64)
-    fl, ml, fg, mg = (
-        F(1 / (1 << (52 - sl))),
-        (1 << (52 - sl)) - 1,
-        F(1 / (1 << (52 - sg))),
-        (1 << (52 - sg)) - 1,
+    width, ratio_L, area = _widths(gamma_L, gamma_G, trunc)
+    factor, i_width, correction, ratio_G, ratio_L, offset = (
+        F(factor / area),
+        F(1 / width),
+        F(0.016 * (1 - ratio_L) * ratio_L),
+        F(1 - ratio_L),
+        F(ratio_L),
+        F(offset),
     )
-    A = nd * R
-    BB = nl * A
-    fd, all_cells, buf = F(nd - 1), len(k) == 0, np.empty(R, F)
-    for i in range(len(v)):
-        p = (v[i] - w0) * iH
-        if all_cells:
-            c = int(p + 0.5)
-            y = F(p - c + 0.5) * fd
-        else:
-            c = k[i]
-            y = F(p - ids[c] + 0.5) * fd
-        iy = min(max(int(y), 0), nd - 2)
-        y -= F(iy)
-        zl, zg = F(bl[i] & ml) * fl, F(bg[i] & mg) * fg
-        j0 = ((bg[i] >> (52 - sg)) - g0) * BB + ((bl[i] >> (52 - sl)) - l0) * A + iy * R
-        s = F(S[i] * scale)
-        w1 = s * zg
-        w0_ = s - w1
-        w01, w11 = w0_ * zl, w1 * zl
-        w00, w10 = w0_ - w01, w1 - w11
-        b1, d1, f_, h1 = w00 * y, w01 * y, w10 * y, w11 * y
-        a1, c1, e1, g1 = w00 - b1, w01 - d1, w10 - f_, w11 - h1
-        t0, t1 = t[j0 : j0 + 2 * R], t[j0 + A : j0 + A + 2 * R]
-        t2, t3 = t[j0 + BB : j0 + BB + 2 * R], t[j0 + BB + A : j0 + BB + A + 2 * R]
-        for q in range(R):
-            buf[q] = ((a1 * t0[q] + b1 * t0[q + R]) + (c1 * t1[q] + d1 * t1[q + R])) + (
-                (e1 * t2[q] + f_ * t2[q + R]) + (g1 * t3[q] + h1 * t3[q + R])
-            )
-        o = rho[c]
-        for q in range(R):
-            o[q] += buf[q]
-
-
-@nb.njit(**NJ)
-def _scatter(rho, ids, out, phi, m0):
-    """Convolve the weights with the shared kernels, when few grid points have lines
-
-    Written by AI [Claude Opus 5.6]
-    """
-    R, M = phi.shape
-    n = len(out)
-    for c in range(len(ids)):
-        j0 = ids[c] + m0
-        lo, hi = max(0, -j0), min(M, n - j0)
-        if hi <= lo:
-            continue
-        o = out[j0 + lo : j0 + hi]
-        for q in range(0, R, 4):
-            p0, p1, p2, p3 = (
-                phi[q, lo:hi],
-                phi[q + 1, lo:hi],
-                phi[q + 2, lo:hi],
-                phi[q + 3, lo:hi],
-            )
-            a0, a1, a2, a3 = rho[c, q], rho[c, q + 1], rho[c, q + 2], rho[c, q + 3]
-            for i in range(hi - lo):
-                o[i] += a0 * p0[i] + a1 * p1[i] + a2 * p2[i] + a3 * p3[i]
-
-
-@nb.njit(**NJ)
-def _convolve(rho, out, phi, m0):
-    """Convolve the weights with the shared kernels, when most grid points have lines
-
-    Written by AI [Claude Opus 5.6]
-    """
-    R, M = phi.shape
-    N, n, B = rho.shape[1], len(out), 512
-    for a in range(0, n, B):  # blocks of the output stay in cache
-        for m in range(0, M, 4):
-            lo, hi = max(a, m0 + m + 3), min(a + B, n, N + m0 + m)
-            if hi <= lo:
-                continue
-            o, s, k = out[lo:hi], lo - m0 - m - 3, hi - lo
-            for r in range(0, R, 2):
-                x, y = rho[r, s : s + k + 3], rho[r + 1, s : s + k + 3]
-                p0, p1, p2, p3 = phi[r, m], phi[r, m + 1], phi[r, m + 2], phi[r, m + 3]
-                q0, q1, q2, q3 = (
-                    phi[r + 1, m],
-                    phi[r + 1, m + 1],
-                    phi[r + 1, m + 2],
-                    phi[r + 1, m + 3],
-                )
-                for i in range(k):
-                    o[i] += (
-                        p0 * x[i + 3]
-                        + p1 * x[i + 2]
-                        + p2 * x[i + 1]
-                        + p3 * x[i]
-                        + q0 * y[i + 3]
-                        + q1 * y[i + 2]
-                        + q2 * y[i + 1]
-                        + q3 * y[i]
-                    )
-
-
-@nb.njit(**NJ)
-def _rows(rho, ids, i0, n):
-    """Copy the weights to a full table without gaps, as needed by _convolve
-
-    Written by AI [Claude Opus 5.6]
-    """
-    R = rho.shape[1]
-    t = np.zeros((R, n + 6), F)
-    for c in range(len(ids)):
-        j = ids[c] - i0 + 3
-        for r in range(R):
-            t[r, j] = rho[c, r]
-    return t
-
-
-SAFE = dict(NJ, fastmath={"reassoc", "nsz"})  # "fastmath=True" would ignore NaNs
-
-
-@nb.njit(**SAFE)
-def _total(v, S, gl, gg):
-    """Sum of all numbers. It is NaN or infinite if one of them is
-
-    Written by AI [Claude Opus 5.6]
-    """
-    z = 0.0
-    for i in range(len(S)):
-        z += v[i] + S[i] + gl[i] + gg[i]
-    return z
-
-
-@nb.njit(**NJ)
-def _minmax(v, S, gl, gg):
-    """Smallest and largest values of the positions, intensities and widths
-
-    Written by AI [Claude Opus 5.6]
-    """
-    s, a, b, c, d, v0, v1 = 0.0, np.inf, 0.0, np.inf, 0.0, np.inf, -np.inf
-    for i in range(len(S)):
-        v0, v1 = min(v0, v[i]), max(v1, v[i])
-        s = max(s, abs(S[i]))
-        a, b, c, d = min(a, gl[i]), max(b, gl[i]), min(c, gg[i]), max(d, gg[i])
-    return np.array([-v0, v1, s, -a, b, -c, d])
-
-
-@nb.njit(**SAFE)
-def _ranges(v, S, gl, gg):
-    """Check that all numbers are finite. Returns the ranges of positions and widths, and the largest intensity
-
-    Written by AI [Claude Opus 5.6]
-    """
-    z, m = 0.0, np.full(7, -np.inf)
-    for i in range(0, len(S), 1024):
-        a = v[i : i + 1024], S[i : i + 1024], gl[i : i + 1024], gg[i : i + 1024]
-        z += _total(*a)
-        m = np.maximum(m, _minmax(*a))
-    return np.isfinite(z), -m[0], m[1], m[2], -m[3], m[4], -m[5], m[6]
-
-
-_W = np.array([1225.0, -245.0, 49.0, -5.0], F) / F(
-    2048
-)  # interpolation at mid-point, 8 points
-
-
-@nb.njit(**NJ)
-def _coarsen(rho, ids, n2):
-    """Move the weights to the next grid, which has a step twice as large
-
-    Written by AI [Claude Opus 5.6]
-    """
-    w = _W
-    R, hp = rho.shape[1], 4
-    cap = min(n2, len(ids) * 2 * hp)
-    r2, i2, c, last = np.zeros((cap, R), F), np.empty(cap, np.int64), 0, -1
-    for s in range(len(ids)):
-        k = ids[s] + GH
-        q = k >> 1
-        a, z = max(q - hp + 1, 0), min(q + hp, n2 - 1)
-        for j in range(max(a, last + 1), z + 1):
-            i2[c] = j
-            c += 1
-            last = j
-        base = c - 1 - last  # cells a to last are contiguous
-        src = rho[s]
-        if (k & 1) == 0:
-            o = r2[base + q]
-            for r in range(R):
-                o[r] += src[r]
-        else:
-            for m in range(hp):
-                for j in (q - m, q + 1 + m):
-                    if 0 <= j < n2:
-                        o = r2[base + j]
-                        for r in range(R):
-                            o[r] += w[m] * src[r]
-    return r2[:c], i2[:c]
-
-
-@nb.njit(**NJ)
-def _refine(c, f):
-    """Interpolate the grid c on the next finer grid f, and add it to f. Uses 8 points
-
-    Written by AI [Claude Opus 5.6]
-    """
-    w0, w1, w2, w3 = _W[0], _W[1], _W[2], _W[3]
-    o = GH // 2  # fine point 2 i <-> coarse point i + o
-    n = min(len(f) // 2, len(c) - o - 4)
-    a0, a1, a2, a3, a4, a5, a6, a7 = (
-        c[o - 3 : o - 3 + n],
-        c[o - 2 : o - 2 + n],
-        c[o - 1 : o - 1 + n],
-        c[o : o + n],
-        c[o + 1 : o + 1 + n],
-        c[o + 2 : o + 2 + n],
-        c[o + 3 : o + 3 + n],
-        c[o + 4 : o + 4 + n],
-    )
-    for i in range(n):
-        f[2 * i] += a3[i]
-        f[2 * i + 1] += (
-            w0 * (a3[i] + a4[i])
-            + w1 * (a2[i] + a5[i])
-            + w2 * (a1[i] + a6[i])
-            + w3 * (a0[i] + a7[i])
+    a0, i0, a1, i1 = windows
+    for k in range(len(out)):
+        x = abs(distances[k] - offset)
+        out[k] = (
+            scales[k]
+            * factor
+            * _whiting(x * i_width, ratio_L, correction, ratio_G)
+            * _window(x, a0[k], i0[k], a1[k], i1[k])
         )
 
 
-def _bits(x, s):
-    """Number of the width x in the table made by _table
+def _index_of_width(x, s):
+    """Number of the width x, in a list with 2**s widths between a width and its double
+
+    The computer stores x as ``2**(e - 1023) * (1 + f)``: e is in the first bits, and the
+    fraction f in the last 52 bits. ``bits >> n`` removes the last n bits, which is the same
+    as ``bits // 2**n``. So ``bits >> (52 - s)`` keeps e and the first s bits of f: this
+    number goes up by 1 from one width of the list to the next. It is much faster than
+    computing a logarithm for each line.
 
     Written by AI [Claude Opus 5.6]
     """
     return int(np.array([x], dtype=np.float64).view(np.int64)[0]) >> (52 - s)
 
 
-def _layout(W, nl):
-    """Number of points of each grid, and where each grid starts in the output array
+@nb.njit(inline="always", **NJ)
+def _width_of_index(i, s):
+    """Width number i, in a list with 2**s widths between a width and its double
+
+    This is the inverse of _index_of_width.
 
     Written by AI [Claude Opus 5.6]
     """
-    n = [((W - 1 + 2**l - 1) >> l) + 1 + 2 * GH for l in range(nl)]
-    return n, np.concatenate([[0], np.cumsum(n)])
+    m = 2**s
+    e = i // m
+    return 2.0 ** (e - 1023) * (1 + (i - e * m) / m)
+
+
+@nb.njit(**NJ)
+def _heights_table(
+    n_position,
+    n_L,
+    n_G,
+    s_L,
+    s_G,
+    first_L,
+    first_G,
+    step,
+    distances,
+    scales,
+    windows,
+    trunc,
+):
+    """Step 4b.2: compute heights in advance, for a set of positions and widths
+
+    With many lines, reading this table is faster than computing the heights of each line.
+
+    n_position, n_L, n_G: number of positions and widths. s_L, s_G, first_L, first_G: how
+    widths are numbered, see _index_of_width.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    table = np.empty((n_G, n_L, n_position, len(distances)), F)
+    for i_G in range(n_G):
+        for i_L in range(n_L):
+            for i in range(n_position):
+                _heights(
+                    table[i_G, i_L, i],
+                    (i / (n_position - 1) - 0.5) * step,
+                    _width_of_index(first_L + i_L, s_L),
+                    _width_of_index(first_G + i_G, s_G),
+                    distances,
+                    scales,
+                    windows,
+                    trunc,
+                    1.0,
+                )
+    return table
+
+
+# %% Step 4b.3: stick spectra
+
+
+@nb.njit(**NJ)
+def _closest_points(position, start, i_step, n):
+    """Step 4b.3: find the closest grid point of each line
+
+    Returns ``row`` and ``points``. ``points`` lists the grid points that have at least one
+    line. The closest grid point of line i is ``points[row[i]]``.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    N = len(position)
+    row, last, ordered = np.empty(N, np.int32), -1, True
+    for i in range(N):
+        j = int(floor((position[i] - start) * i_step + 0.5))
+        ordered &= j >= last
+        row[i] = last = j
+    points, c = np.empty(min(N, n), np.int64), 0
+    if ordered:  # lines are sorted: one pass is enough
+        last = -1
+        for i in range(N):
+            if row[i] != last:
+                last = row[i]
+                points[c] = last
+                c += 1
+            row[i] = c - 1
+        return row, points[:c]
+    row_of_point = np.zeros(n, np.int32)
+    for i in range(N):
+        row_of_point[row[i]] = 1
+    for j in range(n):
+        if row_of_point[j]:
+            points[c] = j
+            row_of_point[j] = c
+            c += 1
+    for i in range(N):
+        row[i] = row_of_point[row[i]]
+    return row, points[:c]
+
+
+@nb.njit(**NJ)
+def _add_sticks(
+    position,
+    intensity,
+    gamma_L,
+    gamma_G,
+    scale,
+    start,
+    step,
+    row,
+    points,
+    sticks,
+    distances,
+    scales,
+    windows,
+    trunc,
+):
+    """Steps 4b.2 and 4b.3: compute the heights of each line, and add them to the sticks
+
+    sticks: the M stick spectra. One row for each grid point of the list ``points``, one
+    column for each kernel.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    heights = np.empty(len(distances), F)
+    for i in range(len(position)):
+        _heights(
+            heights,
+            position[i] - start - points[row[i]] * step,
+            gamma_L[i],
+            gamma_G[i],
+            distances,
+            scales,
+            windows,
+            trunc,
+            intensity[i] * scale,
+        )
+        o = sticks[row[i]]
+        for k in range(len(heights)):
+            o[k] += heights[k]
+
+
+@nb.njit(**NJ)
+def _add_sticks_table(
+    position,
+    intensity,
+    gamma_L,
+    gamma_G,
+    scale,
+    start,
+    i_step,
+    row,
+    points,
+    table,
+    s_L,
+    s_G,
+    first_L,
+    first_G,
+    sticks,
+):
+    """Steps 4b.2 and 4b.3: same as _add_sticks, with heights interpolated in a table
+
+    table: made by _heights_table. If ``row`` is empty, sticks has one row for each point
+    of the grid.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    n_G, n_L, n_position, M = table.shape
+    t = table.reshape(-1)
+    # distance in t between two gamma_L, and between two gamma_G
+    next_L = n_position * M
+    next_G = n_L * next_L
+    # A width is stored as bits, see _index_of_width: the first bits are its number in the
+    # table, and the last ones (bits & mask) say how far it is from the next width
+    bits_L, bits_G = gamma_L.view(np.int64), gamma_G.view(np.int64)
+    mask_L, mask_G = 2 ** (52 - s_L) - 1, 2 ** (52 - s_G) - 1
+    unit_L, unit_G = F(1 / 2 ** (52 - s_L)), F(1 / 2 ** (52 - s_G))
+    last_position, all_points = F(n_position - 1), len(row) == 0
+    heights = np.empty(M, F)
+    for i in range(len(position)):
+        # closest grid point, and position y in the table
+        p = (position[i] - start) * i_step
+        if all_points:
+            c = int(p + 0.5)
+            y = F(p - c + 0.5) * last_position
+        else:
+            c = row[i]
+            y = F(p - points[c] + 0.5) * last_position
+        i_y = min(max(int(y), 0), n_position - 2)
+        # linear interpolation between 2 positions, 2 gamma_L and 2 gamma_G: 8 weights
+        y -= F(i_y)
+        x_L, x_G = F(bits_L[i] & mask_L) * unit_L, F(bits_G[i] & mask_G) * unit_G
+        s = F(intensity[i] * scale)
+        g1 = s * x_G
+        g0 = s - g1
+        g0l1, g1l1 = g0 * x_L, g1 * x_L
+        g0l0, g1l0 = g0 - g0l1, g1 - g1l1
+        w001, w011, w101, w111 = g0l0 * y, g0l1 * y, g1l0 * y, g1l1 * y
+        w000, w010, w100, w110 = g0l0 - w001, g0l1 - w011, g1l0 - w101, g1l1 - w111
+        j = (
+            ((bits_G[i] >> (52 - s_G)) - first_G) * next_G
+            + ((bits_L[i] >> (52 - s_L)) - first_L) * next_L
+            + i_y * M
+        )
+        t00, t01 = t[j : j + 2 * M], t[j + next_L : j + next_L + 2 * M]
+        j += next_G
+        t10, t11 = t[j : j + 2 * M], t[j + next_L : j + next_L + 2 * M]
+        for k in range(M):
+            heights[k] = (
+                (w000 * t00[k] + w001 * t00[k + M])
+                + (w010 * t01[k] + w011 * t01[k + M])
+            ) + (
+                (w100 * t10[k] + w101 * t10[k + M])
+                + (w110 * t11[k] + w111 * t11[k + M])
+            )
+        o = sticks[c]
+        for k in range(M):
+            o[k] += heights[k]
+
+
+# Interpolation in the middle of 8 points: weights of the points at a distance of 0.5, 1.5,
+# 2.5 and 3.5 steps. This is the polynomial of degree 7 that goes through the 8 points
+# (Lagrange interpolation)
+MIDPOINT_WEIGHTS = np.array([1225.0, -245.0, 49.0, -5.0], F) / F(2048)
+
+
+@nb.njit(**NJ)
+def _coarsen(sticks, points, n2):
+    """Step 4b.3: move the sticks to the next grid, which has a step twice as large
+
+    So the heights of lines are computed only once, for the first grid of step 4b. One
+    point out of two is also a point of the next grid: its stick does not change. The other
+    points are in the middle of two points of the next grid: their stick is split between
+    the 8 closest points, with the weights of the interpolation. This is the transpose of
+    _refine.
+
+    sticks, points: see _add_sticks. n2: number of points of the next grid
+    Returns the sticks and points of the next grid.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    M, half = sticks.shape[1], 4  # 4 points on each side
+    size = min(n2, len(points) * 2 * half)
+    sticks2, points2 = np.zeros((size, M), F), np.empty(size, np.int64)
+    n, last = 0, -1  # number of points in the list points2, and last one
+    for i in range(len(points)):
+        # point j of this grid is at the point j2 of the next one, or just after it
+        j = points[i] + PADDING
+        j2 = j // 2
+        a, z = max(j2 - half + 1, 0), min(j2 + half, n2 - 1)
+        for p in range(max(a, last + 1), z + 1):  # add new points to the list
+            points2[n] = p
+            n += 1
+            last = p
+        base = n - 1 - last  # points a to last follow each other: p is in row base + p
+        stick = sticks[i]
+        if j % 2 == 0:  # same position on both grids
+            o = sticks2[base + j2]
+            for k in range(M):
+                o[k] += stick[k]
+        else:
+            for m in range(half):
+                for p in (j2 - m, j2 + 1 + m):  # on the left and on the right
+                    if 0 <= p < n2:
+                        o = sticks2[base + p]
+                        for k in range(M):
+                            o[k] += MIDPOINT_WEIGHTS[m] * stick[k]
+    return sticks2[:n], points2[:n]
+
+
+# %% Step 4b.4: convolve each stick spectrum with its kernel, and add
+
+
+@nb.njit(**NJ)
+def _convolve_few_sticks(sticks, points, out, kernels, j0):
+    """Step 4b.4, when few grid points have lines: add the kernels around each stick
+
+    j0: first point of the kernels, counted from the line center
+
+    Written by AI [Claude Opus 5.6]
+    """
+    M, size = kernels.shape
+    n = len(out)
+    for c in range(len(points)):
+        start = points[c] + j0
+        a, z = max(0, -start), min(size, n - start)  # part of the kernels inside out
+        if z <= a:
+            continue
+        o = out[start + a : start + z]
+        for k in range(0, M, 4):  # 4 kernels at once: faster
+            f0, f1, f2, f3 = (
+                kernels[k, a:z],
+                kernels[k + 1, a:z],
+                kernels[k + 2, a:z],
+                kernels[k + 3, a:z],
+            )
+            s0, s1, s2, s3 = (
+                sticks[c, k],
+                sticks[c, k + 1],
+                sticks[c, k + 2],
+                sticks[c, k + 3],
+            )
+            for i in range(z - a):
+                o[i] += s0 * f0[i] + s1 * f1[i] + s2 * f2[i] + s3 * f3[i]
+
+
+@nb.njit(**NJ)
+def _without_gaps(sticks, points, first, n):
+    """Step 4b.4: copy the sticks to a table with all grid points, for _convolve_many_sticks
+
+    Returns one row for each kernel, one column for each of the n grid points from
+    ``first``, and 3 columns of zeros on each side.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    M = sticks.shape[1]
+    full = np.zeros((M, n + 6), F)
+    for c in range(len(points)):
+        j = points[c] - first + 3
+        for k in range(M):
+            full[k, j] = sticks[c, k]
+    return full
+
+
+@nb.njit(**NJ)
+def _convolve_many_sticks(sticks, out, kernels, j0):
+    """Step 4b.4, when most grid points have lines: usual convolution
+
+    The result is the same as a sum of ``np.convolve(sticks[k], kernels[k])``. It is faster
+    because it works with blocks that stay in the cache of the processor, and adds 2
+    kernels and 4 points of each kernel at once.
+
+    sticks: made by _without_gaps
+    j0: point of out for the first value of sticks and of kernels
+
+    Written by AI [Claude Opus 5.6]
+    """
+    M, size = kernels.shape
+    n_sticks, n, block = sticks.shape[1], len(out), 512
+    for start in range(0, n, block):
+        for m in range(0, size, 4):  # points m to m + 3 of the kernels
+            a = max(start, j0 + m + 3)
+            z = min(start + block, n, n_sticks + j0 + m)
+            if z <= a:
+                continue
+            o, first, length = out[a:z], a - j0 - m - 3, z - a
+            for k in range(0, M, 2):  # kernels k and k + 1
+                x = sticks[k, first : first + length + 3]
+                y = sticks[k + 1, first : first + length + 3]
+                f0, f1, f2, f3 = (
+                    kernels[k, m],
+                    kernels[k, m + 1],
+                    kernels[k, m + 2],
+                    kernels[k, m + 3],
+                )
+                g0, g1, g2, g3 = (
+                    kernels[k + 1, m],
+                    kernels[k + 1, m + 1],
+                    kernels[k + 1, m + 2],
+                    kernels[k + 1, m + 3],
+                )
+                for i in range(length):
+                    o[i] += (
+                        f0 * x[i + 3]
+                        + f1 * x[i + 2]
+                        + f2 * x[i + 1]
+                        + f3 * x[i]
+                        + g0 * y[i + 3]
+                        + g1 * y[i + 2]
+                        + g2 * y[i + 1]
+                        + g3 * y[i]
+                    )
 
 
 class _Pool:
@@ -845,14 +1143,10 @@ class _Pool:
 
         Written by AI [Claude Opus 5.6]
         """
-        self.jobs.append(self.pool.submit(f, *args)) if self.pool else f(*args)
-
-    def now(self, f, *args):
-        """Run f now, without a thread
-
-        Written by AI [Claude Opus 5.6]
-        """
-        f(*args)
+        if self.pool:
+            self.jobs.append(self.pool.submit(f, *args))
+        else:
+            f(*args)
 
     def wait(self):
         """Wait until all threads are done. Errors are raised here
@@ -872,285 +1166,445 @@ class _Pool:
             self.pool.shutdown()
 
 
-def _spread(pool, rho, ids, jobs):
-    """Convolve the weights with the shared kernels, with the faster method
+def _convolve(pool, sticks, points, jobs):
+    """Step 4b.4: convolve the stick spectra with their kernels, with the faster method
 
-    jobs: list of (output grid, kernels, first point)
-
-    Written by AI [Claude Opus 5.6]
-    """
-    i0, span = ids[0], ids[-1] - ids[0] + 1
-    dense = len(ids) > 0.6 * span and len(ids) > 50
-    if dense:
-        rt = _rows(rho, ids, i0, span)
-    for out, phi, m0 in jobs:
-        m0 += GH
-        nt = min(pool.n, max(1, int(len(ids) * phi.size / GRAIN)))
-        run = pool.do if nt > 1 else pool.now
-        cut = np.linspace(0, len(out), nt + 1).astype(int)
-        for a, z in zip(cut[:-1], cut[1:]):
-            if dense:
-                run(_convolve, rt, out[a:z], phi, m0 + i0 - 3 - a)
-                continue
-            c0 = np.searchsorted(ids, a - m0 - phi.shape[1])
-            c1 = np.searchsorted(ids, z - m0 + 1)
-            run(_scatter, rho[c0:c1], ids[c0:c1], out[a:z], phi, m0 - a)
-    pool.wait()
-
-
-def _table_size(H, gl, gg, core):
-    """Number of positions and widths needed in the table made by _table
+    jobs: list of (output grid, kernels, first point of the kernels)
 
     Written by AI [Claude Opus 5.6]
     """
-    if core:
-        x = (
-            log2(max(3 * gg[0] / gl[0], 1)) ** 0.5
-        )  # the Gaussian matters up to x half widths
-        d, g = (
-            max(
-                1.4 / (0.5346 * gl[0] + (0.2166 * gl[0] ** 2 + gg[0] ** 2) ** 0.5),
-                1.386 * x / gg[0],
-            )
-            * H,
-            1.386 * x * x,
-        )
-    else:
-        d, g = 2.5 / C, 0.0
-    g = max(g, 1.5 * min(1, gg[1] / gl[0]))
-    return 2 + int(d / 0.05), 5, max(1, ceil(log2(g / 0.07)))
-
-
-def _shared(pool, v, S, gl, gg, scale, rl, rg, w0, h, T, l0, l1, B, out, n, off):
-    """Many lines: add all lines to grids l0 to l1 - 1 with shared kernels
-
-    Written by AI [Claude Opus 5.6]
-    """
-    H = h * 2.0**l0
-    ws, par, N, R = w0 - GH * H, (B["xr"], B["sr"], B["wr"], T), len(v), len(B["xr"])
-    every = N > n[l0] / 4
-    k, ids = (
-        (np.empty(0, np.int32), np.arange(n[l0]))
-        if every
-        else _cells(v, ws, 1 / H, n[l0])
-    )
-    nd, sl, sg = _table_size(H, rl, rg, B["core"] is not None)
-    i0, g0 = _bits(rl[0], sl), _bits(rg[0], sg)
-    nl, ng = _bits(rl[1], sl) - i0 + 2, _bits(rg[1], sg) - g0 + 2
-    nt = min(pool.n, max(1, N // 20000))
-    if N > 2 * nd * nl * ng:
-        t = _table(nd, nl, ng, sl, sg, i0, g0, H, *par)
-        f, args = _deposit_table, (ws, 1 / H, k, ids, t, sl, sg, i0, g0)
-    else:
-        if every:
-            k, ids = _cells(v, ws, 1 / H, n[l0])
-        f, args = _deposit, (ws, H, k, ids)
-    rhos = [np.zeros((len(ids), R), F) for _ in range(nt)]
-    cut = np.linspace(0, N, nt + 1).astype(int)
-    for r, a, z in zip(rhos, cut[:-1], cut[1:]):
-        s = slice(a, z)
-        kk = k[s] if len(k) else k
-        if f is _deposit:
-            pool.do(f, v[s], S[s], gl[s], gg[s], scale, ws, H, kk, ids, r, *par)
-        else:
-            pool.do(f, v[s], S[s], gl[s], gg[s], scale, ws, 1 / H, kk, *args[3:], r)
-    pool.wait()
-    rho = rhos[0]
-    for r in rhos[1:]:
-        rho += r
-    if B["core"] is not None:
-        l, m0, _ = B["core"]
-        _spread(pool, rho, ids, [(out[off[l] : off[l + 1]], B["phi"], m0 - GH)])
-        rho = rho @ B["Cw"]
-    for l in range(l0, l1):
-        if l > l0:
-            rho, ids = _coarsen(rho, ids, n[l])
-        _spread(
-            pool,
-            rho,
-            ids,
-            [
-                (out[off[l] : off[l + 1]], x, m0 - GH)
-                for (ls, m0, _), x in zip(B["seg"], B["chi"])
-                if ls == l
-            ],
-        )
-
-
-@lru_cache(maxsize=256)
-def _first_shared_level(N, W, b, L, h, gl, gg, threads=1):
-    """Choose the first grid where shared kernels are faster than line by line
-
-    Times are estimates in ns. The constants were fitted on an ARM Neoverse V1 processor, with 1 and 16 threads and 12
-    to 5 million lines. On another processor the choice may not be the fastest, but the result is as accurate.
-
-    Written by AI [Claude Opus 5.6]
-    """
-    core = 2 * E * max(2 * C, 5.2 * gg[1] / (h * 2.0**b))  # points of the core
-    pts = 2 * (2 * E - 1) * C  # points of the wings, for each level
-    octaves = log2(gl[1] / gl[0]), log2(gg[1] / gg[0])
-    par = min(threads, max(1, N // 20000))
-    best = None
-    for l0 in range(b, L + 2):
-        t = 0.0
-        if l0 > b:  # line by line, one thread per level
-            t = N * (23 + core * 12.6 + (l0 - b) * pts * 3.5)
-            t /= max(1, 0.95 * min(threads, l0 - b))
-        if l0 <= L:
-            t += 2.5e6 if l0 == b else 0.75e6  # kernels
-            nd, sl, sg = _table_size(h * 2.0**l0, gl, gg, l0 == b)
-            nodes = nd * (octaves[0] * 2**sl + 2) * (octaves[1] * 2**sg + 2)
-            if N > 2 * nodes:
-                t += nodes * 490 + N * 21.5 / par
+    first, length = points[0], points[-1] - points[0] + 1
+    many = len(points) > 0.6 * length and len(points) > 50
+    if many:
+        full = _without_gaps(sticks, points, first, length)
+    for out, kernels, j0 in jobs:
+        n = min(pool.n, max(1, int(len(points) * kernels.size / THREAD_COST)))
+        cuts = np.linspace(0, len(out), n + 1).astype(int)
+        for a, z in zip(cuts[:-1], cuts[1:]):  # one piece of the output per thread
+            if many:
+                args = full, out[a:z], kernels, j0 + first - 3 - a
+                task = _convolve_many_sticks, *args
+            else:  # only the sticks that reach this piece
+                c0 = np.searchsorted(points, a - j0 - kernels.shape[1])
+                c1 = np.searchsorted(points, z - j0 + 1)
+                args = sticks[c0:c1], points[c0:c1], out[a:z], kernels, j0 - a
+                task = _convolve_few_sticks, *args
+            if n > 1:
+                pool.do(*task)
             else:
-                t += N * 225 / par
-            for l in range(l0, L + 1):
-                first = l == l0 == b
-                cells = W / 2.0**l
-                full = 1 - np.exp(-(N if l == l0 else 14 * N) / cells)
-                cells *= full
-                work = cells * pts * (core / pts * 3 + 0.75 if first else 2)
-                t += 5e4 + cells * (267 if first else 20)  # move densities
-                t += (
-                    work
-                    * (0.167 if full > 0.6 else 0.713)
-                    / min(threads, 4, max(1, work / GRAIN))
-                )
-        if best is None or t < best[0]:
-            best = (t, l0)
-    return best[1]
+                task[0](*args)
+    pool.wait()
 
 
-def _round_out(r, n):
-    """Make a range a bit wider, so that kernels are reused if the widths change a little
+def _add_with_kernels(
+    pool, lines, scale, limits_L, limits_G, start, h, trunc, first, last, kernels, grids
+):
+    """Step 4b: add all lines of a group to grids first to last - 1, with shared kernels
+
+    lines: positions, intensities, gamma_L, gamma_G. limits_L, limits_G: smallest and
+    largest widths. kernels: made by shared_kernels. grids: see _add_group.
 
     Written by AI [Claude Opus 5.6]
     """
-    return 2.0 ** (floor(n * log2(r[0]) + 1e-9) / n), 2.0 ** (
-        ceil(n * log2(r[1]) - 1e-9) / n
+    out, offsets, sizes = grids
+    step = h * 2.0**first
+    start = start - PADDING * step
+    N, M = len(lines[0]), len(kernels["distances"])
+    at_distances = (
+        kernels["distances"],
+        kernels["scales"],
+        kernels["windows"],
+        trunc,
+    )
+    # 4b.2: with many lines, compute a table of heights
+    has_center = kernels["center"] is not None
+    n_position, s_L, s_G = _table_size(step, limits_L, limits_G, has_center)
+    first_L = _index_of_width(limits_L[0], s_L)
+    first_G = _index_of_width(limits_G[0], s_G)
+    n_L = _index_of_width(limits_L[1], s_L) - first_L + 2
+    n_G = _index_of_width(limits_G[1], s_G) - first_G + 2
+    use_table = N > 2 * n_position * n_L * n_G
+    if use_table:
+        table = _heights_table(
+            n_position, n_L, n_G, s_L, s_G, first_L, first_G, step, *at_distances
+        )
+    # 4b.3: closest grid point of each line
+    if use_table and N > sizes[first] / 4:  # most points have lines: use all of them
+        row, points = np.empty(0, np.int32), np.arange(sizes[first])
+    else:
+        row, points = _closest_points(lines[0], start, 1 / step, sizes[first])
+    # 4b.2 and 4b.3: heights and stick spectra. Each thread has its own sticks
+    n = min(pool.n, max(1, N // 20000))
+    all_sticks = [np.zeros((len(points), M), F) for _ in range(n)]
+    cuts = np.linspace(0, N, n + 1).astype(int)
+    for sticks, a, z in zip(all_sticks, cuts[:-1], cuts[1:]):
+        some = [x[a:z] for x in lines]
+        if use_table:
+            how = table, s_L, s_G, first_L, first_G, sticks
+            args = *some, scale, start, 1 / step, row[a:z], points, *how
+            pool.do(_add_sticks_table, *args)
+        else:
+            args = *some, scale, start, step, row[a:z], points, sticks, *at_distances
+            pool.do(_add_sticks, *args)
+    pool.wait()
+    sticks = all_sticks[0]
+    for x in all_sticks[1:]:
+        sticks += x
+    # 4b.4: convolutions, first for the grid with line centers
+    if has_center:
+        grid, j0, _ = kernels["center"]
+        o = out[offsets[grid] : offsets[grid + 1]]
+        _convolve(pool, sticks, points, [(o, kernels["center_kernels"], j0)])
+        sticks = sticks @ kernels["to_wings"]
+    for grid in range(first, last):  # then for the wings, on each grid
+        if grid > first:
+            sticks, points = _coarsen(sticks, points, sizes[grid])
+        o = out[offsets[grid] : offsets[grid + 1]]
+        jobs = [
+            (o, wing_kernels, j0)
+            for (g, j0, _), wing_kernels in zip(
+                kernels["wings"], kernels["wing_kernels"]
+            )
+            if g == grid
+        ]
+        _convolve(pool, sticks, points, jobs)
+
+
+# %% Step 5: from the coarsest grid to the finest
+
+
+@nb.njit(**NJ)
+def _refine(coarse, fine):
+    """Step 5: interpolate a grid on the next finer grid, and add it. Uses 8 points
+
+    One pass for all lines, as in Fomin 1995.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    w0, w1, w2, w3 = MIDPOINT_WEIGHTS
+    # point 2 * i of the fine grid is the point i + o of the coarse one
+    o = PADDING // 2
+    n = min(len(fine) // 2, len(coarse) - o - 4)
+    a0, a1, a2, a3, a4, a5, a6, a7 = (  # the 8 points around the point 2 * i + 1
+        coarse[o - 3 : o - 3 + n],
+        coarse[o - 2 : o - 2 + n],
+        coarse[o - 1 : o - 1 + n],
+        coarse[o : o + n],
+        coarse[o + 1 : o + 1 + n],
+        coarse[o + 2 : o + 2 + n],
+        coarse[o + 3 : o + 3 + n],
+        coarse[o + 4 : o + 4 + n],
+    )
+    for i in range(n):
+        fine[2 * i] += a3[i]  # this point is on both grids
+        fine[2 * i + 1] += (
+            w0 * (a3[i] + a4[i])
+            + w1 * (a2[i] + a5[i])
+            + w2 * (a1[i] + a6[i])
+            + w3 * (a0[i] + a7[i])
+        )
+
+
+# %% All steps
+
+
+SAFE = dict(NJ, fastmath={"reassoc", "nsz"})  # "fastmath=True" would ignore NaNs
+
+
+@nb.njit(**SAFE)
+def _total(position, intensity, gamma_L, gamma_G):
+    """Sum of all numbers. It is NaN or infinite if one of them is
+
+    Written by AI [Claude Opus 5.6]
+    """
+    z = 0.0
+    for i in range(len(intensity)):
+        z += position[i] + intensity[i] + gamma_L[i] + gamma_G[i]
+    return z
+
+
+@nb.njit(**NJ)
+def _minmax(position, intensity, gamma_L, gamma_G):
+    """Smallest and largest values of the positions, intensities and widths
+
+    Smallest values have a minus sign, so that all values are maxima.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    s, l0, l1, g0, g1, p0, p1 = 0.0, np.inf, 0.0, np.inf, 0.0, np.inf, -np.inf
+    for i in range(len(intensity)):
+        p0, p1 = min(p0, position[i]), max(p1, position[i])
+        s = max(s, abs(intensity[i]))
+        l0, l1 = min(l0, gamma_L[i]), max(l1, gamma_L[i])
+        g0, g1 = min(g0, gamma_G[i]), max(g1, gamma_G[i])
+    return np.array([-p0, p1, s, -l0, l1, -g0, g1])
+
+
+@nb.njit(**SAFE)
+def _ranges(position, intensity, gamma_L, gamma_G):
+    """Check that all numbers are finite, and find their smallest and largest values
+
+    Returns: True if all numbers are finite, smallest and largest position, largest
+    intensity, smallest and largest gamma_L, smallest and largest gamma_G.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    z, m = 0.0, np.full(7, -np.inf)
+    for i in range(0, len(intensity), 1024):  # blocks that stay in cache
+        j = i + 1024
+        a = position[i:j], intensity[i:j], gamma_L[i:j], gamma_G[i:j]
+        z += _total(*a)
+        m = np.maximum(m, _minmax(*a))
+    return np.isfinite(z), -m[0], m[1], m[2], -m[3], m[4], -m[5], m[6]
+
+
+def _layout(S, n_grids):
+    """Number of points of each grid, and where each grid starts in the output array
+
+    Grid number l has one point out of 2**l of the fine grid, enough points to reach its
+    last point, and PADDING points on each side.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    sizes = [(S - 1 + 2**l - 1) // 2**l + 1 + 2 * PADDING for l in range(n_grids)]
+    return sizes, np.concatenate([[0], np.cumsum(sizes)])
+
+
+def _round_out(limits, n):
+    """Make a range a bit wider, so that kernels are reused if widths change a little
+
+    limits: smallest and largest width. They are rounded to a power of 2**(1 / n).
+
+    Written by AI [Claude Opus 5.6]
+    """
+    return (
+        2.0 ** (floor(n * log2(limits[0]) + 1e-9) / n),
+        2.0 ** (ceil(n * log2(limits[1]) - 1e-9) / n),
     )
 
 
-def _add_lines(pool, v, S, gl, gg, scale, rl, rg, w0, h, W, T, out, off, n, l0, info):
-    """Add a group of lines to all grids. Returns the number of the coarsest grid used
+def _add_group(
+    pool,
+    lines,
+    scale,
+    limits_L,
+    limits_G,
+    start,
+    h,
+    S,
+    trunc,
+    grids,
+    first_shared_grid,
+    info,
+):
+    """Steps 2 to 4: add a group of lines to all grids
+
+    lines: positions, intensities, gamma_L, gamma_G. scale: intensities are multiplied by
+    this number. limits_L, limits_G: smallest and largest widths of the group. grids:
+    output array with all grids, where each grid starts in it, and their numbers of points.
+    Other arguments: see sum_lines.
+
+    Returns the number of the coarsest grid used.
 
     Written by AI [Claude Opus 5.6]
     """
-    N = len(v)
-    if rl[0] < 1e-7 * rg[1]:  # e.g. missing coefficients
-        gl = np.maximum(gl, 1e-7 * rg[1])
-        rl = gl.min(), gl.max()
-    ql, qg = tuple(rl), tuple(rg)
-    if (
-        N < 1e6
-    ):  # else computing kernels is negligible, and a tighter range needs fewer of them
-        ql, qg = _round_out(rl, 4), _round_out(rg, 16)
-    b, w = plan(h, W, T, ql, qg)
-    L = len(w) - 2
-    if l0 is None:
-        l0 = _first_shared_level(N, W, b, L, h, ql, qg, pool.n)
-    l0 = min(max(l0, b), L + 1)
-    B = shared_kernels(h, W, T, l0, L + 1, ql, qg) if l0 <= L else None
-    if B and B["err"] >= TOL:  # widths too different: not reached for groups of lines
-        l0, B = L + 1, None
-    if l0 > b:
-        for i, j in [(l, l + 1) for l in range(b, l0)] if pool.n > 1 else [(b, l0)]:
-            args = v, S, gl, gg, scale, w0, h, T, w, out, off, (W - 1) * h, i, j
-            pool.do(_line_by_line, *args)
+    N = len(lines[0])
+    out, offsets, _ = grids
+    # very small Lorentz widths, e.g. missing coefficients: the line is a Gaussian
+    if limits_L[0] < 1e-7 * limits_G[1]:
+        gamma_L = np.maximum(lines[2], 1e-7 * limits_G[1])
+        lines = lines[0], lines[1], gamma_L, lines[3]
+        limits_L = gamma_L.min(), gamma_L.max()
+    # kernels are made for a range of widths a bit wider than needed, to use them again. Not
+    # with many lines: computing kernels takes no time, and a small range needs fewer of them
+    wide_L, wide_G = tuple(limits_L), tuple(limits_G)
+    if N < 1e6:
+        wide_L, wide_G = _round_out(limits_L, 4), _round_out(limits_G, 16)
+
+    # Step 2: choose the grids, and the windows that split line shapes
+    center_grid, windows = choose_grids(h, S, trunc, wide_L, wide_G)
+    coarsest_grid = len(windows) - 2
+
+    # Step 3: finer grids than first_shared_grid use 4a, the others use 4b
+    if first_shared_grid is None:
+        first_shared_grid = _first_shared_grid(
+            N, S, center_grid, coarsest_grid, h, wide_L, wide_G, pool.n
+        )
+    first = min(max(first_shared_grid, center_grid), coarsest_grid + 1)
+    last = coarsest_grid + 1
+
+    # Step 4b.1: kernels
+    kernels = None
+    if first <= coarsest_grid:
+        kernels = shared_kernels(h, S, trunc, first, last, wide_L, wide_G)
+        if kernels["error"] >= TOL:  # widths too different: not reached for groups
+            first, kernels = last, None
+
+    # Step 4a: line by line. With several threads, one thread for each grid
+    if first > center_grid:
+        if pool.n > 1:
+            tasks = [(grid, grid + 1) for grid in range(center_grid, first)]
+        else:
+            tasks = [(center_grid, first)]
+        for a, z in tasks:
+            where = start, h, trunc, windows, out, offsets, (S - 1) * h
+            pool.do(_line_by_line, *lines, scale, *where, a, z)
         pool.wait()
-    if B:
-        _shared(pool, v, S, gl, gg, scale, rl, rg, w0, h, T, l0, L + 1, B, out, n, off)
+
+    # Steps 4b.2 to 4b.4: shared kernels
+    if kernels:
+        limits = limits_L, limits_G
+        _add_with_kernels(
+            pool, lines, scale, *limits, start, h, trunc, first, last, kernels, grids
+        )
     if info is not None:
         info.append(
             dict(
                 lines=N,
-                core_level=b,
-                first_shared_level=l0,
-                top_level=L,
-                kernels=B["rank"] if B else None,
+                center_grid=center_grid,
+                first_shared_grid=first,
+                coarsest_grid=coarsest_grid,
+                M=kernels["M"] if kernels else None,
             )
         )
-    return L
+    return coarsest_grid
 
 
-def sum_lines(v, S, gl, gg, w0, h, W, T=None, l0=None, threads=None, info=None):
-    """Sum of Voigt lines on the grid ``w0 + h * arange(W)``. This is the main function of this file.
+def sum_lines(
+    position,
+    intensity,
+    gamma_L,
+    gamma_G,
+    start,
+    h,
+    S,
+    trunc=None,
+    first_shared_grid=None,
+    threads=None,
+    info=None,
+):
+    """Sum of Voigt lines on the grid ``start + h * arange(S)``: steps 1 to 6
+
+    This is the main function of this file. The steps are described at the top of the file.
 
     Written by AI [Claude Opus 5.6]
 
     Parameters
     ----------
-    v, S, gl, gg: arrays (float64)
-        positions, intensities, Lorentz half widths and Gauss half widths of the lines (half widths at half maximum)
-    w0, h, W: float, float, int
-        first point, step and number of points of the grid
-    T: float
-        truncation: lines are zero from this distance of their center. They go smoothly to zero over the last 20 %.
-        ``None``: lines are not cut.
+    position, intensity: arrays (float64, size N)
+        positions (cm-1) and intensities of the lines. The intensity is the area of a line.
+    gamma_L, gamma_G: arrays (float64, size N)
+        Lorentz and Gauss half widths at half maximum (cm-1)
+    start, h, S: float, float, int
+        first point (cm-1), step (cm-1) and number of points of the grid
+    trunc: float
+        truncation (cm-1): lines are zero from this distance of their center. They go
+        smoothly to zero over the last 20 %. Default ``None``: lines are not cut in the
+        spectral range.
 
     Other Parameters
     ----------------
-    l0: int
-        first grid where shared kernels are used. Finer grids are computed line by line. Default: the fastest choice.
+    first_shared_grid: int
+        number of the first grid that uses shared kernels (step 4b). Finer grids are
+        computed line by line (step 4a). 0 is the fine grid. A number larger than the one
+        of the coarsest grid means line by line everywhere. Default ``None``: the code
+        estimates the time of each choice and takes the fastest one (step 3). Results are
+        as accurate with all choices, so this is only useful for tests.
     threads: int
-        default: number of threads of Numba
+        number of threads. Default ``None``: the number of threads of Numba. Only one
+        thread is used for 2000 lines or less.
     info: list
-        the choices made for each group of lines are added to this list
+        the choices made for each group of lines are added to this list. Default ``None``:
+        they are not returned.
 
     Returns
     -------
-    array (float64, size W)
+    array (float64, size S)
     """
-    v, S, gl, gg = (np.ascontiguousarray(x, dtype=np.float64) for x in (v, S, gl, gg))
-    if len(v) == 0:
-        return np.zeros(W)
-    finite, v0, v1, smax, *r = _ranges(v, S, gl, gg)
+    # %% Check inputs
+    lines = tuple(
+        np.ascontiguousarray(x, dtype=np.float64)
+        for x in (position, intensity, gamma_L, gamma_G)
+    )
+    if len(position) == 0:
+        return np.zeros(S)
+    finite, p_min, p_max, max_intensity, *limits = _ranges(*lines)
     if not finite:
         raise ValueError(
             "Line positions, intensities and widths must be finite numbers"
         )
-    if not r[2] > 0:
+    G_min, G_max = limits[2:]
+    if not G_min > 0:
         raise ValueError("Gaussian widths must be positive")
-    if smax == 0:
-        return np.zeros(W)
-    if T and (
-        v0 < w0 - T - h or v1 > w0 + W * h + T
-    ):  # some lines do not reach the grid
-        m = (v >= w0 - T - h) & (v <= w0 + W * h + T)
-        return sum_lines(v[m], S[m], gl[m], gg[m], w0, h, W, T, l0, threads, info)
-    # the grid is extended to hold all lines (e.g. moved out of it by the pressure shift)
-    left, right = max(0, ceil((w0 - v0) / h)), max(0, ceil((v1 - w0) / h) - W + 1)
-    w0, Wo, W = w0 - left * h, W, W + left + right
-    T = T or max(W - 1, 1) * h / (
-        1 - R
-    )  # None: lines start to go to zero out of the grid
-    n, off = _layout(W, 1 + int(W).bit_length())
-    out = np.zeros(off[-1], F)
-    pool = _Pool((threads or nb.get_num_threads()) if len(v) > 2000 else 1)
-    # groups of similar Gauss widths, so that few shared kernels are enough
-    ng = max(1, ceil(log2(r[3] / r[2]) / GROUP - 1e-9))
-    top, group = 0, (
-        np.minimum(
-            (np.log2(gg / r[2]) * (ng / log2(r[3] / r[2]))).astype(np.int8), ng - 1
-        )
-        if ng > 1
-        else None
-    )
-    for i in range(ng):
-        a, w = (v, S, gl, gg), r
-        if ng > 1:
-            m = group == i
-            if not m.any():
+    if max_intensity == 0:
+        return np.zeros(S)
+
+    # remove the lines that do not reach the grid, and start again
+    if trunc:
+        a, z = start - trunc - h, start + S * h + trunc
+        if p_min < a or p_max > z:
+            keep = (lines[0] >= a) & (lines[0] <= z)
+            lines = (x[keep] for x in lines)
+            return sum_lines(
+                *lines, start, h, S, trunc, first_shared_grid, threads, info
+            )
+
+    # extend the grid to hold all lines (e.g. moved out of it by the pressure shift)
+    left = max(0, ceil((start - p_min) / h))
+    right = max(0, ceil((p_max - start) / h) - S + 1)
+    start, S_out, S = start - left * h, S, S + left + right
+    if not trunc:  # lines start to go to zero out of the grid
+        trunc = max(S - 1, 1) * h / (1 - SMOOTH_END)
+
+    # one array holds all grids, one after the other. Intensities are divided by the largest
+    # one, because they can be too small for numbers of 32 bits
+    sizes, offsets = _layout(S, 1 + int(S).bit_length())
+    out = np.zeros(offsets[-1], F)
+    grids = out, offsets, sizes
+    scale = 1 / max_intensity
+    pool = _Pool((threads or nb.get_num_threads()) if len(position) > 2000 else 1)
+
+    # %% Step 1: make groups of lines with similar gamma_G, so that few kernels are enough.
+    # In a group, the largest gamma_G is at most GROUP_RATIO times the smallest
+    range_G = log2(G_max / G_min)
+    n_groups = max(1, ceil(range_G / log2(GROUP_RATIO) - 1e-9))
+    if n_groups > 1:
+        group = (np.log2(lines[3] / G_min) * (n_groups / range_G)).astype(np.int8)
+        group = np.minimum(group, n_groups - 1)
+
+    # %% Steps 2 to 4: add each group of lines to the grids
+    coarsest_grid = 0
+    for i in range(n_groups):
+        group_lines = lines
+        if n_groups > 1:
+            in_group = group == i
+            if not in_group.any():
                 continue
-            a = tuple(x[m] for x in a)
-            w = _ranges(*a)[4:]
-        top = max(
-            top,
-            _add_lines(
-                pool, *a, 1 / smax, w[:2], w[2:], w0, h, W, T, out, off, n, l0, info
-            ),
+            group_lines = tuple(x[in_group] for x in lines)
+            limits = _ranges(*group_lines)[4:]
+        used = _add_group(
+            pool,
+            group_lines,
+            scale,
+            limits[:2],
+            limits[2:],
+            start,
+            h,
+            S,
+            trunc,
+            grids,
+            first_shared_grid,
+            info,
         )
-    for l in range(top, 0, -1):
-        _refine(out[off[l] : off[l + 1]], out[off[l - 1] : off[l]])
+        coarsest_grid = max(coarsest_grid, used)
     pool.close()
-    return out[GH + left : GH + left + Wo].astype(np.float64) * smax
+
+    # %% Step 5: from the coarsest grid to the finest, interpolate and add to the next grid
+    for grid in range(coarsest_grid, 0, -1):
+        coarse = out[offsets[grid] : offsets[grid + 1]]
+        fine = out[offsets[grid - 1] : offsets[grid]]
+        _refine(coarse, fine)
+
+    # %% Step 6: output. Keep the fine grid, without the extra points on each side
+    first = PADDING + left
+    return out[first : first + S_out].astype(np.float64) * max_intensity

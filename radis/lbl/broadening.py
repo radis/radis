@@ -2552,7 +2552,7 @@ class BroadenFactory(BaseFactory):
 
         Returns
         -------
-        wavenumber, sumoflines: arrays (size W  = size of output wavenumbers)
+        wavenumber, sumoflines: arrays, on the output wavenumbers
 
         See Also
         --------
@@ -2561,19 +2561,26 @@ class BroadenFactory(BaseFactory):
         from radis.lbl.ladder import sum_lines
 
         self.profiler.start("ladder_sum_lines", 3)
-        wavenumber_calc = self.wavenumber_calc
+
+        # Sum all lines on the calculation grid. It is larger than the output grid if there
+        # are neighbour lines
         sumoflines_calc = sum_lines(
-            *(
-                df[k].to_numpy()
-                for k in ("shiftwav", intensity, "hwhm_lorentz", "hwhm_gauss")
-            ),
-            w0=wavenumber_calc[0],
+            position=df["shiftwav"].to_numpy(),
+            intensity=df[intensity].to_numpy(),
+            gamma_L=df["hwhm_lorentz"].to_numpy(),
+            gamma_G=df["hwhm_gauss"].to_numpy(),
+            start=self.wavenumber_calc[0],
             h=self.params.wstep,
-            W=len(wavenumber_calc),
-            T=self.truncation,
+            S=len(self.wavenumber_calc),
+            trunc=self.params.truncation,  # None: lines are not cut
         )
+
+        # Keep only the output grid
+        first, last = self.woutrange
+        sumoflines = sumoflines_calc[first:last]
+
         self.profiler.stop("ladder_sum_lines", "Summed lines on the ladder of grids")
-        return self.wavenumber, sumoflines_calc[self.woutrange[0] : self.woutrange[1]]
+        return self.wavenumber, sumoflines
 
     def _broaden_lines(self, df):
         """Divide over chunks not to process to many lines in memory at the
@@ -2654,9 +2661,8 @@ class BroadenFactory(BaseFactory):
         ):
             self.misc.zero_padding = len(self.wavenumber_calc)
 
-        if (
-            optimization == "ladder"
-        ):  # memory does not scale as lines * wavepoints: no chunks
+        if optimization == "ladder":
+            # no chunks: memory does not scale as lines * wavepoints
             self.reftracker.add(doi["DIT-2020"], "algorithm")
             return self._apply_ladder(df, "S")
 
