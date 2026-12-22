@@ -50,6 +50,7 @@ class gpuApp(GPUApplication):
         Q_intp_list,
         verbose=0,
         device_id=0,
+        woutrange=None,
     ):
         """
         Initialize gpuApp object required for GPU calculations
@@ -92,10 +93,15 @@ class gpuApp(GPUApplication):
             Select the GPU device. If ``int``, specifies the device index, which is printed for convenience during GPU initialization with backend='vulkan' (default).
             If ``str``, return the first device that includes the specified string (case in-sesitive). If not found, return the device at index 0.
             default = 0
+        woutrange : tuple of (int, int), optional
+            Index range ``(wmin, wmax)`` used to slice the extended calculation
+            array (including neighbour lines) back onto the requested output
+            wavenumber range. Default is ``None``.
 
         """
 
         self.backend = "vulkan"
+        self.woutrange = woutrange
 
         # Initialize the vulkan GPUApplication:
         super().__init__(deviceID=device_id, path=shader_path, verbose=verbose)

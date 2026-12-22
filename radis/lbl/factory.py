@@ -1265,6 +1265,7 @@ class SpectrumFactory(BandFactory):
             Q_interp_list,
             verbose=verbose,
             device_id=device_id,
+            woutrange=self.woutrange,
         )
         if verbose >= 2:
             print("Initialization complete!")

@@ -6532,7 +6532,7 @@ class Spectrum(object):
         profiler.stop("setting_params", "Input parameters set")
         profiler.start("gpu_iterate", 2)
 
-        abscoeff, times = self.gpu_app.iterate(
+        abscoeff_calc, times = self.gpu_app.iterate(
             self.conditions["pressure"],
             self.conditions["Tgas"],
             self.conditions["mole_fraction"],
@@ -6540,6 +6540,12 @@ class Spectrum(object):
             # TODO: GPU apply_slit not supported yet
             # l=s.conditions["path_length"],
             # slit_FWHM=s.conditions["slit_function"],
+        )
+        woutrange = self.gpu_app.woutrange
+        abscoeff = (
+            abscoeff_calc[woutrange[0] : woutrange[1]]
+            if woutrange is not None
+            else abscoeff_calc
         )
         profiler.stop("gpu_iterate", "GPU calculations done")
         profiler.start("spectral_quantities", 2)
