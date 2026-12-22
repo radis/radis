@@ -261,13 +261,19 @@ def calc_spectrum(
             parsum_mode= 'tabulation'  is new in 0.9.30, and makes nonequilibrium
             calculations of small spectra extremely fast. Will become the default
             after 0.9.31.
-    optimization : ``"simple"``, ``"min-RMS"``, ``None``
+    optimization : ``"simple"``, ``"min-RMS"``, ``"ladder"``, ``None``
         If either ``"simple"`` or ``"min-RMS"`` LDM optimization for lineshape calculation is used:
 
         - ``"min-RMS"`` : weights optimized by analytical minimization of the RMS-error (See: [Spectral-Synthesis-Algorithm]_)
         - ``"simple"`` : weights equal to their relative position in the grid
 
         If using the LDM optimization, broadening method is automatically set to ``'fft'``.
+        If ``"ladder"``, line centers are computed on a fine grid and line wings on coarser grids. Lines are computed
+        one by one if there are few of them, or with shared curves if there are many. It is fast in both cases, and
+        the relative error is below 1e-3 at every wavenumber. It requires ``broadening_method="voigt_poly"``. Results
+        differ from other methods if lines are narrower than about 2 ``wstep``, because the area of lines is not
+        computed on the grid. See :py:func:`~radis.lbl.ladder.sum_lines`.
+
         If ``None``, no lineshape interpolation is performed and the lineshape of all lines is calculated.
         Refer to [Spectral-Synthesis-Algorithm]_ for more explanation on the LDM method for lineshape interpolation.
         Default ``"simple"``.

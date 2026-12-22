@@ -907,6 +907,8 @@ class BandFactory(BroadenFactory):
                     wG_dat,
                     optimization,
                 )
+            elif optimization == "ladder":
+                wavenumber, absorption = self._apply_ladder(dg, "S")
             else:
                 line_profile = self._calc_lineshape(dg)
                 wavenumber, absorption = self._apply_lineshape(
@@ -968,6 +970,10 @@ class BandFactory(BroadenFactory):
                     wG_dat,
                     optimization,
                 )
+
+            elif optimization == "ladder":
+                wavenumber, absorption = self._apply_ladder(dg, "S")
+                _, emission = self._apply_ladder(dg, "Ei")
 
             else:
                 line_profile = self._calc_lineshape(dg)

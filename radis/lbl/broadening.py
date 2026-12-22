@@ -2538,6 +2538,43 @@ class BroadenFactory(BaseFactory):
 
         return wavenumber, sumoflines
 
+    def _apply_ladder(self, df, intensity):
+        """Sum lines with ``optimization="ladder"``
+
+        Written by AI [Claude Opus 5.6]
+
+        Parameters
+        ----------
+        df: DataFrame
+            lines, with ``shiftwav``, ``hwhm_lorentz``, ``hwhm_gauss``
+        intensity: str
+            column to apply the lineshape to: ``"S"`` for absorption, ``"Ei"`` for emission
+
+        Returns
+        -------
+        wavenumber, sumoflines: arrays (size W  = size of output wavenumbers)
+
+        See Also
+        --------
+        :py:func:`~radis.lbl.ladder.sum_lines`
+        """
+        from radis.lbl.ladder import sum_lines
+
+        self.profiler.start("ladder_sum_lines", 3)
+        wavenumber_calc = self.wavenumber_calc
+        sumoflines_calc = sum_lines(
+            *(
+                df[k].to_numpy()
+                for k in ("shiftwav", intensity, "hwhm_lorentz", "hwhm_gauss")
+            ),
+            w0=wavenumber_calc[0],
+            h=self.params.wstep,
+            W=len(wavenumber_calc),
+            T=self.truncation,
+        )
+        self.profiler.stop("ladder_sum_lines", "Summed lines on the ladder of grids")
+        return self.wavenumber, sumoflines_calc[self.woutrange[0] : self.woutrange[1]]
+
     def _broaden_lines(self, df):
         """Divide over chunks not to process to many lines in memory at the
         same time (note that this is not where the parallelisation is done: all
@@ -2616,6 +2653,12 @@ class BroadenFactory(BaseFactory):
             self.wavenumber_calc
         ):
             self.misc.zero_padding = len(self.wavenumber_calc)
+
+        if (
+            optimization == "ladder"
+        ):  # memory does not scale as lines * wavepoints: no chunks
+            self.reftracker.add(doi["DIT-2020"], "algorithm")
+            return self._apply_ladder(df, "S")
 
         try:
             if chunksize is None:
@@ -2787,7 +2830,12 @@ class BroadenFactory(BaseFactory):
         optimization = self.params.optimization
 
         try:
-            if optimization in ("simple", "min-RMS"):
+            if optimization == "ladder":
+                self.reftracker.add(doi["DIT-2020"], "algorithm")
+                wavenumber, abscoeff = self._apply_ladder(df, "S")
+                _, emisscoeff = self._apply_ladder(df, "Ei")
+
+            elif optimization in ("simple", "min-RMS"):
                 self.reftracker.add(doi["DIT-2020"], "algorithm")
                 # Use LDM
 

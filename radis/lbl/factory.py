@@ -278,11 +278,17 @@ class SpectrumFactory(BandFactory):
             sf.params.broadening_method = 'voigt_poly'
 
         By default, ``optimization="simple"`` and ``broadening_method="voigt_poly"``.
-    optimization : ``"simple"``, ``"min-RMS"``, ``None``
+    optimization : ``"simple"``, ``"min-RMS"``, ``"ladder"``, ``None``
         If either ``"simple"`` or ``"min-RMS"`` LDM optimization for lineshape calculation is used:
 
         - ``"min-RMS"`` : weights optimized by analytical minimization of the RMS-error (See: [Spectral-Synthesis-Algorithm]_)
         - ``"simple"`` : weights equal to their relative position in the grid
+
+        If ``"ladder"``, line centers are computed on a fine grid and line wings on coarser grids. Lines are computed
+        one by one if there are few of them, or with shared curves if there are many. It is fast in both cases, and
+        the relative error is below 1e-3 at every wavenumber. It requires ``broadening_method="voigt_poly"``. Results
+        differ from other methods if lines are narrower than about 2 ``wstep``, because the area of lines is not
+        computed on the grid. See :py:func:`~radis.lbl.ladder.sum_lines`.
 
         If ``None``, no lineshape interpolation is performed and the lineshape of all lines is calculated.
 
@@ -660,6 +666,11 @@ class SpectrumFactory(BandFactory):
         self.misc.export_lines = export_lines
         self.misc.export_populations = export_populations
 
+        if optimization == "ladder" and broadening_method != "voigt_poly":
+            raise NotImplementedError(
+                "`optimization='ladder'` requires `broadening_method='voigt_poly'`"
+            )
+
         if broadening_method == "fft":
             if isinstance(truncation, Default):
                 truncation = None
@@ -670,7 +681,7 @@ class SpectrumFactory(BandFactory):
         elif (
             broadening_method == "voigt_poly"
             and truncation is None
-            and optimization is not None
+            and optimization not in (None, "ladder")
         ):
             raise NotImplementedError(
                 "Currently `broadening_method='voigt_poly'` doesn't support computation of lineshape on the full spectral range, use `broadening_method='fft'` instead or use a truncation value > 0"
@@ -970,7 +981,7 @@ class SpectrumFactory(BandFactory):
                 "spectral_points": len(self.wavenumber),
             }
         )
-        if self.params.optimization != None:
+        if self.params.optimization in ("simple", "min-RMS"):
             conditions.update(
                 {
                     "NwL": self.NwL,
@@ -1895,7 +1906,7 @@ class SpectrumFactory(BandFactory):
                 "spectral_points": len(self.wavenumber),
             }
         )
-        if self.params.optimization != None:
+        if self.params.optimization in ("simple", "min-RMS"):
             conditions.update(
                 {
                     "NwL": self.NwL,
@@ -2165,6 +2176,8 @@ class SpectrumFactory(BandFactory):
                 )
             else:
                 raise NotImplementedError("broadening_method not implemented")
+        elif optimization == "ladder":
+            estimated_time = factor * (2e-7 * n_lines + 1e-7 * spectral_points)
         elif optimization is None:
             if broadening_method == "voigt_poly":
                 estimated_time = 6.6487e-08 * n_lines * truncation / wstep

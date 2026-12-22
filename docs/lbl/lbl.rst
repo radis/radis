@@ -577,6 +577,11 @@ to calculate the lineshapes efficiently.
   :py:attr:`~radis.lbl.loader.Parameters.ldm_res_G`.
   (this is the default strategy implemented in RADIS). Learn more in [Spectral-Synthesis-Algorithm]_
 
+- *ladder* : line centers are calculated on a fine grid, and line wings on coarser and coarser grids.
+  Lines are calculated one by one if there are few of them, or with shared curves if there are many.
+  Use ``optimization="ladder"`` with ``broadening_method="voigt_poly"``.
+  Learn more in :py:mod:`radis.lbl.ladder`.
+
 - *broadening width* : lineshapes are calculated on a reduced spectral range because the
   Voigt computation times scale linearly with that parameter.
   (Gaussian x Lorentzian calculation times scale as a square with that parameter.)
