@@ -288,7 +288,8 @@ class SpectrumFactory(BandFactory):
         one by one if there are few of them, or with shared curves if there are many. It is fast in both cases, and
         the relative error is below 1e-3 at every wavenumber. It requires ``broadening_method="voigt_poly"``. Results
         differ from other methods if lines are narrower than about 2 ``wstep``, because the area of lines is not
-        computed on the grid. See :py:func:`~radis.lbl.ladder.sum_lines`.
+        computed on the grid, and far from lines, because lines go smoothly to zero over the last 20 % of
+        ``truncation`` instead of a sharp cut. See :py:func:`~radis.lbl.ladder.sum_lines`.
 
         If ``None``, no lineshape interpolation is performed and the lineshape of all lines is calculated.
 

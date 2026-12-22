@@ -2,7 +2,7 @@
 """Fast sum of Voigt lines, used with ``optimization="ladder"``.
 
 The line shape is the one of ``broadening_method="voigt_poly"``. The aim is a relative error below 1e-3 at every
-wavenumber, compared to a direct sum of all lines.
+wavenumber, compared to a direct sum of all lines with the same smooth end (see below).
 
 How it works
 ------------
@@ -20,6 +20,9 @@ Difference with the other methods
 ---------------------------------
 Lines stay at their exact position, and their area is computed with a formula. Other methods of RADIS compute the area
 on the grid: results differ by more than 1e-3 if a line has less than about 2 grid points per full width.
+
+Lines have a smooth end: they go to zero between 80 % and 100 % of the ``truncation`` distance. Other methods of RADIS
+cut them sharply at this distance. A sharp cut is not physical, and it would need fine grids far from the line center.
 
 References
 ----------
@@ -42,6 +45,7 @@ NJ = dict(fastmath=True, cache=True, error_model="numpy", nogil=True)
 # Accuracy settings (see plan). With these values the relative error is below 1e-3
 C = 5.0  # a grid is used from C of its steps away from the line center
 E = 3.0  # windows go from 0 to 1 between the distances a and E * a
+R = 0.2  # lines go smoothly to zero over the last part R of the truncation distance
 OVER = 8.0  # at least OVER grid points per half width for line centers
 TOL = 4e-4  # largest relative error of the shared kernels
 GROUP = 1.0  # in a group of lines, Gauss widths differ by a factor 2**GROUP at most
@@ -169,39 +173,32 @@ def plan(h, W, T, gl, gg):
     Grid number l has a step h * 2**l. Returns:
 
     - b: number of the grid used for line centers
-    - ac: distance to the line center from which each grid is used
-    - ae: same, measured from the truncation: lines are cut there, so fine grids are needed again
-    - edge: whether lines are cut inside the spectral range
+    - w: distances to the line center where the window of each grid starts and ends to rise. The window of grid l is
+      up(l) - up(l + 1). The last row is the end of the lines: they go smoothly to zero before the truncation T.
 
     Written by AI [Claude Opus 5.6]
     """
     gmin, gmax = 0.5346 * gl[0] + (0.2166 * gl[0] ** 2 + gg[0] ** 2) ** 0.5, gg[1]
-    rng = (W - 1) * h
-    edge = T < rng * (1 - 1e-9)
-    lim = T / (2 * E) if edge else rng / (2 * E)
+    # the end of the lines must be smooth on the coarsest grid, and each grid must be used in the spectral range
+    lim = min(R * T / 2, (W - 1) * h / (2 * E))
     b = max(0, int(floor(log2(max(gmin / (OVER * h), 1)))))
     while b and C * h * 2.0**b > lim:
         b -= 1
-    ac, ae = [], []
-    while True:
-        l = len(ac)
-        a = 0.0 if l <= b else max(C * h * 2.0**l, 5.2 * gmax)
-        if l > b and a > lim:
-            break
-        ac.append(a)
-        ae.append(C * h * 2.0**l if edge and l else 0.0)
-    return b, np.array(ac), np.array(ae), edge
+    w = [(-1.0, 0.0)] * (b + 1)  # always 1
+    while (a := max(C * h * 2.0 ** len(w), 5.2 * gmax)) <= lim:
+        w.append((a, E * a))
+    return b, np.array(w + [((1 - R) * T, T)])
 
 
 # %% Few lines: profiles computed line by line
 
 
 @nb.njit(**NJ)
-def _segment(kind, out, x0, H, wv, r, A, q0, q1, T):
+def _segment(out, x0, H, wv, r, A, w0, w1):
     """Add a part of one line to a piece of a grid
 
-    The points are at a distance x = abs(x0 + j * H) of the line center. The line is multiplied by a smooth window,
-    which depends on ``kind`` (line center, wing, close to the truncation...).
+    The points are at a distance x = abs(x0 + j * H) of the line center. The line is multiplied by the window of the
+    grid, which rises between the distances w0 and goes down between the distances w1.
 
     Written by AI [Claude Opus 5.6]
     """
@@ -209,242 +206,74 @@ def _segment(kind, out, x0, H, wv, r, A, q0, q1, T):
     iw = F(1 / wv)
     c, q = F(0.016 * (1 - r) * r), F(1 - r)
     wing = min(abs(x0), abs(x0 + (m - 1) * H)) > 4 * wv and x0 * (x0 + (m - 1) * H) > 0
-    x0, H, r, A, T = F(x0), F(H), F(r), F(A), F(T)
-    i0 = F(1 / (q0 * (E - 1))) if q0 > 0 else f0
-    i1 = F(1 / (q1 * (E - 1))) if q1 > 0 else f0
-    q0, q1 = F(q0), F(q1)
-    if kind == 0:  # wing, between two center windows
-        if wing:
-            for j in range(m):
-                x = abs(x0 + F(j) * H)
-                out[j] += (
-                    A
-                    * _wing(x * iw, r, c)
-                    * (_ramp((x - q0) * i0) - _ramp((x - q1) * i1))
-                )
-        else:
-            for j in range(m):
-                x = abs(x0 + F(j) * H)
-                out[j] += (
-                    A
-                    * _shape(x * iw, r, c, q)
-                    * (_ramp((x - q0) * i0) - _ramp((x - q1) * i1))
-                )
-    elif kind == 1:  # core
+    x0, H, r, A = F(x0), F(H), F(r), F(A)
+    a0, i0, a1, i1 = F(w0[0]), F(1 / (w0[1] - w0[0])), F(w1[0]), F(1 / (w1[1] - w1[0]))
+    if wing:
         for j in range(m):
             x = abs(x0 + F(j) * H)
-            out[j] += A * _shape(x * iw, r, c, q) * (f1 - _ramp((x - q1) * i1))
-    elif (
-        (kind == 2 or kind == 3)
-        and m > 8
-        and (m - 1) * H < F(0.3) * min(abs(x0), abs(x0 + F(m - 1) * H))
-    ):
-        # close to the truncation the line is smooth: a cubic polynomial is enough
-        y0, y1, y2, y3 = (
-            _shape(abs(x0) * iw, r, c, q),
-            _shape(abs(x0 + F((m - 1) / 3) * H) * iw, r, c, q),
-            _shape(abs(x0 + F(2 * (m - 1) / 3) * H) * iw, r, c, q),
-            _shape(abs(x0 + F(m - 1) * H) * iw, r, c, q),
-        )
-        k0, k1 = A * y0, A * F(0.5) * (F(-11) * y0 + F(18) * y1 - F(9) * y2 + F(2) * y3)
-        k2, k3 = A * F(4.5) * (F(2) * y0 - F(5) * y1 + F(4) * y2 - y3), A * F(4.5) * (
-            F(3) * (y1 - y2) - y0 + y3
-        )
-        it = F(1 / (m - 1))
-        if kind == 2:
-            for j in range(m):
-                s, t = T - abs(x0 + F(j) * H), F(j) * it
-                out[j] += (k0 + t * (k1 + t * (k2 + t * k3))) * (
-                    _ramp((s - q0) * i0) - _ramp((s - q1) * i1)
-                )
-        else:
-            for j in range(m):
-                s, t = T - abs(x0 + F(j) * H), F(j) * it
-                out[j] += (k0 + t * (k1 + t * (k2 + t * k3))) * (
-                    f1 - _ramp((s - q1) * i1)
-                )
-    elif kind == 2:
-        for j in range(m):
-            x = abs(x0 + F(j) * H)
-            out[j] += (
-                A
-                * _shape(x * iw, r, c, q)
-                * (_ramp((T - x - q0) * i0) - _ramp((T - x - q1) * i1))
-            )
-    elif kind == 3:  # truncation edge, finest grid
-        for j in range(m):
-            x = abs(x0 + F(j) * H)
-            out[j] += A * _shape(x * iw, r, c, q) * (f1 - _ramp((T - x - q1) * i1))
-    elif kind == 4:  # coarsest grid with an edge
-        for j in range(m):
-            x = abs(x0 + F(j) * H)
-            out[j] += (
-                A
-                * _shape(x * iw, r, c, q)
-                * _ramp((x - q0) * i0)
-                * _ramp((T - x - q1) * i1)
-            )
-    elif kind == 5:  # coarsest grid, no edge
-        for j in range(m):
-            x = abs(x0 + F(j) * H)
-            out[j] += A * _shape(x * iw, r, c, q) * _ramp((x - q0) * i0)
-    elif kind == 6:  # core on the coarsest grid, with an edge
-        for j in range(m):
-            x = abs(x0 + F(j) * H)
-            out[j] += A * _shape(x * iw, r, c, q) * _ramp((T - x - q1) * i1)
-    else:  # one grid only
-        for j in range(m):
-            x = abs(x0 + F(j) * H)
-            out[j] += A * _shape(x * iw, r, c, q)
-
-
-@nb.njit(**NJ)
-def _both_sides(kind, out, p, H, wv, r, A, lo, hi, q0, q1, T):
-    """Call _segment for the points at a distance between lo and hi, left and right of the line
-
-    Written by AI [Claude Opus 5.6]
-    """
-    n = len(out)
-    if lo <= 0:
-        sides = ((p - hi, p + hi), (1.0, 0.0))
+            window = _ramp((x - a0) * i0) - _ramp((x - a1) * i1)
+            out[j] += A * _wing(x * iw, r, c) * window
     else:
-        sides = ((p - hi, p - lo), (p + lo, p + hi))
-    for a, z in sides:
-        if z < a:
-            continue
-        j0 = max(int(ceil(a / H)) + GH, 0)
-        j1 = min(int(floor(z / H)) + 1 + GH, n)
-        if j1 > j0:
-            _segment(kind, out[j0:j1], (j0 - GH) * H - p, H, wv, r, A, q0, q1, T)
+        for j in range(m):
+            x = abs(x0 + F(j) * H)
+            window = _ramp((x - a0) * i0) - _ramp((x - a1) * i1)
+            out[j] += A * _shape(x * iw, r, c, q) * window
 
 
 @nb.njit(**NJ)
-def _line_by_line(
-    v, S, gl, gg, scale, w0, h, T, b, ac, ae, edge, out, off, rng, l0, l1
-):
+def _line_by_line(v, S, gl, gg, scale, w0, h, T, w, out, off, rng, l0, l1):
     """Few lines: add each line directly to grids l0 to l1 - 1
 
     Written by AI [Claude Opus 5.6]
     """
-    L = len(ac) - 1
     for i in range(len(v)):
         wv, r, norm = _widths(gl[i], gg[i], T)
         A, p = S[i] * scale / norm, v[i] - w0
         for l in range(l0, l1):
             o, H = out[off[l] : off[l + 1]], h * 2.0**l
-            if l == L:
-                kind = (
-                    (4 if ac[l] > 0 else 6)
-                    if edge and ae[l] > 0
-                    else (5 if ac[l] > 0 else 7)
-                )
-                _both_sides(
-                    kind,
-                    o,
-                    p,
-                    H,
-                    wv,
-                    r,
-                    A,
-                    ac[l],
-                    T - ae[l] if edge else rng,
-                    ac[l],
-                    ae[l],
-                    T,
-                )
-                continue
-            if l >= b:
-                _both_sides(
-                    0 if l > b else 1,
-                    o,
-                    p,
-                    H,
-                    wv,
-                    r,
-                    A,
-                    ac[l],
-                    E * ac[l + 1],
-                    ac[l],
-                    ac[l + 1],
-                    T,
-                )
-            if edge:
-                _both_sides(
-                    2 if l else 3,
-                    o,
-                    p,
-                    H,
-                    wv,
-                    r,
-                    A,
-                    T - E * ae[l + 1],
-                    T - ae[l],
-                    ae[l],
-                    ae[l + 1],
-                    T,
-                )
+            lo, hi = w[l, 0], min(w[l + 1, 1], rng)
+            if lo <= 0:
+                sides = ((p - hi, p + hi), (1.0, 0.0))
+            else:  # left and right of the line
+                sides = ((p - hi, p - lo), (p + lo, p + hi))
+            for a, z in sides:
+                if z < a:
+                    continue
+                j0 = max(int(ceil(a / H)) + GH, 0)
+                j1 = min(int(floor(z / H)) + 1 + GH, len(o))
+                if j1 > j0:
+                    x0 = (j0 - GH) * H - p
+                    _segment(o[j0:j1], x0, H, wv, r, A, w[l], w[l + 1])
 
 
 # %% Many lines: kernels shared by all lines
 
 
-def _samples(h, T, rng, b, l0, l1, ac, ae, edge):
+def _samples(h, rng, l0, l1, w):
     """List the points where shared kernels are not zero, on grids l0 to l1 - 1
 
     Returns a list of (grid, first point, number of points). The line center comes first, if it is included.
 
     Written by AI [Claude Opus 5.6]
     """
-    core, wings, L = [], [], len(ac) - 1
-    n = int(floor(T / h + 1e-6)) if edge else 0
+    core, wings = [], []
     for l in range(l0, l1):
         s = h * 2.0**l
-        hi = (
-            (int(floor((T - ae[l]) / s)) + 1 if ae[l] > 0 else n >> l)
-            if edge
-            else int(ceil(rng / s))
-        )
-        if l == L:
-            ivs = [(int(ac[l] / s), hi)]
+        lo, hi = int(max(w[l, 0], 0) / s), int(ceil(min(w[l + 1, 1], rng) / s)) + 1
+        if lo == 0:
+            core.append((l, -hi, 2 * hi + 1))
         else:
-            ivs = [(int(ac[l] / s), int(ceil(E * ac[l + 1] / s)) + 1)] if l >= b else []
-            if edge:
-                ivs.append((int(floor((T - E * ae[l + 1]) / s)) - 1, hi))
-        for lo, hi in ivs:
-            if lo == 0:
-                core.append((l, -hi, 2 * hi + 1))
-            else:
-                wings += [(l, -hi, hi - lo + 1), (l, lo, hi - lo + 1)]
+            wings += [(l, -hi, hi - lo + 1), (l, lo, hi - lo + 1)]
     return len(core), np.array(core + wings, dtype=np.int64)
 
 
-def _windows(ac, ae):
-    """Store the windows of all grids in one array
-
-    window(l) = up(l) - up(l + 1), where
-    up(l) = ramp((x - w[l, 0]) * w[l, 1]) * ramp((T - x - w[l, 2]) * w[l, 3])
-
-    Written by AI [Claude Opus 5.6]
-    """
-    w = np.empty((len(ac) + 1, 4), F)
-    for l in range(len(ac)):
-        w[l, :2] = (
-            (ac[l], 1 / (ac[l] * (E - 1))) if ac[l] > 0 else (-1e30, 1)
-        )  # always 1
-        w[l, 2:] = (ae[l], 1 / (ae[l] * (E - 1))) if ae[l] > 0 else (-1e30, 1)
-    w[-1] = (1e30, 1, 1e30, 1)  # always 0
-    return w
-
-
 @nb.njit(inline="always", **NJ)
-def _window(x, T, a0, i0, b0, j0, a1, i1, b1, j1):
+def _window(x, a0, i0, a1, i1):
     """Value of the window of one grid at a distance x of the line center
 
     Written by AI [Claude Opus 5.6]
     """
-    return _ramp((x - a0) * i0) * _ramp((T - x - b0) * j0) - _ramp(
-        (x - a1) * i1
-    ) * _ramp((T - x - b1) * j1)
+    return _ramp((x - a0) * i0) - _ramp((x - a1) * i1)
 
 
 @nb.njit(inline="always", **NJ)
@@ -456,23 +285,22 @@ def _coefficients(a, d, gl, gg, xr, sr, wr, T, amp):
     Written by AI [Claude Opus 5.6]
     """
     wv, r, norm = _widths(gl, gg, T)
-    amp, iw, c, q, r, d, T = (
+    amp, iw, c, q, r, d = (
         F(amp / norm),
         F(1 / wv),
         F(0.016 * (1 - r) * r),
         F(1 - r),
         F(r),
         F(d),
-        F(min(T, 1e20)),
     )
-    a0, i0, b0, j0, a1, i1, b1, j1 = wr
+    a0, i0, a1, i1 = wr
     for k in range(len(a)):
         x = abs(xr[k] - d)
         a[k] = (
             sr[k]
             * amp
             * _shape(x * iw, r, c, q)
-            * _window(x, T, a0[k], i0[k], b0[k], j0[k], a1[k], i1[k], b1[k], j1[k])
+            * _window(x, a0[k], i0[k], a1[k], i1[k])
         )
 
 
@@ -558,7 +386,7 @@ def _profiles(X, lev, D, A, B, w, T):
         (sc / par[:, 2]).astype(F),
         D.astype(F),
     )
-    c, q, Tw = F(0.016) * (f1 - r) * r, f1 - r, F(min(T, 1e20))
+    c, q = F(0.016) * (f1 - r) * r, f1 - r
     for k in range(m):
         x0, row = F(X[k]), M[k]
         lo, hi = F(1e30), f0
@@ -568,10 +396,9 @@ def _profiles(X, lev, D, A, B, w, T):
             lo, hi = min(lo, y), max(hi, y)
         wt[k] = 1 / np.sqrt(np.float64(lo) * np.float64(hi))
         s = F(wt[k])
-        a0, i0, b0, j0 = w[lev[k]]
-        a1, i1, b1, j1 = w[lev[k] + 1]
+        a0, i0, a1, i1 = w[lev[k]]
         for t in range(n):
-            row[t] *= s * _window(abs(x0 - d[t]), Tw, a0, i0, b0, j0, a1, i1, b1, j1)
+            row[t] *= s * _window(abs(x0 - d[t]), a0, i0, a1, i1)
     return M, wt, sc
 
 
@@ -605,11 +432,13 @@ def shared_kernels(h, W, T, l0, l1, gl, gg, tol=TOL, rmax=48):
     Written by AI [Claude Opus 5.6]
     """
     rng = (W - 1) * h
-    b, ac, ae, edge = plan(h, W, T, gl, gg)
-    core, seg = _samples(h, T, rng, b, l0, l1, ac, ae, edge)
+    w = plan(h, W, T, gl, gg)[1]
+    core, seg = _samples(h, rng, l0, l1, w)
+    up = np.c_[w[:, 0], 1 / (w[:, 1] - w[:, 0])]
+    w = np.hstack([up[:-1], up[1:]]).astype(F)  # window of each grid
     off = np.concatenate([[0], np.cumsum(seg[:, 2])])
     X = np.concatenate([(m0 + np.arange(n)) * h * 2.0**l for l, m0, n in seg])
-    lev, w = np.repeat(seg[:, 0], seg[:, 2]), _windows(ac, ae)
+    lev = np.repeat(seg[:, 0], seg[:, 2])
     D, A, B = np.meshgrid(
         _cheb(-0.5, 0.5, 6 if core else 4) * h * 2.0**l0,
         np.exp(_cheb(*np.log(gl), 4 + int(log2(gl[1] / gl[0])))),
@@ -634,7 +463,7 @@ def shared_kernels(h, W, T, l0, l1, gl, gg, tol=TOL, rmax=48):
     xr, sr, wr = (
         _pad4(X[piv].astype(F)),
         _pad4((wt[piv] * sc).astype(F)),
-        _pad4(np.hstack([w[lev[piv]], w[lev[piv] + 1]])).T.copy(),
+        _pad4(w[lev[piv]]).T.copy(),
     )
     chis = [
         _pad4(chi[:, off[i] - nc : off[i + 1] - nc].T).T.copy()
@@ -1149,7 +978,7 @@ def _shared(pool, v, S, gl, gg, scale, rl, rg, w0, h, T, l0, l1, B, out, n, off)
 
 
 @lru_cache(maxsize=256)
-def _first_shared_level(N, W, b, L, edge, h, gl, gg, threads=1):
+def _first_shared_level(N, W, b, L, h, gl, gg, threads=1):
     """Choose the first grid where shared kernels are faster than line by line
 
     Times are estimates in ns. The constants were fitted on an ARM Neoverse V1 processor, with 1 and 16 threads and 12
@@ -1158,7 +987,7 @@ def _first_shared_level(N, W, b, L, edge, h, gl, gg, threads=1):
     Written by AI [Claude Opus 5.6]
     """
     core = 2 * E * max(2 * C, 5.2 * gg[1] / (h * 2.0**b))  # points of the core
-    pts = (4 if edge else 2) * (2 * E - 1) * C  # points of the wings, for each level
+    pts = 2 * (2 * E - 1) * C  # points of the wings, for each level
     octaves = log2(gl[1] / gl[0]), log2(gg[1] / gg[0])
     par = min(threads, max(1, N // 20000))
     best = None
@@ -1166,7 +995,7 @@ def _first_shared_level(N, W, b, L, edge, h, gl, gg, threads=1):
         t = 0.0
         if l0 > b:  # line by line, one thread per level
             t = N * (23 + core * 12.6 + (l0 - b) * pts * 3.5)
-            t /= max(1, 0.95 * min(threads, l0))
+            t /= max(1, 0.95 * min(threads, l0 - b))
         if l0 <= L:
             t += 2.5e6 if l0 == b else 0.75e6  # kernels
             nd, sl, sg = _table_size(h * 2.0**l0, gl, gg, l0 == b)
@@ -1216,72 +1045,21 @@ def _add_lines(pool, v, S, gl, gg, scale, rl, rg, w0, h, W, T, out, off, n, l0, 
         N < 1e6
     ):  # else computing kernels is negligible, and a tighter range needs fewer of them
         ql, qg = _round_out(rl, 4), _round_out(rg, 16)
-    b, ac, ae, edge = plan(h, W, T, ql, qg)
-    L = len(ac) - 1
+    b, w = plan(h, W, T, ql, qg)
+    L = len(w) - 2
     if l0 is None:
-        l0 = _first_shared_level(N, W, b, L, edge, h, ql, qg, pool.n)
+        l0 = _first_shared_level(N, W, b, L, h, ql, qg, pool.n)
     l0 = min(max(l0, b), L + 1)
-    fine = (
-        (0, b) if l0 == b and edge else (0, 0)
-    )  # truncation edges on grids finer than the one of line cores
-    if N * b * 200 < 2e6 + 100 * W:
-        fine_by_line, fine = fine, (0, 0)
-    else:
-        fine_by_line = 0, 0
-    kernels = [
-        (i, j, shared_kernels(h, W, T, i, j, ql, qg))
-        for i, j in (fine, (l0, L + 1))
-        if j > i
-    ]
-    if any(
-        B["err"] >= TOL for _, _, B in kernels
-    ):  # widths too different: not reached for groups of lines
-        l0, kernels, fine_by_line = L + 1, [], (0, 0)
+    B = shared_kernels(h, W, T, l0, L + 1, ql, qg) if l0 <= L else None
+    if B and B["err"] >= TOL:  # widths too different: not reached for groups of lines
+        l0, B = L + 1, None
     if l0 > b:
-        for l in range(l0) if pool.n > 1 else [None]:
-            a, z = (0, l0) if l is None else (l, l + 1)
-            pool.do(
-                _line_by_line,
-                v,
-                S,
-                gl,
-                gg,
-                scale,
-                w0,
-                h,
-                T,
-                b,
-                ac,
-                ae,
-                edge,
-                out,
-                off,
-                (W - 1) * h,
-                a,
-                z,
-            )
+        for i, j in [(l, l + 1) for l in range(b, l0)] if pool.n > 1 else [(b, l0)]:
+            args = v, S, gl, gg, scale, w0, h, T, w, out, off, (W - 1) * h, i, j
+            pool.do(_line_by_line, *args)
         pool.wait()
-    elif fine_by_line[1]:
-        _line_by_line(
-            v,
-            S,
-            gl,
-            gg,
-            scale,
-            w0,
-            h,
-            T,
-            b,
-            ac,
-            ae,
-            edge,
-            out,
-            off,
-            (W - 1) * h,
-            *fine_by_line,
-        )
-    for i, j, B in kernels:
-        _shared(pool, v, S, gl, gg, scale, rl, rg, w0, h, T, i, j, B, out, n, off)
+    if B:
+        _shared(pool, v, S, gl, gg, scale, rl, rg, w0, h, T, l0, L + 1, B, out, n, off)
     if info is not None:
         info.append(
             dict(
@@ -1289,7 +1067,7 @@ def _add_lines(pool, v, S, gl, gg, scale, rl, rg, w0, h, W, T, out, off, n, l0, 
                 core_level=b,
                 first_shared_level=l0,
                 top_level=L,
-                kernels=kernels[-1][2]["rank"] if kernels else None,
+                kernels=B["rank"] if B else None,
             )
         )
     return L
@@ -1307,7 +1085,8 @@ def sum_lines(v, S, gl, gg, w0, h, W, T=None, l0=None, threads=None, info=None):
     w0, h, W: float, float, int
         first point, step and number of points of the grid
     T: float
-        truncation: lines are cut at this distance of their center. ``None``: lines are not cut.
+        truncation: lines are zero from this distance of their center. They go smoothly to zero over the last 20 %.
+        ``None``: lines are not cut.
 
     Other Parameters
     ----------------
@@ -1342,7 +1121,9 @@ def sum_lines(v, S, gl, gg, w0, h, W, T=None, l0=None, threads=None, info=None):
     # the grid is extended to hold all lines (e.g. moved out of it by the pressure shift)
     left, right = max(0, ceil((w0 - v0) / h)), max(0, ceil((v1 - w0) / h) - W + 1)
     w0, Wo, W = w0 - left * h, W, W + left + right
-    T = T or max(W - 1, 1) * h
+    T = T or max(W - 1, 1) * h / (
+        1 - R
+    )  # None: lines start to go to zero out of the grid
     n, off = _layout(W, 1 + int(W).bit_length())
     out = np.zeros(off[-1], F)
     pool = _Pool((threads or nb.get_num_threads()) if len(v) > 2000 else 1)

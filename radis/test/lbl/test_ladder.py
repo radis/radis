@@ -8,27 +8,36 @@ from radis.lbl.broadening import olivero_1977, whiting1968
 from radis.lbl.ladder import sum_lines
 
 
+def end(x, T):
+    """End of the lines: 1 until 80 % of the truncation distance T, then goes smoothly to 0 at T
+
+    Written by AI [Claude Opus 5.6]
+    """
+    u = np.clip((1 - np.abs(x) / T) / 0.2, 0, 1)
+    return u**5 * (126 - 420 * u + 540 * u**2 - 315 * u**3 + 70 * u**4)
+
+
 def direct_sum(v, S, gl, gg, w0, h, W, T):
     """Reference: direct sum of all lines at their exact positions
 
-    Returns two spectra, with lines cut one grid step before and after T: a method on a grid cannot cut lines more
-    precisely than that.
+    Returns two spectra: with the smooth end of the lines, and with lines cut at T. The second one is only used to
+    scale errors.
 
     Written by AI [Claude Opus 5.6]
     """
     w = w0 + h * np.arange(W)
     n = int(round(T / h))
-    lo, hi = np.zeros(W), np.zeros(W)
+    ref, full = np.zeros(W), np.zeros(W)
     for vi, Si, l, g in zip(v, S, gl, gg):
         wv = olivero_1977(2 * g, 2 * l)
         half = whiting1968(np.arange(n + 1) * h, 2 * l, wv)
         norm = h * (2 * half.sum() - half[0] - half[-1])
         x = np.abs(w - vi)
-        i = np.flatnonzero(x <= T + h)
+        i = np.flatnonzero(x <= T)
         k = Si / norm * whiting1968(x[i], 2 * l, wv)
-        hi[i] += k
-        lo[i] += k * (x[i] <= T - h)
-    return lo, hi
+        full[i] += k
+        ref[i] += k * end(x[i], T)
+    return ref, full
 
 
 def lines(N, w0, w1, gl, gg, seed=0):
@@ -46,13 +55,13 @@ def lines(N, w0, w1, gl, gg, seed=0):
 
 
 def error(k, ref):
-    """Largest relative error of k. No error is counted between the two spectra of direct_sum
+    """Largest error of k, relative to the height of the lines before their smooth end
 
     Written by AI [Claude Opus 5.6]
     """
-    lo, hi = ref
-    ok = hi > 1e-9 * hi.max()
-    return (np.maximum(np.maximum(lo - k, k - hi), 0)[ok] / hi[ok]).max()
+    ref, full = ref
+    ok = full > 1e-9 * full.max()
+    return (np.abs(k - ref)[ok] / full[ok]).max()
 
 
 @pytest.mark.fast
@@ -92,7 +101,7 @@ def test_ladder_accuracy(N, W, h, T, gl, gg, *args, **kwargs):
     w0 = 2000.0
     # some lines are out of the grid, e.g. because of the pressure shift
     a = lines(N, w0 - 3.3 * h, w0 + (W + 2.3) * h, gl, gg)
-    ref = direct_sum(*a, w0, h, W, T or (W + 7) * h)
+    ref = direct_sum(*a, w0, h, W, T or 1.3 * W * h)  # None: no cut in the range
     for l0 in (None, 0, 2, 4, 99):
         k = sum_lines(*a, w0, h, W, T, l0=l0)
         assert len(k) == W
@@ -119,8 +128,7 @@ def test_ladder_many_lines(*args, **kwargs):
     for i in np.arange(W)[some]:
         d = np.abs(w0 + i * h - a[0])
         y = a[1] / (2 * h * half) * whiting1968(d, 2 * a[2], wv)
-        lo, hi = y[d <= T - h].sum(), y[d <= T + h].sum()
-        assert lo * (1 - 1e-3) < k[i] < hi * (1 + 1e-3)
+        assert abs(k[i] - (y * end(d, T)).sum()) < 1e-3 * y[d <= T].sum()
     assert np.allclose(k, sum_lines(*a, w0, h, W, T, threads=4), rtol=1e-5)
     order = np.argsort(a[0])
     assert np.allclose(k, sum_lines(*(x[order] for x in a), w0, h, W, T), rtol=1e-5)
