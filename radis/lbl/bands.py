@@ -59,6 +59,7 @@ from radis.lbl.labels import (
     vib_lvl_name_hitran_class1,
     vib_lvl_name_hitran_class5,
 )
+from radis.misc.basics import as_1d_numpy as _as_1d_numpy
 
 try:  # Proper import
     from .loader import KNOWN_DBFORMAT, KNOWN_LVLFORMAT
@@ -895,12 +896,63 @@ class BandFactory(BroadenFactory):
         optimization = self.params.optimization
 
         for i, (band, dg) in enumerate(gb):
-            if optimization in ("simple", "min-RMS"):
-                line_profile_LDM, wL, wG, wL_dat, wG_dat = self._calc_lineshape_LDM(dg)
+            if self.sparse_waverange == "multi_sparse_grid":
+                # Multi sparse grid (PR #788): split the band lines over the
+                # same (grid, group) chunks as the full-spectrum path (see
+                # _calc_broadening), then stitch the chunks of this band back
+                # onto the common grid. The row ranges in self._ix_ranges
+                # index self.df1 sorted by 'shiftwav' (pressure-shifted
+                # line centers), so the band lines are selected with a
+                # 'shiftwav' mask instead of row slicing - exactly the lines
+                # the full-path row slice would contain.
+                # Written by AI: multi_sparse_grid support in the bands path
+                wavenumber_ij, abscoeff_ij = [], []
+                assert len(self._ix_ranges) > 0
+                for grid_number_j, grid_ranges in enumerate(self._ix_ranges):
+                    wavenumber_j = []
+                    abscoeff_j = []
+                    df1_shift = self.df1.shiftwav
+                    for wavenumber_group_i, lines_range_i in enumerate(grid_ranges):
+                        # lineshape (shifted wavenumber) extent of this group
+                        if self.dataframe_type == "vaex":
+                            w_start = np.asarray(
+                                df1_shift[lines_range_i[0] : lines_range_i[0] + 1]
+                            )[0]
+                            w_end = np.asarray(
+                                df1_shift[lines_range_i[-1] : lines_range_i[-1] + 1]
+                            )[0]
+                            dg_group = dg[
+                                (dg.shiftwav >= w_start) & (dg.shiftwav <= w_end)
+                            ]
+                        else:
+                            w_start = df1_shift.iloc[lines_range_i[0]]
+                            w_end = df1_shift.iloc[lines_range_i[-1]]
+                            dg_group = dg[
+                                (dg.shiftwav >= w_start) & (dg.shiftwav <= w_end)
+                            ]
+                        if len(dg_group) == 0:
+                            # no line of this band in this group: nothing to
+                            # add on this chunk (contribution is zero)
+                            continue
+                        wavenumber_i, absorption_i = self._broaden_lines(
+                            dg_group, (grid_number_j, wavenumber_group_i)
+                        )
+                        wavenumber_j.append(wavenumber_i)
+                        abscoeff_j.append(absorption_i)
+                    wavenumber_ij.append(wavenumber_j)
+                    abscoeff_ij.append(abscoeff_j)
+                wavenumber, absorption = self._interpolate_and_sum_multisparsegrid(
+                    wavenumber_ij, abscoeff_ij
+                )
+                abscoeff_bands[band] = absorption
+            elif optimization in ("simple", "min-RMS"):
+                line_profile_LDM, wL, wG, wL_dat, wG_dat = self._calc_lineshape_LDM(
+                    dg, wavenumber_group=None
+                )
                 wavenumber, absorption = self._apply_lineshape_LDM(
-                    dg.S.values,
+                    _as_1d_numpy(dg.S),
                     line_profile_LDM,
-                    dg.shiftwav.values,
+                    _as_1d_numpy(dg.shiftwav),
                     wL,
                     wG,
                     wL_dat,
@@ -910,7 +962,7 @@ class BandFactory(BroadenFactory):
             else:
                 line_profile = self._calc_lineshape(dg)
                 wavenumber, absorption = self._apply_lineshape(
-                    dg.S.values, line_profile, dg.shiftwav.values
+                    _as_1d_numpy(dg.S), line_profile, _as_1d_numpy(dg.shiftwav)
                 )
             abscoeff_bands[band] = absorption
             pb.update(i)
@@ -946,12 +998,75 @@ class BandFactory(BroadenFactory):
 
         pb = ProgressBar(len(gb), active=self.verbose)
         for i, (band, dg) in enumerate(gb):
-            if optimization in ("simple", "min-RMS"):
-                line_profile_LDM, wL, wG, wL_dat, wG_dat = self._calc_lineshape_LDM(dg)
+            if self.sparse_waverange == "multi_sparse_grid":
+                # Multi sparse grid (PR #788): split the band lines over the
+                # same (grid, group) chunks as the full-spectrum path (see
+                # _calc_broadening_noneq), then stitch the chunks of this band
+                # back onto the common grid. The row ranges in self._ix_ranges
+                # index self.df1 sorted by 'shiftwav' (pressure-shifted line
+                # centers), so the band lines are selected with a 'shiftwav'
+                # mask instead of row slicing - exactly the lines the
+                # full-path row slice would contain.
+                # Written by AI: multi_sparse_grid support in the bands path
+                wavenumber_ij, abscoeff_ij, emisscoeff_ij = [], [], []
+                assert len(self._ix_ranges) > 0
+                for grid_number_j, grid_ranges in enumerate(self._ix_ranges):
+                    wavenumber_j = []
+                    abscoeff_j = []
+                    emisscoeff_j = []
+                    df1_shift = self.df1.shiftwav
+                    for wavenumber_group_i, lines_range_i in enumerate(grid_ranges):
+                        # lineshape (shifted wavenumber) extent of this group
+                        if self.dataframe_type == "vaex":
+                            w_start = np.asarray(
+                                df1_shift[lines_range_i[0] : lines_range_i[0] + 1]
+                            )[0]
+                            w_end = np.asarray(
+                                df1_shift[lines_range_i[-1] : lines_range_i[-1] + 1]
+                            )[0]
+                            dg_group = dg[
+                                (dg.shiftwav >= w_start) & (dg.shiftwav <= w_end)
+                            ]
+                        else:
+                            w_start = df1_shift.iloc[lines_range_i[0]]
+                            w_end = df1_shift.iloc[lines_range_i[-1]]
+                            dg_group = dg[
+                                (dg.shiftwav >= w_start) & (dg.shiftwav <= w_end)
+                            ]
+                        if len(dg_group) == 0:
+                            # no line of this band in this group: nothing to
+                            # add on this chunk (contribution is zero)
+                            continue
+                        (
+                            wavenumber_i,
+                            abscoeff_i,
+                            emisscoeff_i,
+                        ) = self._broaden_lines_noneq(
+                            df=dg_group,
+                            wavenumber_group=(grid_number_j, wavenumber_group_i),
+                        )
+                        wavenumber_j.append(wavenumber_i)
+                        abscoeff_j.append(abscoeff_i)
+                        emisscoeff_j.append(emisscoeff_i)
+                    wavenumber_ij.append(wavenumber_j)
+                    abscoeff_ij.append(abscoeff_j)
+                    emisscoeff_ij.append(emisscoeff_j)
+                wavenumber, absorption = self._interpolate_and_sum_multisparsegrid(
+                    wavenumber_ij, abscoeff_ij
+                )
+                _, emission = self._interpolate_and_sum_multisparsegrid(
+                    wavenumber_ij, emisscoeff_ij
+                )
+                abscoeff_bands[band] = absorption
+                emisscoeff_bands[band] = emission
+            elif optimization in ("simple", "min-RMS"):
+                line_profile_LDM, wL, wG, wL_dat, wG_dat = self._calc_lineshape_LDM(
+                    dg, wavenumber_group=None
+                )
                 wavenumber, absorption = self._apply_lineshape_LDM(
-                    dg.S.values,
+                    _as_1d_numpy(dg.S),
                     line_profile_LDM,
-                    dg.shiftwav.values,
+                    _as_1d_numpy(dg.shiftwav),
                     wL,
                     wG,
                     wL_dat,
@@ -959,9 +1074,9 @@ class BandFactory(BroadenFactory):
                     optimization,
                 )
                 _, emission = self._apply_lineshape_LDM(
-                    dg.Ei.values,
+                    _as_1d_numpy(dg.Ei),
                     line_profile_LDM,
-                    dg.shiftwav.values,
+                    _as_1d_numpy(dg.shiftwav),
                     wL,
                     wG,
                     wL_dat,
@@ -972,10 +1087,10 @@ class BandFactory(BroadenFactory):
             else:
                 line_profile = self._calc_lineshape(dg)
                 wavenumber, absorption = self._apply_lineshape(
-                    dg.S.values, line_profile, dg.shiftwav.values
+                    _as_1d_numpy(dg.S), line_profile, _as_1d_numpy(dg.shiftwav)
                 )
                 _, emission = self._apply_lineshape(
-                    dg.Ei.values, line_profile, dg.shiftwav.values
+                    _as_1d_numpy(dg.Ei), line_profile, _as_1d_numpy(dg.shiftwav)
                 )
             abscoeff_bands[band] = absorption  #
             emisscoeff_bands[band] = emission

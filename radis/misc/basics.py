@@ -49,6 +49,19 @@ def all_in(keys, L):
     return all([k in L for k in keys])
 
 
+def as_1d_numpy(col):
+    """Return a dataframe column as a 1D numpy array.
+
+    Works for pandas (``.values`` / ``.to_numpy()``) and vaex columns, whose
+    ``.to_numpy()`` may return a pyarrow array depending on the vaex version
+    (``.values`` returns a pyarrow array with vaex >= 4.x, which has no
+    ``.reshape``).
+    """
+    if hasattr(col, "to_numpy"):
+        return np.asarray(col.to_numpy())
+    return np.asarray(col)
+
+
 def in_all(key, list_of_list):
     """Returns true if key is in all lists."""
     return all([key in L for L in list_of_list])

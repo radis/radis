@@ -293,52 +293,59 @@ def test_power_integral(verbose=True, warnings=True, *args, **kwargs):
 
     setup_test_line_databases()  # add HITRAN-CO-TEST in ~/radis.json if not there
 
-    sf = SpectrumFactory(
-        wavelength_min=4300,
-        wavelength_max=4666,
-        wstep=0.001,
-        cutoff=1e-30,
-        path_length=10,
-        mole_fraction=400e-6,
-        isotope=[1],
-        truncation=5,
-        verbose=verbose,
-    )
-    sf.warnings.update(
-        {
-            "MissingSelfBroadeningWarning": "ignore",
-            "OutOfRangeLinesWarning": "ignore",
-            "HighTemperatureWarning": "ignore",
-        }
-    )
-    sf.load_databank("HITRAN-CO-TEST", db_use_cached=True)
-    unit = "µW/sr/cm2"
-    T = 600
+    # Run without multi_sparse_grid: this dense, high-resolution spectrum is
+    # outside the validated regime of the multi-sparse grid (see test_sparse.py)
+    init_sparse = config["SPARSE_WAVERANGE"]
+    config["SPARSE_WAVERANGE"] = "simple"
+    try:
+        sf = SpectrumFactory(
+            wavelength_min=4300,
+            wavelength_max=4666,
+            wstep=0.001,
+            cutoff=1e-30,
+            path_length=10,
+            mole_fraction=400e-6,
+            isotope=[1],
+            truncation=5,
+            verbose=verbose,
+        )
+        sf.warnings.update(
+            {
+                "MissingSelfBroadeningWarning": "ignore",
+                "OutOfRangeLinesWarning": "ignore",
+                "HighTemperatureWarning": "ignore",
+            }
+        )
+        sf.load_databank("HITRAN-CO-TEST", db_use_cached=True)
+        unit = "µW/sr/cm2"
+        T = 600
 
-    # Calculate:
+        # Calculate:
 
-    # ... direct calculation of power integral with equilibrium code
-    Peq = sf.optically_thin_power(Tgas=T, unit=unit)
+        # ... direct calculation of power integral with equilibrium code
+        Peq = sf.optically_thin_power(Tgas=T, unit=unit)
 
-    # ... direct calculation of power integral with non equilibrium code
-    Pneq = sf.optically_thin_power(Tvib=T, Trot=T, unit=unit)
+        # ... direct calculation of power integral with non equilibrium code
+        Pneq = sf.optically_thin_power(Tvib=T, Trot=T, unit=unit)
 
-    # ... numerical integration of non equilibrium spectrum under optically thin
-    # ... conditions
-    sf.input.self_absorption = False
-    s = sf.non_eq_spectrum(T, T)
+        # ... numerical integration of non equilibrium spectrum under optically thin
+        # ... conditions
+        sf.input.self_absorption = False
+        s = sf.non_eq_spectrum(T, T)
 
-    assert s.conditions["self_absorption"] == False
+        assert s.conditions["self_absorption"] == False
 
-    # Compare
-    err = abs(Peq - s.get_power(unit=unit)) / Peq
-    if verbose:
-        printm(f"Emission integral:\t{Peq:.4g}", unit)
-        printm(f"Emission (noneq code):\t{Pneq:.4g}", unit)
-        printm(f"Integrated spectrum:\t{s.get_power(unit=unit):.4g}", unit)
-        printm(f"Error: {err * 100:.2f}%")
+        # Compare
+        err = abs(Peq - s.get_power(unit=unit)) / Peq
+        if verbose:
+            printm(f"Emission integral:\t{Peq:.4g}", unit)
+            printm(f"Emission (noneq code):\t{Pneq:.4g}", unit)
+            printm(f"Integrated spectrum:\t{s.get_power(unit=unit):.4g}", unit)
+            printm(f"Error: {err * 100:.2f}%")
 
-    assert err < 0.005
+        assert err < 0.005
+    finally:
+        config["SPARSE_WAVERANGE"] = init_sparse
 
 
 @pytest.mark.fast
@@ -587,7 +594,7 @@ def test_wstep_auto_method_sf(verbose=True, plot=False, *args, **kwargs):
 
     # Checking computed wstep and expected wstep are equal
     assert wstep_calculated == round_off(
-        sf.min_width / radis.config["GRIDPOINTS_PER_LINEWIDTH_WARN_THRESHOLD"]
+        sf._min_width / radis.config["GRIDPOINTS_PER_LINEWIDTH_WARN_THRESHOLD"]
     )
 
     s2 = sf.eq_spectrum(300, pressure=0.2)
@@ -603,7 +610,7 @@ def test_wstep_auto_method_sf(verbose=True, plot=False, *args, **kwargs):
     )
 
 
-# @pytest.mark.fast #not fast, Nicolas Minesi 08/04/2024
+# (not @pytest.mark.fast: Nicolas Minesi 08/04/2024)
 def test_all_spectrum_using_wstep_auto(verbose=True, plot=False, *args, **kwargs):
     """Checks all methods to calculate Spectrum works with "auto" mode"""
     Tgas = 1000

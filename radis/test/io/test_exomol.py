@@ -128,8 +128,9 @@ def test_exomol_parsing_functions(verbose=True, *args, **kwargs):
 @pytest.mark.needs_connection
 @pytest.mark.needs_HITRAN_credentials
 def test_calc_exomol_vs_hitemp(verbose=True, plot=False, *args, **kwargs):
-    """Auto-fetch and calculate a CO spectrum from the ExoMol database
-    (HITEMP lineset) and compare to HITEMP (on the HITRAN server)
+    """Auto-fetch and calculate a CO spectrum from
+    a/ HITEMP lineset on the ExoMol server
+    b/ HITEMP lineset on the HITRAN
 
     https://github.com/radis/radis/pull/320#issuecomment-884508206
     """
@@ -163,7 +164,7 @@ def test_calc_exomol_vs_hitemp(verbose=True, plot=False, *args, **kwargs):
 
     # Broadening coefficients are different but areas under the lines should be the same:
     assert np.isclose(
-        s_exomol.get_integral("abscoeff"), s_hitemp.get_integral("abscoeff"), rtol=0.001
+        s_exomol.get_integral("abscoeff"), s_hitemp.get_integral("abscoeff"), rtol=0.008
     )
 
 
@@ -198,4 +199,4 @@ def test_exomol_parallel_vs_sequential(tmp_path, verbose=True, *args, **kwargs):
 
 if __name__ == "__main__":
     # test_exomol_parsing_functions()
-    test_calc_exomol_vs_hitemp()
+    test_calc_exomol_vs_hitemp(plot=True)

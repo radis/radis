@@ -11,7 +11,6 @@ Created on Sun Aug 22 13:34:42 2020
 import pytest
 from numpy import allclose
 
-import radis
 from radis import SpectrumFactory, get_residual
 from radis.misc.printer import printm
 from radis.test.utils import getTestFile
@@ -71,9 +70,6 @@ def test_eq_spectrum_gpu(device_id=0, verbose=False, plot=False, *args, **kwargs
     wmin = 2284.0  # cm-1
     wmax = 2285.0  # cm-1
 
-    # Compare GPU & CPU without sparse-LDM (not implemented in GPU yet)
-    radis.config["SPARSE_WAVERANGE"] = False
-
     sf = SpectrumFactory(
         wavenum_min=wmin,
         wavenum_max=wmax,
@@ -82,6 +78,10 @@ def test_eq_spectrum_gpu(device_id=0, verbose=False, plot=False, *args, **kwargs
         wstep=wstep,
         pressure=p,
         isotope="1,2",
+        # LDM lineshape interpolation is required for the CPU reference spectrum
+        # (`eq_spectrum` with `broadening_method='fft'`); since v1.0 `optimization`
+        # no longer defaults to "simple", so state it explicitly.
+        optimization="simple",
         warnings={
             "MissingSelfBroadeningWarning": "ignore",
             "NegativeEnergiesWarning": "ignore",

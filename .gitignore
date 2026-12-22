@@ -23,6 +23,7 @@
 radis/test/test.nfig
 radis/test/*.png
 radis/test/validation/*.png
+radis/test/benchmark/benchmark_multigrid_output/
 .pytest_cache/*
 
 # Byte-compiled / optimized / DLL files

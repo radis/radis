@@ -22,8 +22,15 @@ Example using GPU sliders and GPU calculation with :py:meth:`~radis.lbl.Spectrum
 
 """
 
+import radis
 from radis import SpectrumFactory
 from radis.tools.plot_tools import ParamRange
+
+# The GPU backend (eq_spectrum_gpu_interactive) is not implemented with the
+# shipped default SPARSE_WAVERANGE='multi_sparse_grid'. Fall back to the legacy
+# "simple" sparse grid so this example runs identically to previous versions.
+_sparse_waverange_init = radis.config["SPARSE_WAVERANGE"]
+radis.config["SPARSE_WAVERANGE"] = "simple"
 
 sf = SpectrumFactory(
     2150,
@@ -45,3 +52,6 @@ s = sf.eq_spectrum_gpu_interactive(
     # device_id='nvidia',
     plotkwargs={"wunit": "nm"},  # "nfig": "same",
 )
+
+# restore the user configuration (SPARSE_WAVERANGE is a global setting)
+radis.config["SPARSE_WAVERANGE"] = _sparse_waverange_init

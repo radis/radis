@@ -23,7 +23,14 @@ with spectrum.recalc_gpu().
 
 """
 
+import radis
 from radis import SpectrumFactory
+
+# The GPU backend (eq_spectrum_gpu) is not implemented with the shipped default
+# SPARSE_WAVERANGE='multi_sparse_grid'. Fall back to the legacy "simple" sparse
+# grid so this example runs identically to previous versions.
+_sparse_waverange_init = radis.config["SPARSE_WAVERANGE"]
+radis.config["SPARSE_WAVERANGE"] = "simple"
 
 sf = SpectrumFactory(
     2150,
@@ -59,3 +66,6 @@ for i, T in enumerate(T_list[1:]):
     s.plot("radiance", wunit="nm", show=show, nfig="same")
 
 s.exit_gpu()
+
+# restore the user configuration (SPARSE_WAVERANGE is a global setting)
+radis.config["SPARSE_WAVERANGE"] = _sparse_waverange_init

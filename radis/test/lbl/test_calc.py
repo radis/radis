@@ -58,6 +58,7 @@ def test_sPlanck_conversions(verbose=True, *args, **kwargs):
 # @pytest.mark.needs_config_file
 # @pytest.mark.needs_db_HITEMP_CO2_DUNHAM
 @pytest.mark.needs_connection
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_calc_spectrum(verbose=True, plot=False, warnings=True, *args, **kwargs):
     """Basic example, used as a non-regression test.
 
@@ -250,6 +251,7 @@ def test_calc_spectrum(verbose=True, plot=False, warnings=True, *args, **kwargs)
 
 # @pytest.mark.needs_db_CDSD_HITEMP_PCN
 @pytest.mark.needs_connection
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_calc_spectrum_overpopulations(
     verbose=True, plot=False, warnings=True, *args, **kwargs
 ):
@@ -476,6 +478,7 @@ def test_calc_spectrum_overpopulations(
 #
 
 
+@pytest.mark.usefixtures("no_sparse_waverange")
 def test_all_calc_methods_CO2pcN(
     verbose=True, plot=False, warnings=True, rtol=2e-2, *args, **kwargs
 ):
@@ -784,7 +787,7 @@ def test_calc_spectrum_multiple_molecules_wstep_auto(
 ):
     """Tests multiple molecules spectrum for wstep = 'auto'
     and checks that minimum wstep value is selected with
-    resample = "intersect"""
+    resample = "intersect\" """
     from radis import calc_spectrum, config
 
     prev_conf = config["MISSING_BROAD_COEF"]
@@ -835,7 +838,11 @@ def test_calc_spectrum_multiple_molecules_wstep_auto(
     # Check calculation went fine:
     assert set(s.conditions["species"]) == set(["CO2", "CO"])
     assert wCO < wCO2
-    assert np.isclose(s.get_conditions()["wstep"], wCO)
+    # check the wstep on the grid itself, not on conditions["wstep"]: done this
+    # way to be compatible with multi_sparse_grid (multigrid), where the merged
+    # grid is not bit-uniform and conditions["wstep"] is then the
+    # "Unequal spacing" message string instead of a float
+    assert np.isclose(np.mean(np.diff(s.get_wavenumber())), wCO)
 
     config["MISSING_BROAD_COEF"] = prev_conf
 
