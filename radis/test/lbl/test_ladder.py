@@ -403,5 +403,55 @@ def test_ladder_spectrum(*args, **kwargs):
     assert np.allclose(k[0][[0, -1]], k[1][[0, -1]], rtol=0.01)
 
 
+@pytest.mark.fast
+def test_optimization_default_and_old_names(*args, **kwargs):
+    """The default is the ladder, or the LDM if the ladder does not work. Old names work
+
+    Written by AI [Claude Opus 5.6]
+    """
+    import warnings
+
+    from radis import SpectrumFactory
+
+    p = dict(wavenum_min=2000, wavenum_max=2100, molecule="CO", verbose=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert SpectrumFactory(**p).params.optimization == "ladder"
+        for method in ("fft", "convolve"):
+            sf = SpectrumFactory(broadening_method=method, **p)
+            assert sf.params.optimization == "LDM-linear"
+    # the user asks for something that does not work
+    with pytest.raises(NotImplementedError, match="voigt_poly"):
+        SpectrumFactory(optimization="ladder", broadening_method="fft", **p)
+    # broadening method changed later
+    sf = SpectrumFactory(**p)
+    with pytest.warns(UserWarning, match="only works with"):
+        sf.params.broadening_method = "fft"
+    assert sf.params.optimization == "LDM-linear"
+    # old names
+    for old, new in (("simple", "LDM-linear"), ("min-RMS", "LDM-min-RMS")):
+        with pytest.warns(FutureWarning, match="RADIS 1.1") as record:
+            sf = SpectrumFactory(optimization=old, **p)
+        assert sf.params.optimization == new
+        assert record[0].filename == __file__  # the warning shows the line of the user
+        with pytest.warns(FutureWarning, match=new):
+            sf.params["optimization"] = old
+        assert sf.params.optimization == new
+
+
+def test_old_optimization_name_in_file(tmp_path, *args, **kwargs):
+    """The old name in a file saved by a previous version of RADIS is replaced
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis import load_spec
+    from radis.test.utils import getTestFile
+
+    s = load_spec(getTestFile("CO_Tgas1500K_mole_fraction0.01.spec"), binary=True)
+    s.conditions["optimization"] = "simple"
+    file = s.store(str(tmp_path / "old.spec"), compress=False)
+    assert load_spec(file).conditions["optimization"] == "LDM-linear"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

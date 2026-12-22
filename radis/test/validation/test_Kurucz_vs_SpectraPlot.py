@@ -62,7 +62,7 @@ def test_Kurucz_vs_NISTandSpectraplot(plot=True, verbose=True):
             wavelength_max=778,
             wstep=0.001,
             species="O_I",
-            optimization="simple",
+            optimization="LDM-linear",
             path_length=1,  # cm
             pressure=1,  # atm
             verbose=0,

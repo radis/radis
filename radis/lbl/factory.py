@@ -267,7 +267,7 @@ class SpectrumFactory(BandFactory):
             space. This is slower but is an exact definition of a Voigt and
             can be used as a reference for comparison with other methods.
         - ``"fft"``: fast Fourier transform convolution.
-            Only available with ``optimization="simple"`` or ``optimization="min-RMS"``.
+            Only available with ``optimization="LDM-linear"`` or ``optimization="LDM-min-RMS"``.
             Because LDM convolves all lines at once,
             this method is often faster than real-space convolutions on large arrays
             (``"voigt_poly"``, ``"convolve"``).
@@ -275,27 +275,35 @@ class SpectrumFactory(BandFactory):
         This SpectrumFactory parameter can be manually adjusted a posteriori with::
 
             sf = SpectrumFactory(...)
-            sf.params.broadening_method = 'voigt_poly'
+            sf.params.broadening_method = 'fft'
 
-        By default, ``optimization="simple"`` and ``broadening_method="voigt_poly"``.
-    optimization : ``"simple"``, ``"min-RMS"``, ``"ladder"``, ``None``
-        If either ``"simple"`` or ``"min-RMS"`` LDM optimization for lineshape calculation is used:
+        By default, ``optimization="ladder"`` and ``broadening_method="voigt_poly"``. The ladder only works with
+        ``"voigt_poly"``: if another method is chosen, ``optimization`` becomes ``"LDM-linear"``.
+    optimization : ``"ladder"``, ``"LDM-linear"``, ``"LDM-min-RMS"``, ``None``
+        How line shapes are computed and added:
 
-        - ``"min-RMS"`` : weights optimized by analytical minimization of the RMS-error (See: [Spectral-Synthesis-Algorithm]_)
-        - ``"simple"`` : weights equal to their relative position in the grid
+        - ``"ladder"`` : line centers are computed on a fine grid and line wings on coarser grids. Lines are computed
+          one by one if there are few of them, or with shared kernels if there are many. It is fast in both cases, and
+          the relative error is below 1e-3 at every wavenumber. It requires ``broadening_method="voigt_poly"``. See
+          :py:func:`~radis.lbl.ladder.sum_lines`.
+        - ``"LDM-linear"`` : lines are projected on a database of line shapes (LDM), with weights equal to their
+          relative position in the grid. See [Spectral-Synthesis-Algorithm]_
+        - ``"LDM-min-RMS"`` : same, with weights optimized by analytical minimization of the RMS-error.
+          See [Spectral-Synthesis-Algorithm]_
+        - ``None`` : no lineshape interpolation is performed and the lineshape of all lines is calculated.
 
-        If ``"ladder"``, line centers are computed on a fine grid and line wings on coarser grids. Lines are computed
-        one by one if there are few of them, or with shared curves if there are many. It is fast in both cases, and
-        the relative error is below 1e-3 at every wavenumber. It requires ``broadening_method="voigt_poly"``. Results
-        differ from other methods if lines are narrower than about 2 ``wstep``, because the area of lines is not
-        computed on the grid, and far from lines, because lines go smoothly to zero over the last 20 % of
-        ``truncation`` instead of a sharp cut. See :py:func:`~radis.lbl.ladder.sum_lines`.
+        Default ``"ladder"`` if ``broadening_method="voigt_poly"`` (the default), and ``"LDM-linear"`` with the other
+        broadening methods. Calculations on GPU always use ``"LDM-linear"``.
 
-        If ``None``, no lineshape interpolation is performed and the lineshape of all lines is calculated.
+        .. note::
+            Results of ``"ladder"`` differ from the other methods near line centers, because it keeps the exact position
+            of lines, and the others split each line between two grid points (2 % with 7 points per full width). They
+            also differ far from lines, because lines go smoothly to zero over the last 20 % of ``truncation`` instead
+            of a sharp cut. Use a ``wstep`` smaller than half of the line width: the ladder gives the exact value at
+            each point, so narrow lines between two points would be missed.
 
-        Refer to [Spectral-Synthesis-Algorithm]_ for more explanation on the LDM method for lineshape interpolation.
-
-        By default, ``optimization="simple"`` and ``broadening_method="voigt_poly"``.
+        ``"LDM-linear"`` and ``"LDM-min-RMS"`` were named ``"simple"`` and ``"min-RMS"``. These names are deprecated:
+        they still work, with a warning.
     warnings: bool, or one of ``['warn', 'error', 'ignore']``, dict
         If one of ``['warn', 'error', 'ignore']``, set the default behaviour
         for all warnings. Can also be a dictionary to set specific warnings only.
@@ -447,7 +455,7 @@ class SpectrumFactory(BandFactory):
         pseudo_continuum_threshold=0,
         self_absorption=True,
         chunksize=None,
-        optimization="simple",
+        optimization=Default("ladder"),
         folding_thresh=1e-6,
         zero_padding=-1,
         broadening_method="voigt_poly",
@@ -667,7 +675,14 @@ class SpectrumFactory(BandFactory):
         self.misc.export_lines = export_lines
         self.misc.export_populations = export_populations
 
-        if optimization == "ladder" and broadening_method != "voigt_poly":
+        if isinstance(optimization, Default):
+            # the ladder only works with voigt_poly: use the LDM with other methods
+            optimization = (
+                optimization.value
+                if broadening_method == "voigt_poly"
+                else "LDM-linear"
+            )
+        elif optimization == "ladder" and broadening_method != "voigt_poly":
             raise NotImplementedError(
                 "`optimization='ladder'` requires `broadening_method='voigt_poly'`"
             )
@@ -982,7 +997,7 @@ class SpectrumFactory(BandFactory):
                 "spectral_points": len(self.wavenumber),
             }
         )
-        if self.params.optimization in ("simple", "min-RMS"):
+        if self.params.optimization in ("LDM-linear", "LDM-min-RMS"):
             conditions.update(
                 {
                     "NwL": self.NwL,
@@ -1095,6 +1110,11 @@ class SpectrumFactory(BandFactory):
         .. warning::
             The `backend` parameter is deprecated. Only the Vulkan backend is supported.
 
+        Notes
+        -----
+        The GPU code always uses the LDM. If ``optimization="ladder"`` (the default), it is set to ``"LDM-linear"``,
+        also for the next calculations of this SpectrumFactory on CPU.
+
         Returns
         -------
         s : Spectrum
@@ -1123,6 +1143,10 @@ class SpectrumFactory(BandFactory):
         # --------------------------------------------------------------------
 
         # Check inputs
+        if self.params.optimization == "ladder":
+            # the GPU code always uses the LDM, with linear weights
+            self.params.optimization = "LDM-linear"
+
         if self.input.isatom:
             raise NotImplementedError(
                 "eq_spectrum_gpu hasn't been implemented for atomic spectra"
@@ -1907,7 +1931,7 @@ class SpectrumFactory(BandFactory):
                 "spectral_points": len(self.wavenumber),
             }
         )
-        if self.params.optimization in ("simple", "min-RMS"):
+        if self.params.optimization in ("LDM-linear", "LDM-min-RMS"):
             conditions.update(
                 {
                     "NwL": self.NwL,
@@ -2149,7 +2173,7 @@ class SpectrumFactory(BandFactory):
         optimization = self.params.optimization
         broadening_method = self.params.broadening_method
 
-        if optimization in ("simple", "min-RMS"):
+        if optimization in ("LDM-linear", "LDM-min-RMS"):
             NwL = self.NwL
             NwG = self.NwG
             if broadening_method == "voigt_poly":

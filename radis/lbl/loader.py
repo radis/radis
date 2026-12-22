@@ -459,6 +459,10 @@ def _gaussian_step(res_G):
     return log_pG
 
 
+OLD_OPTIMIZATION_NAMES = {"simple": "LDM-linear", "min-RMS": "LDM-min-RMS"}
+"""dict: deprecated names of ``optimization``, and their new names"""
+
+
 # class Parameters(object):
 class Parameters(ConditionDict):
     """Holds Spectrum calculation computation parameters, under the attribute
@@ -509,6 +513,34 @@ class Parameters(ConditionDict):
         "lbfunc",
     ]
 
+    def __setitem__(self, key, value):
+        """Set a parameter. Old names of ``optimization`` are replaced, and the ladder is
+        replaced by the LDM if it does not work with ``broadening_method``
+
+        Written by AI [Claude Opus 5.6]
+        """
+        # FutureWarning, because Python does not show DeprecationWarning to users
+        if key == "optimization" and value in OLD_OPTIMIZATION_NAMES:
+            new_name = OLD_OPTIMIZATION_NAMES[value]
+            warnings.warn(
+                f"`optimization='{value}'` is deprecated: this name will change to "
+                + f"'{new_name}' in RADIS 1.1. Use `optimization='{new_name}'` instead.",
+                FutureWarning,
+                stacklevel=4,
+            )
+            value = new_name
+        super().__setitem__(key, value)
+        if (
+            self.get("optimization") == "ladder"
+            and self["broadening_method"] != "voigt_poly"
+        ):
+            warnings.warn(
+                "`optimization='ladder'` only works with `broadening_method='voigt_poly'`. "
+                + "Using `optimization='LDM-linear'` instead.",
+                stacklevel=3,
+            )
+            super().__setitem__("optimization", "LDM-linear")
+
     def __init__(self):
         super(Parameters, self).__init__()
 
@@ -518,7 +550,7 @@ class Parameters(ConditionDict):
         self.cutoff = None  #: float: linestrength cutoff (molecule/cm)
         self.broadening_method = ""  #: str:``"voigt_poly"``, ``"convolve"``, ``"fft"``
         self.optimization = (
-            None  #: str: ``"simple"``, ``"min-RMS"``, ``"ladder"``, ``None``
+            None  #: str: ``"ladder"``, ``"LDM-linear"``, ``"LDM-min-RMS"``, ``None``
         )
         self.db_use_cached = (
             None  #: bool: use (and generate) cache files for Line Database

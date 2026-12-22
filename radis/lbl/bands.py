@@ -895,7 +895,7 @@ class BandFactory(BroadenFactory):
         optimization = self.params.optimization
 
         for i, (band, dg) in enumerate(gb):
-            if optimization in ("simple", "min-RMS"):
+            if optimization in ("LDM-linear", "LDM-min-RMS"):
                 line_profile_LDM, wL, wG, wL_dat, wG_dat = self._calc_lineshape_LDM(dg)
                 wavenumber, absorption = self._apply_lineshape_LDM(
                     dg.S.values,
@@ -948,7 +948,7 @@ class BandFactory(BroadenFactory):
 
         pb = ProgressBar(len(gb), active=self.verbose)
         for i, (band, dg) in enumerate(gb):
-            if optimization in ("simple", "min-RMS"):
+            if optimization in ("LDM-linear", "LDM-min-RMS"):
                 line_profile_LDM, wL, wG, wL_dat, wG_dat = self._calc_lineshape_LDM(dg)
                 wavenumber, absorption = self._apply_lineshape_LDM(
                     dg.S.values,

@@ -1775,7 +1775,7 @@ class BroadenFactory(BaseFactory):
             # ... broadening functions.
         elif broadening_method == "fft":
             raise NotImplementedError(
-                "FFT not implemented with `optimization=None`. Try using LDM method with `optimization='simple'`"
+                "FFT not implemented with `optimization=None`. Try using LDM method with `optimization='LDM-linear'`"
             )
         else:
             raise ValueError(
@@ -2191,7 +2191,7 @@ class BroadenFactory(BaseFactory):
         wG_dat: array    (size N)
             FWHM of all lines. Used to lookup the LDM
         optimization :
-            if ``"min-RMS"`` weights optimized by analytical minimization of the RMS-error.
+            if ``"LDM-min-RMS"`` weights optimized by analytical minimization of the RMS-error.
             Otherwise, weights equal to their relative position in the grid.
 
         Returns
@@ -2262,7 +2262,7 @@ class BroadenFactory(BaseFactory):
             li0, li1, tGi = self._get_indices(np.log(wG_dat), np.log(wG))
             mi0, mi1, tLi = self._get_indices(np.log(wL_dat), np.log(wL))
         # Next assign simple weights:
-        if optimization == "min-RMS":
+        if optimization == "LDM-min-RMS":
 
             dv = self.params.wstep
             dxvGi = dv / wG_dat
@@ -2611,7 +2611,7 @@ class BroadenFactory(BaseFactory):
             databank="hitemp",
             name="Chunksize=1e7",
             chunksize=1e7,
-            optimization = "min-RMS",
+            optimization = "LDM-min-RMS",
         )
 
         Alternatively, you can also initialize a SpectrumFactory object and
@@ -2682,7 +2682,7 @@ class BroadenFactory(BaseFactory):
                     wavenumber, abscoeff = self._apply_lineshape(
                         df.S.values, line_profile, df.shiftwav.values
                     )
-                elif optimization in ("simple", "min-RMS"):
+                elif optimization in ("LDM-linear", "LDM-min-RMS"):
                     self.reftracker.add(doi["DIT-2020"], "algorithm")
                     (
                         line_profile_LDM,
@@ -2763,7 +2763,7 @@ class BroadenFactory(BaseFactory):
                         pb.update(i)
                     pb.done()
 
-                elif optimization in ("simple", "min-RMS"):
+                elif optimization in ("LDM-linear", "LDM-min-RMS"):
 
                     self.reftracker.add(doi["DIT-2020"], "algorithm")
                     # Iterating over the chunks of the line database
@@ -2841,7 +2841,7 @@ class BroadenFactory(BaseFactory):
                 wavenumber, abscoeff = self._apply_ladder(df, "S")
                 _, emisscoeff = self._apply_ladder(df, "Ei")
 
-            elif optimization in ("simple", "min-RMS"):
+            elif optimization in ("LDM-linear", "LDM-min-RMS"):
                 self.reftracker.add(doi["DIT-2020"], "algorithm")
                 # Use LDM
 
@@ -3184,7 +3184,7 @@ class BroadenFactory(BaseFactory):
             wstep = self.params.wstep
             if self.params.optimization is not None:
                 raise ValueError(
-                    "pseudo-continuum not compatible with LDM. "
+                    "pseudo-continuum not compatible with the ladder and the LDM. "
                     + "Choose either optimization=None either pseudo_continuum_threshold=0"
                 )
 

@@ -175,7 +175,7 @@ def test_spec_generation(
         isotope="1,2",
         truncation=25,
         optimization=None,
-        # optimization="min-RMS",
+        # optimization="LDM-min-RMS",
         # pseudo_continuum_threshold=0.01,
         medium="vacuum",
         verbose=verbose,
