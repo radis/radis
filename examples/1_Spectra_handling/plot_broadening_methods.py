@@ -6,7 +6,7 @@ Performance increase of broadening_methods and LDM optimizations.
 
 Auto-download, calculate, and compare CO spectra calculated with several
 numerical approximation of the Voigt functions. We also show that the LDM
-optimization ("simple" or "min-RMS") leads to a significantly faster
+optimization ("LDM-linear" or "LDM-min-RMS") leads to a significantly faster
 computation for almost no impact on the Voigt computation.
 
 """
@@ -70,15 +70,15 @@ The calculated spectra are compared to a reference (no optimization) where the
 Voigts are calculated via numpy.convolve of a Gaussian and a Lorentzian.
 
 **Conclusions:**
-Using the 'linear' LDM optimization, it takes significantly less time to compute
+Using the 'LDM-linear' optimization, it takes significantly less time to compute
 the spectrum, whatever the broadening method employed. The relative difference is
 always smaller than diff/ref < 1e-6. This difference can be improved by
-changing from 'LDM = linear' to 'LDM = min-RMS' for a small cost in time.
+changing from 'LDM-linear' to 'LDM-min-RMS' for a small cost in time.
 """
 s_ref = s_conv
 LDM_dic = {}
 for method in ["convolve", "voigt_poly", "fft"]:
-    for LDM in ["simple", "min-RMS"]:
+    for LDM in ["LDM-linear", "LDM-min-RMS"]:
         conditions["optimization"] = LDM
         conditions["broadening_method"] = method
         if method == "fft":
@@ -105,7 +105,7 @@ while the residual versus the reference decreases exponentially.
 
 For any broadening method, a residual of diff/ref < 1e-6 is reachable with
 both LDM methods, with computation times from 0.1 to 2 seconds. This is much
-faster than 'LDM = None' with 'broadening_method = convolve', which takes
+faster than 'optimization = None' with 'broadening_method = convolve', which takes
 about 20 seconds.
 
 Note that the 'fft' method does not use truncation which explains the differences in the sides of the CO spectrum.
@@ -119,7 +119,7 @@ from radis import get_residual
 
 # Prepare the parameter grid for progress bar
 trunc_values0 = [0.05, 0.1, 0.5, 1, 2, 3, 4, 5, 7]
-LDM_values = [None, "simple", "min-RMS"]
+LDM_values = [None, "LDM-linear", "LDM-min-RMS"]
 method_values = ["convolve", "voigt_poly"]
 
 conditions["verbose"] = False
@@ -157,7 +157,7 @@ for LDM in LDM_values:
         }
 
 ## Add fft method (no truncation)
-for LDM in ["simple", "min-RMS"]:
+for LDM in ["LDM-linear", "LDM-min-RMS"]:
     conditions["truncation"] = None
     conditions["optimization"] = LDM
     conditions["broadening_method"] = "fft"
@@ -172,7 +172,7 @@ for LDM in ["simple", "min-RMS"]:
     }
     progress.update(1)
 
-linestyles = {None: ":", "simple": "-", "min-RMS": "--"}
+linestyles = {None: ":", "LDM-linear": "-", "LDM-min-RMS": "--"}
 colors = {"convolve": "k", "voigt_poly": "r", "fft": "b"}
 
 plt.figure("Time")

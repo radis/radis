@@ -120,7 +120,7 @@ def test_compare_torch_CO2(
         # pseudo_continuum_threshold=0.01, # use pseudo-continuum, no LDM. Note : 56s on 20/08.
         # optimization=None,
         pseudo_continuum_threshold=0,  # use LDM, no pseudo-continuum. Note : 84s on 20/08
-        optimization="min-RMS",
+        optimization="LDM-min-RMS",
         verbose=False,
     )
     sf.warnings["MissingSelfBroadeningWarning"] = "ignore"

@@ -1775,7 +1775,7 @@ class BroadenFactory(BaseFactory):
             # ... broadening functions.
         elif broadening_method == "fft":
             raise NotImplementedError(
-                "FFT not implemented with `optimization=None`. Try using LDM method with `optimization='simple'`"
+                "FFT not implemented with `optimization=None`. Try using LDM method with `optimization='LDM-linear'`"
             )
         else:
             raise ValueError(
@@ -2191,7 +2191,7 @@ class BroadenFactory(BaseFactory):
         wG_dat: array    (size N)
             FWHM of all lines. Used to lookup the LDM
         optimization :
-            if ``"min-RMS"`` weights optimized by analytical minimization of the RMS-error.
+            if ``"LDM-min-RMS"`` weights optimized by analytical minimization of the RMS-error.
             Otherwise, weights equal to their relative position in the grid.
 
         Returns
@@ -2262,7 +2262,7 @@ class BroadenFactory(BaseFactory):
             li0, li1, tGi = self._get_indices(np.log(wG_dat), np.log(wG))
             mi0, mi1, tLi = self._get_indices(np.log(wL_dat), np.log(wL))
         # Next assign simple weights:
-        if optimization == "min-RMS":
+        if optimization == "LDM-min-RMS":
 
             dv = self.params.wstep
             dxvGi = dv / wG_dat
@@ -2538,6 +2538,50 @@ class BroadenFactory(BaseFactory):
 
         return wavenumber, sumoflines
 
+    def _apply_ladder(self, df, intensity):
+        """Sum lines with ``optimization="ladder"``
+
+        Written by AI [Claude Opus 5.6]
+
+        Parameters
+        ----------
+        df: DataFrame
+            lines, with ``shiftwav``, ``hwhm_lorentz``, ``hwhm_gauss``
+        intensity: str
+            column to apply the lineshape to: ``"S"`` for absorption, ``"Ei"`` for emission
+
+        Returns
+        -------
+        wavenumber, sumoflines: arrays, on the output wavenumbers
+
+        See Also
+        --------
+        :py:func:`~radis.lbl.ladder.sum_lines`
+        """
+        from radis.lbl.ladder import sum_lines
+
+        self.profiler.start("ladder_sum_lines", 3)
+
+        # Sum all lines on the calculation grid. It is larger than the output grid if there
+        # are neighbour lines
+        sumoflines_calc = sum_lines(
+            position=df["shiftwav"].to_numpy(),
+            intensity=df[intensity].to_numpy(),
+            gamma_L=df["hwhm_lorentz"].to_numpy(),
+            gamma_G=df["hwhm_gauss"].to_numpy(),
+            start=self.wavenumber_calc[0],
+            h=self.params.wstep,
+            S=len(self.wavenumber_calc),
+            trunc=self.params.truncation,  # None: lines are not cut
+        )
+
+        # Keep only the output grid
+        first, last = self.woutrange
+        sumoflines = sumoflines_calc[first:last]
+
+        self.profiler.stop("ladder_sum_lines", "Summed lines on the ladder of grids")
+        return self.wavenumber, sumoflines
+
     def _broaden_lines(self, df):
         """Divide over chunks not to process to many lines in memory at the
         same time (note that this is not where the parallelisation is done: all
@@ -2567,7 +2611,7 @@ class BroadenFactory(BaseFactory):
             databank="hitemp",
             name="Chunksize=1e7",
             chunksize=1e7,
-            optimization = "min-RMS",
+            optimization = "LDM-min-RMS",
         )
 
         Alternatively, you can also initialize a SpectrumFactory object and
@@ -2617,6 +2661,11 @@ class BroadenFactory(BaseFactory):
         ):
             self.misc.zero_padding = len(self.wavenumber_calc)
 
+        if optimization == "ladder":
+            # no chunks: memory does not scale as lines * wavepoints
+            self.reftracker.add(doi["DIT-2020"], "algorithm")
+            return self._apply_ladder(df, "S")
+
         try:
             if chunksize is None:
                 # Deal with all lines directly (usually faster)
@@ -2633,7 +2682,7 @@ class BroadenFactory(BaseFactory):
                     wavenumber, abscoeff = self._apply_lineshape(
                         df.S.values, line_profile, df.shiftwav.values
                     )
-                elif optimization in ("simple", "min-RMS"):
+                elif optimization in ("LDM-linear", "LDM-min-RMS"):
                     self.reftracker.add(doi["DIT-2020"], "algorithm")
                     (
                         line_profile_LDM,
@@ -2714,7 +2763,7 @@ class BroadenFactory(BaseFactory):
                         pb.update(i)
                     pb.done()
 
-                elif optimization in ("simple", "min-RMS"):
+                elif optimization in ("LDM-linear", "LDM-min-RMS"):
 
                     self.reftracker.add(doi["DIT-2020"], "algorithm")
                     # Iterating over the chunks of the line database
@@ -2787,7 +2836,12 @@ class BroadenFactory(BaseFactory):
         optimization = self.params.optimization
 
         try:
-            if optimization in ("simple", "min-RMS"):
+            if optimization == "ladder":
+                self.reftracker.add(doi["DIT-2020"], "algorithm")
+                wavenumber, abscoeff = self._apply_ladder(df, "S")
+                _, emisscoeff = self._apply_ladder(df, "Ei")
+
+            elif optimization in ("LDM-linear", "LDM-min-RMS"):
                 self.reftracker.add(doi["DIT-2020"], "algorithm")
                 # Use LDM
 
@@ -3130,7 +3184,7 @@ class BroadenFactory(BaseFactory):
             wstep = self.params.wstep
             if self.params.optimization is not None:
                 raise ValueError(
-                    "pseudo-continuum not compatible with LDM. "
+                    "pseudo-continuum not compatible with the ladder and the LDM. "
                     + "Choose either optimization=None either pseudo_continuum_threshold=0"
                 )
 

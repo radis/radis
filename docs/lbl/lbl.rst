@@ -554,6 +554,8 @@ Additional strategies (deactivated by default):
   (see arguments of :py:meth:`~radis.lbl.factory.SpectrumFactory.eq_spectrum`)
 
 
+.. _label_lbl_lineshape_optimizations:
+
 Lineshape optimizations
 -----------------------
 
@@ -575,7 +577,23 @@ to calculate the lineshapes efficiently.
   database becomes the performance bottleneck.
   Parameters: :py:attr:`~radis.lbl.loader.Parameters.ldm_res_L`,
   :py:attr:`~radis.lbl.loader.Parameters.ldm_res_G`.
-  (this is the default strategy implemented in RADIS). Learn more in [Spectral-Synthesis-Algorithm]_
+  Use ``optimization="LDM-linear"`` or ``optimization="LDM-min-RMS"`` (before: ``"simple"`` and ``"min-RMS"``).
+  Learn more in [Spectral-Synthesis-Algorithm]_
+
+- *ladder* : line centers are calculated on a fine grid, and line wings on coarser and coarser grids.
+  Lines are calculated one by one if there are few of them, or with shared kernels if there are many.
+  This is the default strategy implemented in RADIS (``optimization="ladder"``). It only works with
+  ``broadening_method="voigt_poly"``: RADIS uses the LDM with other broadening methods, and on GPU.
+  Learn more in :py:mod:`radis.lbl.ladder`.
+
+  .. figure:: ladder_steps.png
+      :alt: Diagram of the 6 steps of the ladder. 1: make groups of lines with similar Gauss widths. 2: choose the
+          grids and split line shapes between them. 3: for each grid, choose the faster of 4a and 4b. 4a: add lines
+          one by one. 4b: compute shared kernels, heights of lines and stick spectra, then convolve. 5: interpolate
+          from the coarsest grid to the finest. 6: output.
+
+      Steps of ``optimization="ladder"``. The same numbers are used in the code, see :py:mod:`radis.lbl.ladder`.
+      Figure from the RADIS paper, in preparation (2027).
 
 - *broadening width* : lineshapes are calculated on a reduced spectral range because the
   Voigt computation times scale linearly with that parameter.

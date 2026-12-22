@@ -748,6 +748,13 @@ def _fix_format(file, sload):
         del sload["conditions"]["broadening_max_width"]
         fixed = True
 
+    # Names of optimization were changed. No need to save the file again
+    from radis.lbl.loader import OLD_OPTIMIZATION_NAMES
+
+    optimization = sload["conditions"].get("optimization")
+    if optimization in OLD_OPTIMIZATION_NAMES:
+        sload["conditions"]["optimization"] = OLD_OPTIMIZATION_NAMES[optimization]
+
     # Fix all path names (if / are stored it screws up the JSON loading)
     # -----------------
     def fix_path(key):
