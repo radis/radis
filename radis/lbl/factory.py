@@ -289,6 +289,14 @@ class SpectrumFactory(BandFactory):
         Refer to [Spectral-Synthesis-Algorithm]_ for more explanation on the LDM method for lineshape interpolation.
 
         By default, ``optimization="simple"`` and ``broadening_method="voigt_poly"``.
+    chi_correction : bool
+        Enable the high-pressure CO2 pseudo-Lorentzian line-shape correction
+        for the 4.3 µm band. Applies to CO2 with LDM optimization and either
+        ``broadening_method="voigt_poly"`` or ``"convolve"``. Default ``False``.
+    xi_factor : float or None
+        Optional exponent for the CO2 correction. If ``None`` (default), the
+        exponent is calculated from the pressure, temperature and CO2 mole
+        fraction for each spectrum calculation.
     warnings: bool, or one of ``['warn', 'error', 'ignore']``, dict
         If one of ``['warn', 'error', 'ignore']``, set the default behaviour
         for all warnings. Can also be a dictionary to set specific warnings only.
@@ -458,6 +466,8 @@ class SpectrumFactory(BandFactory):
         potential_lowering=None,
         pfsource="default",
         parallel=True,
+        chi_correction=False,
+        xi_factor=None,
         **kwargs,
     ):
 
@@ -696,6 +706,8 @@ class SpectrumFactory(BandFactory):
         self.params.broadening_method = broadening_method
         self.params.optimization = optimization
         self.params.folding_thresh = folding_thresh
+        self.params.chi_correction = chi_correction
+        self.params.xi_factor = xi_factor
         self.misc.zero_padding = zero_padding
         self.params.lbfunc = lbfunc
 

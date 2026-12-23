@@ -954,6 +954,31 @@ def _whiting_jit(w_centered, wl, wv):
     return lineshape
 
 
+def get_xiFactor(pressure_bar, mole_fraction, Tgas, Tref):
+    """Calculate the high-pressure CO2 pseudo-Lorentzian exponent.
+
+    Based on Westlye et al. (2022), *Evaluation of spectral radiative
+    properties of gases in high-pressure combustion*, Journal of Quantitative
+    Spectroscopy and Radiative Transfer, 280, 108089.
+
+    Pressure is in bar and temperatures are in K.
+    """
+    if pressure_bar < 1.0:
+        return 2.0
+
+    pressure_ref = 1.0
+    empirical_constant_1 = 3.10  # Westlye et al. value: 3.66
+    empirical_constant_2 = 0.23
+
+    aP = np.exp(1 - pressure_ref / pressure_bar**0.1) - 1.0
+    bT = empirical_constant_1 * (Tref / Tgas) ** empirical_constant_2
+
+    # Equations (7) and (8) for pure and dilute CO2, respectively.
+    if mole_fraction < 0.25:
+        return max(2.0, 2 + aP * bT * (1.0 - mole_fraction))
+    return max(2.0, 2 + aP * bT)
+
+
 # %% Tools
 
 
@@ -1858,6 +1883,9 @@ class BroadenFactory(BaseFactory):
 
         line_profile_LDM = {}
         broadening_method = self.params.broadening_method
+        apply_chi_correction = (
+            self.params.chi_correction and self.input.species == "CO2"
+        )
         if broadening_method == "voigt_poly":
             jit = False  # not enough lines to make the just-in-time FORTRAN compilation useful
             wbroad_centered = self.wbroad_centered
@@ -1871,6 +1899,10 @@ class BroadenFactory(BaseFactory):
                     lineshape = voigt_lineshape(
                         wbroad_centered, wL[m] / 2, wV_ij / 2, jit=jit
                     )  # FWHM > HWHM
+                    if apply_chi_correction:
+                        lineshape *= self._add_CO2_chiCorrection(
+                            self.input.species, wbroad_centered, wV_ij / 2
+                        )
                     line_profile_LDM[l][m] = lineshape
 
         elif broadening_method == "convolve":
@@ -1890,6 +1922,10 @@ class BroadenFactory(BaseFactory):
                 for m in range(len(wL)):
                     lineshape = np.convolve(IL[m], IG[l], mode="same")
                     lineshape /= trapezoid(lineshape, x=wbroad_centered)
+                    if apply_chi_correction:
+                        lineshape *= self._add_CO2_chiCorrection(
+                            self.input.species, wbroad_centered, wL[m] / 2
+                        )
                     line_profile_LDM[l][m] = lineshape
 
         elif broadening_method == "fft":
@@ -3250,6 +3286,31 @@ class BroadenFactory(BaseFactory):
         if k_continuum is not None:
             abscoeff_v += k_continuum
         return abscoeff_v
+
+    def _add_CO2_chiCorrection(self, molecule, w_centered, gamma_v):
+        """Return the high-pressure CO2 line-shape correction for the 4.3 µm band.
+
+        The ratio of the pseudo-Lorentzian profile (Westlye et al., 2022,
+        equations (5) and (6)) to the Lorentzian profile is applied to the
+        standard RADIS line shape. ``gamma_v`` is the appropriate Voigt or
+        Lorentzian half-width.
+        """
+        if molecule != "CO2":
+            raise NotImplementedError("Chi correction is only implemented for CO2.")
+
+        xi_factor = self.params.xi_factor
+        if xi_factor is None:
+            # Recalculate when a factory is reused at different gas conditions.
+            xi_factor = get_xiFactor(
+                self.input.pressure,
+                self.input.mole_fraction,
+                self.input.Tgas,
+                self.input.Tref,
+            )
+
+        alpha_xi = xi_factor * np.sin(np.pi / xi_factor) / (2 * np.pi * gamma_v)
+        pseudo_lorentzian = alpha_xi / (1 + np.abs(w_centered / gamma_v) ** xi_factor)
+        return pseudo_lorentzian / lorentzian_lineshape(w_centered, gamma_v)
 
 
 def project_lines_on_grid(df, wavenumber, wstep, dataframe_type="pandas"):
