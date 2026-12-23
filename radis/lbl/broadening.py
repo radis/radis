@@ -1664,6 +1664,9 @@ class BroadenFactory(BaseFactory):
         
         line_profile_LDM = {}
         broadening_method = self.params.broadening_method
+        apply_chi_correction = (
+            self.params.chi_correction and self.input.molecule == "CO2"
+        )
         if broadening_method == "voigt":
             jit = False  # not enough lines to make the just-in-time FORTRAN compilation useful
             wbroad_centered = self.wbroad_centered
@@ -1678,8 +1681,10 @@ class BroadenFactory(BaseFactory):
                         wbroad_centered, wL[m] / 2, wV_ij / 2, jit=jit
                     )  # FWHM > HWHM
                    
-                    if self.params.chi_correction == True:
-                        lineshape *= self._add_CO2_chiCorrection(self.input.molecule, wbroad_centered, wV_ij / 2) # CO2 chi-correction 
+                    if apply_chi_correction:
+                        lineshape *= self._add_CO2_chiCorrection(
+                            self.input.molecule, wbroad_centered, wV_ij / 2
+                        )
                             
                     line_profile_LDM[l][m] = lineshape
                     
@@ -1702,8 +1707,10 @@ class BroadenFactory(BaseFactory):
                     lineshape = np.convolve(IL[m], IG[l], mode="same")
                     lineshape /= np.trapz(lineshape, x=wbroad_centered)
                     
-                    if self.params.chi_correction == True:
-                        lineshape *= self._add_CO2_chiCorrection(self.input.molecule, wbroad_centered, wL[m] / 2)
+                    if apply_chi_correction:
+                        lineshape *= self._add_CO2_chiCorrection(
+                            self.input.molecule, wbroad_centered, wL[m] / 2
+                        )
                     
                     line_profile_LDM[l][m] = lineshape
                     

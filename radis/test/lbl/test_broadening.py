@@ -13,6 +13,8 @@ We're looking at CO(0->1) line 'R1' at 2150.86 cm-1
 from os.path import dirname, join
 
 import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
 import pytest
 from numpy import isclose
 
@@ -362,6 +364,41 @@ def test_broadening_LDM(verbose=True, plot=False, *args, **kwargs):
 
     assert res < 1.2e-5
     assert res_voigt < 1e-5
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("broadening_method", ["voigt", "convolve"])
+@pytest.mark.parametrize("molecule", ["CO", "CO2"])
+def test_chi_correction_only_for_co2(broadening_method, molecule):
+    """Enabling the CO2 correction must preserve other molecules' profiles."""
+    sf = SpectrumFactory(
+        wavenum_min=2300,
+        wavenum_max=2301,
+        molecule=molecule,
+        pressure=10,
+        broadening_method=broadening_method,
+        chi_correction=False,
+        xi_factor=3.0,
+        verbose=False,
+    )
+    sf.input.Tgas = 1000
+    sf.wbroad_centered = np.linspace(-5, 5, 1001)
+    df = pd.DataFrame({"hwhm_lorentz": [0.1], "hwhm_gauss": [0.01]})
+    sf._reset_profiler(0)
+    sf.profiler.start("spectrum_calculation", 1)
+    sf.profiler.start("spectrum_calc_before_obj", 2)
+
+    uncorrected, *_ = sf._calc_lineshape_LDM(df)
+    sf.params.chi_correction = True
+    corrected, *_ = sf._calc_lineshape_LDM(df)
+
+    for l, profiles in uncorrected.items():
+        for m, profile in profiles.items():
+            if molecule == "CO2":
+                assert corrected[l][m][0] < profile[0]
+                assert corrected[l][m][-1] < profile[-1]
+            else:
+                np.testing.assert_array_equal(corrected[l][m], profile)
 
 
 @pytest.mark.fast
