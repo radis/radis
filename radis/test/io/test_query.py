@@ -2,7 +2,7 @@
 """
 Test query functions
 
--------------------------------------------------------------------------------
+
 
 """
 
@@ -10,7 +10,15 @@ from os.path import exists, join
 
 import pytest
 
+from radis.misc.utils import NotInstalled, not_installed_vaex_args
 from radis.misc.warning import DeprecatedFileWarning
+
+try:
+    import vaex
+except ImportError:
+    vaex = NotInstalled(*not_installed_vaex_args)
+
+# pytestmark = pytest.mark.random_order(disabled=True)
 
 
 # ignored by pytest with argument -m "not needs_connection"
@@ -19,12 +27,10 @@ def test_fetch_astroquery(verbose=True, *args, **kwargs):
     """Test astroquery"""
     from radis.io.query import fetch_astroquery
 
-    df = fetch_astroquery("CO2", 1, 2200, 2400, verbose=verbose, cache=False)
+    df = fetch_astroquery("CO", 1, 2200, 2400, verbose=verbose, cache=False)
 
-    assert df.iloc[0].id == 2
+    assert df.iloc[0].id == 5
     assert df.iloc[0].iso == 1
-
-    return
 
 
 # ignored by pytest with argument -m "not needs_connection"
@@ -38,8 +44,6 @@ def test_fetch_astroquery_empty(verbose=True, *args, **kwargs):
     )  # 200-400 nm
 
     assert len(df) == 0
-
-    return
 
 
 # ignored by pytest with argument -m "not needs_connection"
@@ -56,7 +60,7 @@ def test_fetch_astroquery_cache(verbose=True, *args, **kwargs):
     from radis.io.query import CACHE_FILE_NAME, fetch_astroquery
 
     df = fetch_astroquery(
-        "CO2",
+        "CO",
         1,
         2200,
         2400,
@@ -69,7 +73,7 @@ def test_fetch_astroquery_cache(verbose=True, *args, **kwargs):
         join(
             Hitran.cache_location,
             CACHE_FILE_NAME.format(
-                **{"molecule": "CO2", "isotope": 1, "wmin": 2200, "wmax": 2400}
+                **{"molecule": "CO", "isotope": 1, "wmin": 2200, "wmax": 2400}
             ),
         )
     )
@@ -77,7 +81,7 @@ def test_fetch_astroquery_cache(verbose=True, *args, **kwargs):
     # Try to load with different metadata: expect a DeprecatedFileError
     with pytest.raises(DeprecatedFileWarning):
         df2 = fetch_astroquery(
-            "CO2",
+            "CO",
             1,
             2200,
             2400,
@@ -87,7 +91,7 @@ def test_fetch_astroquery_cache(verbose=True, *args, **kwargs):
         )
     # Try to load with correct metadata. Expect to work and return the dataframe
     df2 = fetch_astroquery(
-        "CO2",
+        "CO",
         1,
         2200,
         2400,
@@ -95,8 +99,6 @@ def test_fetch_astroquery_cache(verbose=True, *args, **kwargs):
         cache="force",  # force load of cache file
     )
     assert (df == df2).all().all()
-
-    return
 
 
 # ignored by pytest with argument -m "not needs_connection"
@@ -115,7 +117,7 @@ def test_fetch_hitran_CO_pytables(*args, **kwargs):
 
     assert len(df) == 5381
     assert df.wav.min() == 3.40191
-    assert df.wav.max() == 14477.377142
+    assert df.wav.max() == 14477.377153
 
 
 # TODO : clean database on each new pytest run ?
@@ -123,6 +125,7 @@ def test_fetch_hitran_CO_pytables(*args, **kwargs):
 
 # ignored by pytest with argument -m "not needs_connection"
 @pytest.mark.needs_connection
+@pytest.mark.skipif(isinstance(vaex, NotInstalled), reason="Vaex not available")
 def test_fetch_hitran_CO_vaex(*args, **kwargs):
 
     from radis.io.hitran import fetch_hitran
@@ -137,7 +140,7 @@ def test_fetch_hitran_CO_vaex(*args, **kwargs):
 
     assert len(df) == 5381
     assert df.wav.min() == 3.40191
-    assert df.wav.max() == 14477.377142
+    assert df.wav.max() == 14477.377153
 
 
 # ignored by pytest with argument -m "not needs_connection"
@@ -148,9 +151,21 @@ def test_fetch_hitran(*args, **kwargs):
 
     df = fetch_hitran("CO")
 
+    assert set(df["iso"]) == {1, 2, 3, 4, 5, 6}
     assert len(df) == 5381
     assert df.wav.min() == 3.40191
-    assert df.wav.max() == 14477.377142
+    assert df.wav.max() == 14477.377153
+
+
+def test_hitran_isotopologues(*args, **kwargs):
+    """Isotopologues to download are the ones HITRAN actually has, capped at 9"""
+
+    from radis.api.hitranapi import get_hitran_isotopologues
+
+    assert get_hitran_isotopologues("CO") == [1, 2, 3, 4, 5, 6]
+    assert get_hitran_isotopologues("H2O") == [1, 2, 3, 4, 5, 6, 7]
+    # CO2 has 12 isotopologues; only the first 9 are downloaded
+    assert get_hitran_isotopologues("CO2") == list(range(1, 10))
 
 
 @pytest.mark.needs_connection
@@ -159,11 +174,11 @@ def test_calc_hitran_spectrum(verbose=True, plot=False, *args, **kwargs):
     Test full range & partial loading of CO spectrum
     """
 
-    from radis import test_spectrum
+    from radis import spectrum_test
 
-    # The main thing here is to make sure the two function calls work :
-    s = test_spectrum(databank=("hitran", "full"), name="full range", verbose=verbose)
-    s2 = test_spectrum(
+    # The main thing here is to make sure the two function calls work:
+    s = spectrum_test(databank=("hitran", "full"), name="full range", verbose=verbose)
+    s2 = spectrum_test(
         databank=("hitran", "range"), name="partial range", verbose=verbose
     )
 
@@ -184,18 +199,62 @@ def test_calc_hitran_spectrum(verbose=True, plot=False, *args, **kwargs):
     return
 
 
+@pytest.mark.needs_connection
+@pytest.mark.skipif(isinstance(vaex, NotInstalled), reason="Vaex not available")
+def test_pytable_vs_vaex(verbose=True):
+    import numpy as np
+    from astropy import units as u
+
+    from radis import SpectrumFactory
+
+    conditions = {
+        "wmin": 2116 / u.cm,
+        "wmax": 2123 / u.cm,
+        "molecule": "CO",
+        "isotope": "2",
+        "pressure": 1.01325,  # bar
+        "mole_fraction": 0.1,
+        "path_length": 1,  # cm
+        "broadening_method": "fft",
+        "verbose": verbose,
+    }
+    Tgas = 1000
+    sf_exo_pytables = SpectrumFactory(**conditions)
+    sf_exo_pytables.fetch_databank(
+        "exomol",
+        database="Li2015",
+        memory_mapping_engine="pytables",
+        db_use_cached="regen",
+    )
+    s_exo_pytables = sf_exo_pytables.eq_spectrum(Tgas=Tgas * u.K, path_length=1 * u.cm)
+
+    sf_exo_vaex = SpectrumFactory(**conditions)
+    sf_exo_vaex.fetch_databank(
+        "exomol", database="Li2015", memory_mapping_engine="vaex", db_use_cached="regen"
+    )
+    s_exo_vaex = sf_exo_vaex.eq_spectrum(Tgas=Tgas * u.K, path_length=1 * u.cm)
+
+    for key in ["Tdpair", "airbrd", "selbrd", "selbrd_Tdpair"]:
+        assert (sf_exo_vaex.df0[key] == sf_exo_pytables.df0[key]).all()
+
+    assert np.isclose(
+        s_exo_vaex.get_integral("abscoeff"),
+        s_exo_pytables.get_integral("abscoeff"),
+    )  # s_exo_vaex.get_integral("abscoeff") - s_exo_pytables.get_integral("abscoeff") = 0.0
+
+
 def _run_testcases(verbose=True, *args, **kwargs):
 
     test_fetch_astroquery(verbose=verbose, *args, **kwargs)
-    test_fetch_astroquery_empty(verbose=verbose, *args, **kwargs)
-    test_fetch_astroquery_cache(verbose=verbose, *args, **kwargs)
-    test_fetch_hitran_CO_pytables(*args, **kwargs)
-    test_fetch_hitran_CO_vaex(*args, **kwargs)
-    test_fetch_hitran(*args, **kwargs)
+    # test_fetch_astroquery_empty(verbose=verbose, *args, **kwargs)
+    # test_fetch_astroquery_cache(verbose=verbose, *args, **kwargs)
+    # test_fetch_hitran_CO_pytables(*args, **kwargs)
+    # test_fetch_hitran_CO_vaex(*args, **kwargs)
+    # test_fetch_hitran(*args, **kwargs)
     test_calc_hitran_spectrum(*args, **kwargs)
-
-    return True
+    # test_pytable_vs_vaex(verbose=verbose)
 
 
 if __name__ == "__main__":
-    print("test_query.py: ", _run_testcases(verbose=True))
+    # test_fetch_hitran()
+    print("test_query.py: ", _run_testcases(verbose=True, plot=True))

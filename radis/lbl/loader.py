@@ -41,8 +41,8 @@ Notes
 RADIS includes automatic rebuilding of Deprecated cache files + a global variable
 to force regenerating them after a given version. See ``"OLDEST_COMPATIBLE_VERSION"``
 key in :py:attr:`radis.config`
--------------------------------------------------------------------------------
 """
+
 # TODO: on use_cache functions, make a 'clean' / 'reset' option to delete / regenerate
 # cache files
 
@@ -60,10 +60,12 @@ import pandas as pd
 
 from radis import config
 from radis.api.cdsdapi import cdsd2df
+from radis.api.dbmanager import get_auto_MEMORY_MAPPING_ENGINE
+from radis.api.geisaapi import add_geisa_local_quanta, gei2df
 from radis.api.hdf5 import hdf2df
 from radis.api.hitranapi import hit2df, parse_global_quanta, parse_local_quanta
 from radis.api.tools import drop_object_format_columns, replace_PQR_with_m101
-from radis.db.classes import get_molecule
+from radis.db.classes import get_molecule, is_atom, is_neutral, to_conventional_name
 from radis.db.molecules import getMolecule
 from radis.db.molparam import MOLPARAMS_EXTRA_PATH, MolParams
 from radis.db.references import doi
@@ -71,9 +73,14 @@ from radis.io.exomol import fetch_exomol
 from radis.io.geisa import fetch_geisa
 from radis.io.hitemp import fetch_hitemp
 from radis.io.hitran import fetch_hitran
+from radis.io.kurucz import fetch_kurucz
+from radis.io.nist import fetch_nist
 from radis.io.query import fetch_astroquery
 from radis.levels.partfunc import (
     PartFunc_Dunham,
+    PartFuncBarklem,
+    PartFuncKurucz,
+    PartFuncNIST,
     PartFuncTIPS,
     RovibParFuncCalculator,
     RovibParFuncTabulator,
@@ -86,7 +93,7 @@ from radis.misc.debug import printdbg
 from radis.misc.log import printwarn
 from radis.misc.printer import printg
 from radis.misc.profiler import Profiler
-from radis.misc.utils import get_files_from_regex
+from radis.misc.utils import Default, get_files_from_regex
 from radis.misc.warning import (
     EmptyDatabaseError,
     IrrelevantFileWarning,
@@ -97,6 +104,13 @@ from radis.phys.convert import cm2nm
 from radis.tools.database import SpecDatabase
 from radis.tools.track_ref import RefTracker
 
+from ..misc.utils import NotInstalled, not_installed_vaex_args
+
+try:
+    import vaex
+except ImportError:
+    vaex = NotInstalled(*not_installed_vaex_args)
+
 KNOWN_DBFORMAT = [
     "hitran",
     "hitemp",
@@ -105,6 +119,7 @@ KNOWN_DBFORMAT = [
     "hitemp-radisdb",
     "hdf5-radisdb",
     "geisa",
+    "exomol-radisdb",
 ]
 """list: Known formats for Line Databases:
 
@@ -162,6 +177,7 @@ drop_auto_columns_for_dbformat = {
     "hdf5-radisdb": [],
     "hitemp-radisdb": [],
     "geisa": [],
+    "exomol-radisdb": [],
 }
 """ dict: drop these columns if using ``drop_columns='auto'`` in load_databank
 Based on the value of ``dbformat=``, some of these columns won't be used.
@@ -266,7 +282,7 @@ assert compare_lists(drop_auto_columns_for_levelsfmt, KNOWN_LVLFORMAT) == 1
 class ConditionDict(dict):
     """A class to hold Spectrum calculation input conditions
     (:py:class:`~radis.lbl.loader.Input`), computation parameters
-    (:py:class:`~radis.lbl.loader.Parameters`), or miscalleneous parameters
+    (:py:class:`~radis.lbl.loader.Parameters`), or miscellaneous parameters
     (:py:class:`~radis.lbl.loader.MiscParams`).
     Works like a dict except you can also access attribute with::
         v = a.key   # equivalent to v = a[key]
@@ -276,7 +292,7 @@ class ConditionDict(dict):
     -----
     for developers:
     Parameters and Input could also have simply derived from the (object) class,
-    but it may have missed some convenients functions implemented for dict.
+    but it may have missed some convenient functions implemented for dict.
     For instance, how to be picked / unpickled.
 
     See Also
@@ -360,6 +376,7 @@ class ConditionDict(dict):
 # - MiscParams: other, purely descriptive parameters, stored in Spectra, but not used
 #               when comparing Spectra to precomputed one in SpecDatabases
 
+
 # class Input(object):
 class Input(ConditionDict):
     """Holds Spectrum calculation input conditions, under the attribute
@@ -386,7 +403,7 @@ class Input(ConditionDict):
         "molecule",
         "overpopulation",
         "path_length",
-        "pressure_mbar",
+        "pressure",
         "rot_distribution",
         "self_absorption",
         "state",
@@ -395,31 +412,40 @@ class Input(ConditionDict):
         "wavelength_min",
         "wavenum_max",
         "wavenum_min",
+        "species",
+        "isatom",
+        "isneutral",
+        "potential_lowering",
+        "Telec",
+        "pfsource",
     ]
 
     def __init__(self):
         super(Input, self).__init__()
 
-        self.Tgas = None  #: float: gas (translational) temperature. Overwritten by SpectrumFactory.eq/noneq_spectrum
-        self.Tref = None  #: float: reference temperature for line database.
-        self.Tvib = None  #: float: vibrational temperature. Overwritten by SpectrumFactory.eq/noneq_spectrum
-        self.Trot = None  #: float: rotational temperature. Overwritten by SpectrumFactory.eq/noneq_spectrum
-        self.isotope = None  #: str: isotope list. Can be '1,2,3', etc. or 'all'
-        self.mole_fraction = None  #: float: mole fraction
-        self.molecule = None  #: str: molecule
-        self.overpopulation = None  #: dict: overpopulation
-        self.path_length = None  #: float: path length (cm)
-        self.pressure_mbar = 1013.25  #: float: pressure (mbar)
-        self.rot_distribution = "boltzmann"  #: str: rotational levels distribution
-        self.self_absorption = (
-            True  #: bool: self absorption (if True, not optically thin)
-        )
-        self.state = None  #: str: electronic state
-        self.vib_distribution = (
-            "boltzmann"  #: str: vibrational levels distribution (boltzmann, treanor)
-        )
-        self.wavenum_max = None  #: str: wavenumber max (cm-1)
-        self.wavenum_min = None  #: str: wavenumber min (cm-1)
+        # let subclasses define values for these instead of setting defaults:
+
+        # self.Tgas = None  #: float: gas (translational) temperature. Overwritten by SpectrumFactory.eq/noneq_spectrum
+        # self.Tref = None  #: float: reference temperature for line database.
+        # # self.Tvib = None  #: float: vibrational temperature. Overwritten by SpectrumFactory.eq/noneq_spectrum
+        # # self.Trot = None  #: float: rotational temperature. Overwritten by SpectrumFactory.eq/noneq_spectrum
+        # self.isotope = None  #: str: isotope list. Can be '1,2,3', etc. or 'all'
+        # self.mole_fraction = None  #: float: mole fraction
+        # self.molecule = None  #: str: molecule
+        # self.overpopulation = None  #: dict: overpopulation
+        # self.path_length = None  #: float: path length (cm)
+        # self.pressure = 1.01325  #: float: pressure (bar)
+        # #self.rot_distribution = "boltzmann"  #: str: rotational levels distribution
+        # self.self_absorption = (
+        #     True  #: bool: self absorption (if True, not optically thin)
+        # )
+        # self.state = None  #: str: electronic state
+        # # self.vib_distribution = (
+        # #     "boltzmann"  #: str: vibrational levels distribution (boltzmann, treanor)
+        # # )
+        # self.wavenum_max = None  #: str: wavenumber max (cm-1)
+        # self.wavenum_min = None  #: str: wavenumber min (cm-1)
+        # self.species = None
 
 
 # TO-DO: these error estimations are horribly outdated...
@@ -469,7 +495,6 @@ class Parameters(ConditionDict):
         "levelsfmt",
         "lvl_use_cached",
         "optimization",
-        "parfuncfmt",
         "parfuncpath",
         "parsum_mode",
         "pseudo_continuum_threshold",
@@ -481,8 +506,9 @@ class Parameters(ConditionDict):
         "waveunit",
         "wstep",
         "diluent",
+        "lbfunc",
         "chi_correction",
-        "xi_factor", 
+        "xi_factor",
     ]
 
     def __init__(self):
@@ -492,7 +518,7 @@ class Parameters(ConditionDict):
         self.truncation = None  #: float: cutoff for half-width lineshape calculation (cm-1). Overwritten by SpectrumFactory
         self.neighbour_lines = None  #: float: extra range (cm-1) on each side of the spectrum to account for neighbouring lines. Overwritten by SpectrumFactory
         self.cutoff = None  #: float: linestrength cutoff (molecule/cm)
-        self.broadening_method = ""  #: str:``"voigt"``, ``"convolve"``, ``"fft"``
+        self.broadening_method = ""  #: str:``"voigt_poly"``, ``"convolve"``, ``"fft"``
         self.optimization = None  #: str: ``"simple"``, ``"min-RMS"``, ``None``
         self.db_use_cached = (
             None  #: bool: use (and generate) cache files for Line Database
@@ -503,7 +529,7 @@ class Parameters(ConditionDict):
         self.lvl_use_cached = (
             None  #: bool: use (and generate) cache files for Energy Database
         )
-        self.parfuncfmt = None  #: str: format of tabulated Partition Functions. See #: str: format of Energy Database. See :data:`~radis.lbl.loader.KNOWN_PARFUNCFORMAT`
+
         self.parfuncpath = None  #: str: filepath to tabulated Partition Functions
         self.pseudo_continuum_threshold = 0  #: float: threshold to assign lines in pseudo continuum. Overwritten in SpectrumFactory
         self.wavenum_max_calc = None  #: float: maximum calculated wavenumber (cm-1) initialized by SpectrumFactory
@@ -521,10 +547,11 @@ class Parameters(ConditionDict):
         self.include_neighbouring_lines = True
         """bool: if ``True``, includes the contribution of off-range, neighbouring
         lines because of lineshape broadening. Default ``True``."""
-        self.parsum_mode = "full summation"  #: int : "full summation" or "tabulation"  . calculation mode of parittion function. See :py:class:`~radis.levels.partfunc.RovibParFuncCalculator`
+        self.parsum_mode = "full summation"  #: int : "full summation" or "tabulation"  . calculation mode of partition function. See :py:class:`~radis.levels.partfunc.RovibParFuncCalculator`
         self.sparse_ldm = "auto"  #: str: "auto", True, False  . Sparse LDM calculation. See :py:meth:`radis.lbl.broadening.BroadenFactory._apply_lineshape_LDM`
-        self.chi_correction = False # chi_correction for high-pressure CO2 broadening
-                
+        self.chi_correction = False  #: bool: enable high-pressure CO2 correction
+        self.xi_factor = None  #: float or None: optional pseudo-Lorentzian exponent
+
 
 class MiscParams(ConditionDict):
     """A class to hold Spectrum calculation descriptive parameters, under the attribute
@@ -556,6 +583,7 @@ class MiscParams(ConditionDict):
         "zero_padding",
         "memory_mapping_engine",
         "add_at_used",  # function used in DIT ; a Cython and a pure-Python version exist
+        "parallel",
     ]
 
     def __init__(self):
@@ -629,6 +657,68 @@ class DatabankLoader(object):
     :class:`~radis.lbl.factory.SpectrumFactory`
     """
 
+    # hardcode attribute names, to prevent typos and the declaration of unwanted parameters
+    # note @dev: generated with ::
+    #
+    #       slots = []
+    #       for p in dir(sf):
+    #           try:
+    #               if hasattr(sf.__getattribute__(p), "__call__"):
+    #                   continue
+    #               else:
+    #                   slots.append(p)
+    #           except KeyError:
+    #               slots.append(p)
+    __slots__ = [
+        "NwG",
+        "NwL",
+        "SpecDatabase",
+        "_Nlines_calculated",
+        "_Nlines_cutoff",
+        "_Nlines_in_continuum",
+        "_autoretrieveignoreconditions",
+        "_broadening_time_ruleofthumb",
+        "_databank_args",
+        "_databank_kwargs",
+        "_diluent",
+        "_export_continuum",
+        "_id",
+        "_neighbour_lines",
+        "_sparse_ldm",
+        "_wstep",
+        "autoretrievedatabase",
+        "autoupdatedatabase",
+        "cond_units",
+        "database",
+        "dataframe_engine",
+        "dataframe_type",
+        "df0",
+        "df1",
+        "input",
+        "input_wunit",
+        "interactive_params",
+        "levels",
+        "levelspath",
+        "min_width",
+        "misc",
+        "molparam",
+        "params",
+        "parsum",
+        "parsum_calc",
+        "parsum_tab",
+        "profiler",
+        "reftracker",
+        "save_memory",
+        "truncation",
+        "units",
+        "verbose",
+        "warnings",
+        "wavenumber",
+        "wavenumber_calc",
+        "wbroad_centered",
+        "woutrange",
+    ]
+
     def __init__(self):
 
         # Name parameters
@@ -649,7 +739,7 @@ class DatabankLoader(object):
         # ... They will be stored in the Spectrum object
         self.input = Input()
         self.input.isotope = "all"
-        self.input.molecule = ""
+        self.input.species = ""
         self.input.state = ""
 
         # an computation parameters:
@@ -658,7 +748,7 @@ class DatabankLoader(object):
         they may change the output of calculations (ex: threshold, cutoff, broadening methods, etc.)
         """
         self.misc = MiscParams()
-        """Miscelleneous parameters (:py:class:`~radis.lbl.loader.MiscParams`)
+        """Miscellaneous parameters (:py:class:`~radis.lbl.loader.MiscParams`)
         params that cannot change the output of calculations (ex: number of CPU, etc.)
         """
         # Setup individual warnings. Value of keys can be:
@@ -679,7 +769,7 @@ class DatabankLoader(object):
             self.load_databank.__annotations__["format"] = KNOWN_DBFORMAT
             self.load_databank.__annotations__["levelsfmt"] = KNOWN_LVLFORMAT
             self.load_databank.__annotations__["parfuncfmt"] = KNOWN_PARFUNCFORMAT
-        except:  # old Python version
+        except (AttributeError, TypeError):  # old Python version
             pass
 
         # Variables that will hold the dataframes.
@@ -695,6 +785,8 @@ class DatabankLoader(object):
             a df0.reset_index()
 
         For instance::
+
+            from radis import SpectrumFactory
             sf = SpectrumFactory(
                 wavenum_min= 2150.4,
                 wavenum_max=2151.4,
@@ -732,10 +824,10 @@ class DatabankLoader(object):
         """MolParam: contains information about molar mass; isotopic abundance.
 
         See :py:class:`~radis.db.molparam.MolParams`"""
-        # TODO @dev : Refactor : turn it into a Dictinoary? (easier to store as JSON Etc.)
+        # TODO @dev : Refactor : turn it into a Dictionary? (easier to store as JSON Etc.)
 
         # Profiler
-        self.profiler = None
+        self.profiler = Profiler(self.verbose)
 
     def _reset_profiler(self, verbose):
         """Reset :py:class:`~radis.misc.profiler.Profiler`
@@ -743,8 +835,23 @@ class DatabankLoader(object):
         See Also
         --------
         :py:func:`radis.lbl.factory.SpectrumFactory.print_perf_profile"""
+        db_loading = None
+        if (
+            self.profiler is not None
+            and "spectrum_calculation" not in self.profiler.final
+        ):
+            db_loading = self.profiler.final.get("db_loading")
 
         self.profiler = Profiler(verbose)
+
+        if db_loading is not None:
+            self.profiler.final["db_loading"] = db_loading
+
+    def _db_loading_profiler_level(self):
+        """Return the profiler level to use for databank loading."""
+        if "spectrum_calculation" in self.profiler.initial:
+            return 2
+        return 1
 
     def _reset_references(self):
         """Reset :py:class:`~radis.tools.track_refs.RefTracker`"""
@@ -789,14 +896,14 @@ class DatabankLoader(object):
         format: ``'hitran'``, ``'cdsd-hitemp'``, ``'cdsd-4000'``, or any of :data:`~radis.lblinit_databank.loader.KNOWN_DBFORMAT`
             database type. ``'hitran'`` for HITRAN/HITEMP, ``'cdsd-hitemp'``
             and ``'cdsd-4000'`` for the different CDSD versions. Default ``'hitran'``
-        parfuncfmt: ``'hapi'``, ``'cdsd'``, or any of :data:`~radis.lbl.loader.KNOWN_PARFUNCFORMAT`
+
             format to read tabulated partition function file. If ``hapi``, then
             HAPI (HITRAN Python interface) [1]_ is used to retrieve them (valid if
             your database is HITRAN data). HAPI is embedded into RADIS. Check the
-            version. If partfuncfmt is None then ``hapi`` is used. Default ``hapi``.
+            version. If partfuncfmt is None then it is inferred from ``format`` (e.g. ``hapi`` for ``hitran``, ``exomol`` for ``exomol``). Default ``None``.
         parfunc: filename or None
             path to tabulated partition function to use.
-            If `parfuncfmt` is `hapi` then `parfunc` should be the link to the
+
             hapi.py file. If not given, then the hapi.py embedded in RADIS is used (check version)
         levels: dict of str or None
             path to energy levels (needed for non-eq calculations). Format:
@@ -823,7 +930,7 @@ class DatabankLoader(object):
             parameter is used to determine the limit. Default ``True``.
         drop_columns: list
             columns names to drop from Line DataFrame after loading the file.
-            Not recommended to use, unless you explicitely want to drop information
+            Not recommended to use, unless you explicitly want to drop information
             (for instance if dealing with too large databases). If ``[]``, nothing
             is dropped. If ``'auto'``, parameters considered unnecessary
             are dropped. See :data:`~radis.lbl.loader.drop_auto_columns_for_dbformat`
@@ -835,7 +942,7 @@ class DatabankLoader(object):
             calculations. If ``'noneq'``, also load the columns required for
             non-LTE calculations. See :data:`~radis.lbl.loader.drop_all_but_these`.
             If ``'all'``, load everything. Note that for performances, it is
-            better to load only certain columsn rather than loading them all
+            better to load only certain columns rather than loading them all
             and dropping them with ``drop_columns``.
             Default ``'equilibrium'``.
 
@@ -843,11 +950,11 @@ class DatabankLoader(object):
                 if using ``'equilibrium'``, not all parameters will be available
                 for a Spectrum :py:func:`~radis.spectrum.spectrum.Spectrum.line_survey`.
 
-        *Other arguments are related to how to open the files*
+        **Other arguments are related to how to open the files:**
 
         Notes
         -----
-        Useful in conjonction with :meth:`~radis.lbl.loader.DatabankLoader.init_database`
+        Useful in conjunction with :meth:`~radis.lbl.loader.DatabankLoader.init_database`
         when dealing with large line databanks when some of the spectra may have
         been precomputed in a spectrum database (:class:`~radis.tools.database.SpecDatabase`)
         Note that any previously loaded databank is discarded on the method call
@@ -866,7 +973,6 @@ class DatabankLoader(object):
             path,
             dbformat,
             parfunc,
-            parfuncfmt,
             levels,
             levelsfmt,
             db_use_cached,
@@ -889,7 +995,6 @@ class DatabankLoader(object):
             path=path,
             format=dbformat,
             parfunc=parfunc,
-            parfuncfmt=parfuncfmt,
             levels=levels,
             levelsfmt=levelsfmt,
             db_use_cached=db_use_cached,
@@ -921,7 +1026,6 @@ class DatabankLoader(object):
         source="hitran",
         database="default",
         parfunc=None,
-        parfuncfmt="hapi",
         levels=None,
         levelsfmt="radis",
         load_energies=False,
@@ -932,109 +1036,63 @@ class DatabankLoader(object):
         lvl_use_cached=True,
         memory_mapping_engine="default",
         load_columns="equilibrium",
-        parallel=True,
+        parallel=None,
         extra_params=None,
+        **kwargs,
     ):
-        """Fetch the latest files from [HITRAN-2020]_, [HITEMP-2010]_ (or newer),
-        [ExoMol-2020]_  or [GEISA-2020] , and store them locally in memory-mapping
-        formats for extremelly fast access.
+        """
+        Fetch the latest files from [HITRAN-2020]_, [HITEMP-2010]_ (or newer),
+        [ExoMol-2020]_  or [GEISA-2020] or [Kurucz-2017], and store them locally in memory-mapping
+        formats for extremely fast access.
 
         Parameters
         ----------
-        source: ``'hitran'``, ``'hitemp'``, ``'exomol'``, ``'geisa'``
-            which database to use.
-        database: ``'full'``, ``'range'``, name of an ExoMol database, or ``'default'``
-            if fetching from HITRAN, ``'full'`` download the full database and register
-            it, ``'range'`` download only the lines in the range of the molecule.
-
-            .. note::
-                ``'range'`` will be faster, but will require a new download each time
-                you'll change the range. ``'full'`` is slower and takes more memory, but
-                will be downloaded only once.
-
+        source: str
+            Which database to use. Options are ``'hitran'``, ``'hitemp'``, ``'exomol'``, ``'geisa'``, ``'kurucz'``, ``'nist'``.
+        database: str
+            If fetching from HITRAN, ``'full'`` downloads the full database and registers it, ``'range'`` downloads only the lines in the range of the molecule.
+            If fetching from HITEMP, Kurucz, or NIST, only ``'full'`` is available.
+            If fetching from ExoMol, use this parameter to choose which database to use. Keep ``'default'`` to use the recommended one. If no database is recommended (e.g., for ``13C-16O``), you must explicitly provide one or a ``KeyError`` will be raised.
             Default is ``'full'``.
 
-            If fetching from HITEMP, only ``'full'`` is available.
 
-            if fetching from ''`exomol`'', use this parameter to choose which database
-            to use. Keep ``'default'`` to use the recommended one. See all available databases
-            with :py:func:`radis.io.exomol.get_exomol_database_list`
-
-            By default, databases are download in ``~/.radisdb``.
-            Can be changed in ``radis.config["DEFAULT_DOWNLOAD_PATH"]`` or in
-            ``~/radis.json`` config file
-
-
-        Other Parameters
-        ----------------
-        parfuncfmt: ``'cdsd'``, ``'hapi'``, ``'exomol'``, or any of :data:`~radis.lbl.loader.KNOWN_PARFUNCFORMAT`
-            format to read tabulated partition function file. If ``'hapi'``, then
-            [HAPI]_ (HITRAN Python interface) is used to retrieve [TIPS-2020]_
-            tabulated partition functions.
-            If ``'exomol'`` then partition functions are downloaded from ExoMol.
-            Default ``'hapi'``.
-        parfunc: filename or None
-            path to a tabulated partition function file to use.
-        levels: dict of str or None
-            path to energy levels (needed for non-eq calculations). Format::
-
-                {1:path_to_levels_iso_1, 3:path_to_levels_iso3}.
-
-            Default ``None``
-        levelsfmt: ``'cdsd-pc'``, ``'radis'`` (or any of :data:`~radis.lbl.loader.KNOWN_LVLFORMAT`) or ``None``
-            how to read the previous file. Known formats: (see :data:`~radis.lbl.loader.KNOWN_LVLFORMAT`).
-            If ``radis``, energies are calculated using the diatomic constants in radis.db database
-            if available for given molecule. Look up references there.
-            If ``None``, non equilibrium calculations are not possible. Default ``'radis'``.
-        load_energies: boolean
-            if ``False``, dont load energy levels. This means that nonequilibrium
-            spectra cannot be calculated, but it saves some memory. Default ``False``
+        parfunc: str or None
+            Path to a tabulated partition function file to use. This argument only affects molecules.
+        levels: dict or None
+            Path to energy levels (needed for non-eq calculations). Format: {1:path_to_levels_iso_1, 3:path_to_levels_iso3}. This argument only affects molecules.
+            Default is ``None``.
+        levelsfmt: str or None
+            How to read the previous file. Known formats: ``'cdsd-pc'``, ``'radis'`` or any of :data:`~radis.lbl.loader.KNOWN_LVLFORMAT`. This argument only affects molecules.
+            Default is ``'radis'``.
+        load_energies: bool
+            If ``False``, don't load energy levels. This means that nonequilibrium spectra cannot be calculated, but it saves some memory. This argument only affects molecules.
+            Default is ``False``.
         include_neighbouring_lines: bool
-            if ``True``, includes off-range, neighbouring lines that contribute
-            because of lineshape broadening. The ``neighbour_lines``
-            parameter is used to determine the limit. Default ``True``.
-        parse_local_global_quanta: bool, or ``'auto'``
-            if ``True``, parses the HITRAN/HITEMP 'glob' and 'loc' columns to extract
-            quanta identifying the lines. Required for nonequilibrium calculations,
-            or to use :py:meth:`~radis.spectrum.spectrum.Spectrum.line_survey`,
-            but takes up more space.
-        drop_non_numeric: boolean
-            if ``True``, non numeric columns are dropped. This improves performances,
-            but make sure all the columns you need are converted to numeric formats
-            before hand. Default ``True``. Note that if a cache file is loaded it
-            will be left untouched.
-        db_use_cached: bool, or ``'regen'``
-            use cached
-        memory_mapping_engine: ``'pytables'``, ``'vaex'``, ``'feather'``
-            which library to use to read HDF5 files (they are incompatible: ``'pytables'`` is
-            row-major while ``'vaex'`` is column-major) or other memory-mapping formats
-            If ``'default'``, use the value from ~/radis.json `["MEMORY_MAPPING_ENGINE"]`
-        parallel: bool
-            if ``True``, uses joblib.parallel to load database with multiple processes
-            (works only for HITEMP files)
-        load_columns: list, ``'all'``, ``'equilibrium'``, ``'noneq'``, ``diluent``,
-            columns names to load.
-            If ``'equilibrium'``, only load the columns required for equilibrium
-            calculations. If ``'noneq'``, also load the columns required for
-            non-LTE calculations. See :data:`~radis.lbl.loader.drop_all_but_these`.
-            If ``'all'``, load everything. Note that for performances, it is
-            better to load only certain columsn rather than loading them all
-            and dropping them with ``drop_columns``.
-            If ``diluent`` then all additional columns required for calculating spectrum
-            in that diluent is loaded.
-            Default ``'equilibrium'``.
-
-            .. warning::
-                if using ``'equilibrium'``, not all parameters will be available
-                for a Spectrum :py:func:`~radis.spectrum.spectrum.Spectrum.line_survey`.
-                If you are calculating equilibrium (LTE) spectra, it is recommended to
-                use ``'equilibrium'``. If you are calculating non-LTE spectra, it is
-                recommended to use ``'noneq'``.
+            If ``True``, includes off-range, neighbouring lines that contribute because of lineshape broadening.
+            Default is ``True``.
+        parse_local_global_quanta: bool or ``'auto'``
+            If ``True``, parses the HITRAN/HITEMP 'glob' and 'loc' columns to extract quanta identifying the lines.
+            Default is ``True``.
+        drop_non_numeric: bool
+            If ``True``, non-numeric columns are dropped. This improves performance.
+            Default is ``True``.
+        db_use_cached: bool or ``'regen'``
+            Use cached database if available.
+        memory_mapping_engine: str
+            Which library to use to read HDF5 files. Options are ``'pytables'``, ``'vaex'``, ``'feather'``.
+            Default is ``'default'``.
+        parallel: bool or int
+            If ``True``, uses joblib with an auto-detected number of parallel workers.
+            If ``False``, uses serial (single-process) loading.
+            If an integer N > 1, uses exactly N parallel workers. Useful on
+            memory-constrained machines to avoid MemoryError (e.g. ``parallel=2``).
+            Default ``True``.
+        load_columns: list, ``'all'``, ``'equilibrium'``, ``'noneq'``, ``diluent``
+            Columns names to load. Default is ``'equilibrium'``.
 
         Notes
         -----
-        HITRAN is fetched with Astroquery [1]_ or [HAPI]_,  and HITEMP with
-        :py:func:`~radis.io.hitemp.fetch_hitemp`
+        HITRAN is fetched with Astroquery or HAPI, and HITEMP with :py:func:`~radis.io.hitemp.fetch_hitemp`.
         HITEMP files are generated in a ~/.radisdb database.
 
         See Also
@@ -1051,51 +1109,77 @@ class DatabankLoader(object):
         # | metadata to ensures that it is redownloaded if necessary.
         # | see implementation in load_databank.
 
+        self.profiler.start("db_loading", self._db_loading_profiler_level())
+
+        # Resolve parallel: caller-supplied value takes precedence;
+        # fall back to SpectrumFactory-level setting (self.misc.parallel) or True.
+        if parallel is None:
+            parallel = getattr(self.misc, "parallel", True)
+
         # Check inputs
-        if source == "astroquery":
+        compare_source = source.casefold()
+
+        if compare_source == "astroquery":
             warnings.warn(
                 DeprecationWarning(
                     "source='astroquery' replaced with source='hitran' in 0.9.28"
                 )
             )
             source = "hitran"
-        if source not in ["hitran", "hitemp", "exomol", "geisa"]:
-            raise NotImplementedError("source: {0}".format(source))
-        if source == "hitran":
+            compare_source = source.casefold()
+        if compare_source not in [
+            "hitran",
+            "hitemp",
+            "exomol",
+            "geisa",
+            "kurucz",
+            "nist",
+        ]:
+            raise NotImplementedError(f"source: {source}")
+        if compare_source == "hitran":
             dbformat = "hitran"
             if database == "default":
                 database = "full"
-        elif source == "hitemp":
+        elif compare_source == "hitemp":
             dbformat = (
                 "hitemp-radisdb"  # downloaded in RADIS local databases ~/.radisdb
             )
             if database == "default":
+                database = "most_recent"
+
+        elif compare_source == "kurucz":
+            dbformat = "kurucz"
+            if database == "default":
                 database = "full"
-        elif source == "exomol":
+        elif compare_source == "nist":
+            dbformat = "nist"
+            if database == "default":
+                database = "full"
+
+        elif compare_source == "exomol":
             dbformat = (
                 "exomol-radisdb"  # downloaded in RADIS local databases ~/.radisdb
             )
-        elif source == "geisa":
+        elif compare_source == "geisa":
             dbformat = "geisa"
             if database == "default":
                 database = "full"
 
         local_databases = config["DEFAULT_DOWNLOAD_PATH"]
 
-        if [parfuncfmt, source].count("exomol") == 1:
-            self.warn(
-                f"Using lines from {source} but partition functions from {parfuncfmt}"
-                + "for consistency we recommend using lines and partition functions from the same database",
-                "AccuracyWarning",
-            )
         if memory_mapping_engine == "default":
             memory_mapping_engine = self.misc.memory_mapping_engine
 
         # Get inputs
-        molecule = self.input.molecule
+        molecule = self.input.species
         isotope = self.input.isotope
         if not molecule:
-            raise ValueError("Please define `molecule=` so the database can be fetched")
+            raise ValueError(
+                "Please define `molecule=` in the definition SpectrumFactory() so the database can be fetched"
+            )
+
+        output = config["DATAFRAME_ENGINE"]
+        self.dataframe_type = output
 
         if include_neighbouring_lines:
             wavenum_min = self.params.wavenum_min_calc
@@ -1115,7 +1199,7 @@ class DatabankLoader(object):
             self.levelspath = None
         self.params.levelsfmt = levelsfmt
         self.params.parfuncpath = format_paths(parfunc)
-        self.params.parfuncfmt = parfuncfmt
+        # self.params.parfuncfmt = parfuncfmt # Removed: inferred in _init_equilibrium_partition_functions
         self.params.db_use_cached = db_use_cached
         self.params.lvl_use_cached = lvl_use_cached
 
@@ -1149,14 +1233,14 @@ class DatabankLoader(object):
         # ---------------------
         self._reset_references()  # bibliographic references
 
-        if source == "hitran":
+        if compare_source == "hitran":
             self.reftracker.add(doi["HITRAN-2020"], "line database")  # [HITRAN-2020]_
 
             if database == "full":
                 self.reftracker.add(doi["HAPI"], "data retrieval")  # [HAPI]_
 
                 if memory_mapping_engine == "auto":
-                    memory_mapping_engine = "vaex"
+                    memory_mapping_engine = get_auto_MEMORY_MAPPING_ENGINE()
 
                 if isotope == "all":
                     isotope_list = None
@@ -1174,10 +1258,13 @@ class DatabankLoader(object):
                     verbose=self.verbose,
                     return_local_path=True,
                     engine=memory_mapping_engine,
+                    output=output,
                     parallel=parallel,
                     extra_params=extra_params,
                 )
                 self.params.dbpath = ",".join(local_paths)
+
+                df.attrs = {}
 
                 # ... explicitely write all isotopes based on isotopes found in the database
                 if isotope == "all":
@@ -1193,7 +1280,7 @@ class DatabankLoader(object):
                 # Query one isotope at a time
                 if isotope == "all":
                     raise ValueError(
-                        "Please define isotope explicitely (cannot use 'all' with fetch_databank('hitran'))"
+                        "Please define isotope explicitly (cannot use 'all' with fetch_databank('hitran'))"
                     )
                 isotope_list = self._get_isotope_list()
 
@@ -1206,7 +1293,7 @@ class DatabankLoader(object):
                         frames.append(df)
                     else:
                         self.warn(
-                            "No line for isotope n°{}".format(iso),
+                            f"No line for isotope n°{iso}",
                             "EmptyDatabaseWarning",
                             level=2,
                         )
@@ -1215,13 +1302,19 @@ class DatabankLoader(object):
                 if frames == []:
                     raise EmptyDatabaseError(
                         f"{molecule} has no lines on range "
-                        + "{0:.2f}-{1:.2f} cm-1".format(wavenum_min, wavenum_max)
+                        + f"{wavenum_min:.2f}-{wavenum_max:.2f} cm-1"
                     )
                 if len(frames) > 1:
                     # Note @dev : may be faster/less memory hungry to keep lines separated for each isotope. TODO : test both versions
-                    for df in frames:
-                        assert "iso" in df.columns
-                    df = pd.concat(frames, ignore_index=True)  # reindex
+                    if output == "pandas":
+                        for df in frames:
+                            assert "iso" in df.columns
+                        df = pd.concat(frames, ignore_index=True)  # reindex
+                    elif output == "vaex":
+                        for df in frames:
+                            assert "iso" in df.column_names
+
+                        df = vaex.concat(frames)
                 else:
                     df = frames[0]
                 self.params.dbpath = "fetched from hitran"
@@ -1230,15 +1323,16 @@ class DatabankLoader(object):
                     f"Got `database={database}`. When fetching HITRAN, choose `database='full'` to download all database (once for all) or `database='range'` to download only the lines in the current range."
                 )
 
-        elif source == "hitemp":
+        elif compare_source == "hitemp":
             self.reftracker.add(doi["HITEMP-2010"], "line database")  # [HITEMP-2010]_
 
             if memory_mapping_engine == "auto":
-                memory_mapping_engine = "vaex"
-
-            if database != "full":
+                memory_mapping_engine = get_auto_MEMORY_MAPPING_ENGINE()
+            if database not in ["most_recent"] and not (
+                database.isdigit() and len(database) == 4
+            ):
                 raise ValueError(
-                    f"Got `database={database}`. When fetching HITEMP, only the `database='full'` option is available."
+                    f"Invalid database selection: '{database}'. When fetching HITEMP, you must choose either 'most_recent' or a valid four-digit year."
                 )
 
             # Download, setup local databases, and fetch (use existing if possible)
@@ -1248,10 +1342,16 @@ class DatabankLoader(object):
             else:
                 isotope_list = ",".join([str(k) for k in self._get_isotope_list()])
 
+            # For CO2 2024 database, use the special CO2 handler path which includes /co2 subdirectory
+            if molecule == "CO2" and database in ["most_recent", "2024"]:
+                hitemp_local_databases = None
+            else:
+                hitemp_local_databases = join(local_databases, "hitemp")
+
             df, local_paths = fetch_hitemp(
                 molecule,
                 isotope=isotope_list,
-                local_databases=join(local_databases, "hitemp"),
+                local_databases=hitemp_local_databases,
                 load_wavenum_min=wavenum_min,
                 load_wavenum_max=wavenum_max,
                 columns=columns,
@@ -1259,25 +1359,27 @@ class DatabankLoader(object):
                 verbose=self.verbose,
                 return_local_path=True,
                 engine=memory_mapping_engine,
+                output=output,
                 parallel=parallel,
+                database=database,
             )
             self.params.dbpath = ",".join(local_paths)
 
-            # ... explicitely write all isotopes based on isotopes found in the database
+            # ... explicitly write all isotopes based on isotopes found in the database
             if isotope == "all":
                 self.input.isotope = ",".join(
                     [str(k) for k in self._get_isotope_list(df=df)]
                 )
 
-        elif source == "exomol":
+        elif compare_source == "exomol":
             self.reftracker.add(doi["ExoMol-2020"], "line database")  # [ExoMol-2020]
 
             if memory_mapping_engine == "auto":
-                memory_mapping_engine = "vaex"
+                memory_mapping_engine = get_auto_MEMORY_MAPPING_ENGINE()
 
             if database in ["full", "range"]:
                 raise ValueError(
-                    f"Got `database={database}`. When fetching ExoMol, use the `database=` key to retrieve a specific database. Use `database='default'` to get the recommended database. See more informatino in radis.io.fetch_exomol()"
+                    f"Got `database={database}`. When fetching ExoMol, use the `database=` key to retrieve a specific database. Use `database='default'` to get the recommended database. See more information in radis.io.fetch_exomol()"
                 )
 
             # Download, setup local databases, and fetch (use existing if possible)
@@ -1288,15 +1390,20 @@ class DatabankLoader(object):
 
             if isotope == "all":
                 raise ValueError(
-                    "Please define isotope explicitely (cannot use 'all' with fetch_databank('exomol'))"
+                    "Please define isotope explicitly (cannot use 'all' with fetch_databank('exomol'))"
                 )
             isotope_list = self._get_isotope_list()
+
+            # Check the specific ExoMol database and print ONCE the list of databases available
+            if self.verbose and (database is None or database == "default"):
+                print(f"Using the recommended ExoMol databases for {molecule}")
 
             local_paths = []
             frames = []  # lines for all isotopes
             partition_function_exomol = {
                 molecule: {}
-            }  # partition function tabulators for all isotpes
+            }  # partition function tabulators for all isotopes
+            states_paths = {}  # ExoMol .states file paths for energy levels
             for iso in isotope_list:
                 df, local_path, Z_exomol = fetch_exomol(
                     molecule,
@@ -1311,6 +1418,8 @@ class DatabankLoader(object):
                     return_local_path=True,
                     return_partition_function=True,
                     engine=memory_mapping_engine,
+                    output=output,
+                    **kwargs,
                 )
                 # @dev refactor : have a DatabaseClass from which we load lines and partition functions
                 if len(df) > 0:
@@ -1318,39 +1427,81 @@ class DatabankLoader(object):
                 local_paths.append(local_path)
                 partition_function_exomol[molecule][iso] = Z_exomol
 
+                # Store .states file path for non-equilibrium calculations
+                from pathlib import Path
+
+                states_file = Path(local_path) / f"{Z_exomol.name}__{database}.states"
+                states_file_bz2 = (
+                    Path(local_path) / f"{Z_exomol.name}__{database}.states.bz2"
+                )
+                if states_file.exists():
+                    states_paths[iso] = str(states_file)
+                elif states_file_bz2.exists():
+                    # Use .bz2 file - PartFuncExoMolStates can read it directly
+                    states_paths[iso] = str(states_file_bz2)
+                elif self.verbose and load_energies:
+                    print(f"Warning: .states file not found at {states_file}")
+
             # Merge
             if frames == []:
                 raise EmptyDatabaseError(
                     f"{molecule} has no lines on range "
-                    + "{0:.2f}-{1:.2f} cm-1".format(wavenum_min, wavenum_max)
+                    + f"{wavenum_min:.2f}-{wavenum_max:.2f} cm-1"
                 )
             if len(frames) > 1:
                 # Note @dev : may be faster/less memory hungry to keep lines separated for each isotope. TODO : test both versions
-                for df in frames:
-                    if "iso" not in df.columns:
-                        assert "iso" in df.attrs
-                        df["iso"] = df.attrs["iso"]
-                # Keep attributes:
-                from radis.misc.basics import intersect
+                if output == "pandas":
+                    for df in frames:
+                        if "iso" not in df.columns:
+                            # to save some memory, we have added "iso" as an attribute rather than a column if it is the same for all lines
+                            assert "iso" in df.attrs
+                            df["iso"] = df.attrs["iso"]
+                    # Keep attributes:
+                    from radis.misc.basics import intersect
 
-                attrs = frames[0].attrs
-                for df in frames[1:]:
-                    attrs = intersect(attrs, df.attrs)
-                del attrs["iso"]  # added as a column (different for each line)
-                # Merge:
-                df = pd.concat(frames, ignore_index=True)  # reindex
-                df.attrs = attrs
-                self.params.dbpath = ",".join(local_paths)
+                    attrs = frames[0].attrs
+                    for df in frames[1:]:
+                        attrs = intersect(attrs, df.attrs)
+                    del attrs["iso"]  # added as a column (different for each line)
+                    # Merge:
+                    df = pd.concat(frames, ignore_index=True)  # reindex
+                    df.attrs = attrs
+                    self.params.dbpath = ",".join(local_paths)
+                elif output == "vaex":
+                    Frames = []
+                    for df in frames:
+                        if "iso" not in df.columns:
+                            assert "iso" in df.attrs
+
+                            df["iso"] = vaex.vconstant(
+                                int(df.attrs["iso"]), length=df.length_unfiltered()
+                            )
+                            Frames.append(df)
+                    # Keep attributes:
+                    from radis.misc.basics import intersect
+
+                    attrs = Frames[0].attrs
+                    for df in Frames[1:]:
+                        attrs = intersect(attrs, df.attrs)
+                    del attrs["iso"]  # added as a column (different for each line)
+                    # Merge:
+
+                    df = vaex.concat(Frames)  # reindex
+                    df.attrs = attrs
+
+                    self.params.dbpath = ",".join(local_paths)
+                else:
+                    raise NotImplementedError(output)
             else:
                 df = frames[0]
                 self.params.dbpath = local_paths[0]
 
-        elif source == "geisa":
+        elif compare_source == "geisa":
 
             self.reftracker.add(doi["GEISA-2020"], "line database")
 
             if memory_mapping_engine == "auto":
-                memory_mapping_engine = "vaex"
+                memory_mapping_engine = get_auto_MEMORY_MAPPING_ENGINE()
 
             if database != "full":
                 raise ValueError(
@@ -1364,6 +1515,8 @@ class DatabankLoader(object):
             else:
                 isotope_list = ",".join([str(k) for k in self._get_isotope_list()])
 
+            # For Geisa we need branch, jl.
+            columns = list(set(columns) | {"branch", "jl"})
             df, local_paths = fetch_geisa(
                 molecule,
                 isotope=isotope_list,
@@ -1375,37 +1528,141 @@ class DatabankLoader(object):
                 verbose=self.verbose,
                 return_local_path=True,
                 engine=memory_mapping_engine,
+                output=output,
                 parallel=parallel,
             )
             self.params.dbpath = ",".join(local_paths)
 
-            # ... explicitely write all isotopes based on isotopes found in the database
+            # ... explicitly write all isotopes based on isotopes found in the database
             if isotope == "all":
                 self.input.isotope = ",".join(
                     [str(k) for k in self._get_isotope_list(df=df)]
                 )
 
+        elif compare_source == "kurucz":
+            self.reftracker.add(doi["Kurucz-2017"], "line database")
+
+            if columns is not None:
+                self.warn(
+                    "The required columns for Kurucz don't match those of existing moleculear databases, so all columns are being loaded"
+                )
+                columns = None
+
+            if memory_mapping_engine == "auto":
+                memory_mapping_engine = get_auto_MEMORY_MAPPING_ENGINE()
+
+            if database != "full":
+                raise ValueError(
+                    f"Got `database={database}`. When fetching Kurucz, only the `database='full'` option is available."
+                )
+
+            # Download, setup local databases, and fetch (use existing if possible)
+
+            if isotope == "all":
+                isotope_list = None
+            else:
+                isotope_list = ",".join([str(k) for k in self._get_isotope_list()])
+            df, local_paths = fetch_kurucz(
+                molecule,
+                isotope=isotope_list,
+                local_databases=join(local_databases, "kurucz"),
+                load_wavenum_min=wavenum_min,
+                load_wavenum_max=wavenum_max,
+                columns=columns,
+                cache=db_use_cached,
+                verbose=self.verbose,
+                return_local_path=True,
+                engine=memory_mapping_engine,
+                output=output,
+                parallel=parallel,
+            )
+            self.params.dbpath = ",".join(local_paths)
+
+            # ... explicitly write all isotopes based on isotopes found in the database
+            if isotope == "all":
+                self.input.isotope = ",".join(
+                    [str(k) for k in self._get_isotope_list(df=df)]
+                )
+        elif compare_source == "nist":
+            # self.reftracker.add(doi["Kurucz-2017"], "line database")
+
+            if columns is not None:
+                self.warn(
+                    "The required columns for NIST don't match those of existing moleculear databases, so all columns are being loaded"
+                )
+                columns = None
+
+            if memory_mapping_engine == "auto":
+                memory_mapping_engine = get_auto_MEMORY_MAPPING_ENGINE()
+
+            if database != "full":
+                raise ValueError(
+                    f"Got `database={database}`. When fetching NIST, only the `database='full'` option is available."
+                )
+
+            # Download, setup local databases, and fetch (use existing if possible)
+
+            if isotope == "all":
+                isotope_list = None
+            else:
+                isotope_list = ",".join([str(k) for k in self._get_isotope_list()])
+            df, local_paths = fetch_nist(
+                molecule,
+                isotope=isotope_list,
+                local_databases=join(local_databases, "NIST"),
+                load_wavenum_min=wavenum_min,
+                load_wavenum_max=wavenum_max,
+                columns=columns,
+                cache=db_use_cached,
+                verbose=self.verbose,
+                return_local_path=True,
+                engine=memory_mapping_engine,
+                output=output,
+                parallel=parallel,
+            )
+            self.params.dbpath = ",".join(local_paths)
+
+            # ... explicitly write all isotopes based on isotopes found in the database
+            if isotope == "all":
+                self.input.isotope = ",".join(
+                    [str(k) for k in self._get_isotope_list(df=df)]
+                )
         else:
-            raise NotImplementedError("source: {0}".format(source))
+            raise NotImplementedError(f"source: {source}")
 
         if len(df) == 0:
             raise EmptyDatabaseError(
                 f"{molecule} has no lines on range "
-                + "{0:.2f}-{1:.2f} cm-1".format(wavenum_min, wavenum_max)
+                + f"{wavenum_min:.2f}-{wavenum_max:.2f} cm-1"
             )
 
         # Always sort line database by wavenumber (required to SPARSE_WAVERANGE mode)
-        df.sort_values("wav", ignore_index=True, inplace=True)
+        if output == "pandas":
+            df.sort_values("wav", kind="mergesort", ignore_index=True, inplace=True)
+        elif output == "vaex":
+            try:
+                attrs = df.attrs
+            except AttributeError:
+                attrs = {}
+            df = df.sort("wav", ascending=True)
+            df.attrs = attrs  # It is required because dataframe returned by sort_values doesn't have attrs, so I have to add it again.
+        else:
+            raise NotImplementedError(output)
 
-        # Post-processing of the line database
+        # %% Post-processing of the line database
+        # ------------------------------------
         # (note : this is now done in 'fetch_hitemp' before saving to the disk)
         # spectroscopic quantum numbers will be needed for nonequilibrium calculations, and line survey.
-        if parse_local_global_quanta and "locu" in df and source != "geisa":
-            df = parse_local_quanta(df, molecule, verbose=self.verbose)
+        if parse_local_global_quanta and "locu" in df and compare_source != "geisa":
+            df = parse_local_quanta(
+                df, molecule, verbose=self.verbose, dataframe_type=output
+            )
         if (
-            parse_local_global_quanta and "globu" in df and source != "geisa"
+            parse_local_global_quanta and "globu" in df and compare_source != "geisa"
         ):  # spectroscopic quantum numbers will be needed for nonequilibrium calculations :
-            df = parse_global_quanta(df, molecule, verbose=self.verbose)
+            df = parse_global_quanta(
+                df, molecule, verbose=self.verbose, dataframe_type=output
+            )
 
         # Remove non numerical attributes
         if drop_non_numeric:
@@ -1419,34 +1676,52 @@ class DatabankLoader(object):
         # %% Init Partition functions (with energies)
         # ------------
 
-        if parfuncfmt == "exomol":
+        self._remove_unecessary_columns(df, output)
+
+        if self.input.isatom:
+            if compare_source == "kurucz" and not self.input.pfsource:
+                if self.input.potential_lowering:
+                    self.warn("Assuming `pfsource = 'kurucz'`")
+                    self.input.pfsource = "kurucz"
+                else:
+                    self.warn("Assuming `pfsource = 'barklem'`")
+                    self.input.pfsource = "barklem"
+            self.set_atomic_partition_functions()
+        elif compare_source == "exomol":
             self._init_equilibrium_partition_functions(
                 parfunc,
-                parfuncfmt,
                 predefined_partition_functions=partition_function_exomol,
             )
         else:
-            self._init_equilibrium_partition_functions(parfunc, parfuncfmt)
+            self._init_equilibrium_partition_functions(parfunc)
 
         # If energy levels are given, initialize the partition function calculator
         # (necessary for non-equilibrium). If levelsfmt == 'radis' then energies
         # are calculated ab initio from radis internal species database constants
-        if load_energies:
+        if load_energies and not self.input.isatom:
             try:
-                self._init_rovibrational_energies(levels, levelsfmt)
+                # For ExoMol, use .states file for energy levels
+                if compare_source == "exomol":
+                    if states_paths:
+                        self._init_rovibrational_energies(states_paths, "exomol")
+                    else:
+                        raise FileNotFoundError(
+                            f"Cannot load energies for ExoMol {molecule}: .states file not found. "
+                            + "Make sure the .states file is downloaded in the ExoMol database directory."
+                        )
+                else:
+                    self._init_rovibrational_energies(levels, levelsfmt)
             except KeyError as err:
                 print(err)
                 raise KeyError(
                     "Error while fetching rovibrational energies for "
-                    + "{0}, iso={1} in RADIS built-in spectroscopic ".format(
-                        molecule, isotope
-                    )
+                    + f"{molecule}, iso={isotope} in RADIS built-in spectroscopic "
                     + "constants (see details above). If you only need "
                     + "equilibrium spectra, try using 'load_energies=False' "
                     + "in fetch_databank"
                 )
 
-        self._remove_unecessary_columns(df)
+        self.profiler.stop("db_loading", "Loaded database")
 
         return
 
@@ -1456,7 +1731,6 @@ class DatabankLoader(object):
         path=None,
         format=None,
         parfunc=None,
-        parfuncfmt=None,
         levels=None,
         levelsfmt=None,
         db_use_cached=True,
@@ -1495,23 +1769,21 @@ class DatabankLoader(object):
         format: ``'hitran'``, ``'cdsd-hitemp'``, ``'cdsd-4000'``, or any of :data:`~radis.lbl.loader.KNOWN_DBFORMAT`
             database type. ``'hitran'`` for HITRAN/HITEMP, ``'cdsd-hitemp'``
             and ``'cdsd-4000'`` for the different CDSD versions. Default ``'hitran'``
-        parfuncfmt: ``'hapi'``, ``'cdsd'``, or any of :data:`~radis.lbl.loader.KNOWN_PARFUNCFORMAT`
-            format to read tabulated partition function file. If ``hapi``, then
-            HAPI (HITRAN Python interface) [1]_ is used to retrieve them (valid if
-            your database is HITRAN data). HAPI is embedded into RADIS. Check the
-            version. If partfuncfmt is None then ``hapi`` is used. Default ``hapi``.
+
         parfunc: filename or None
             path to tabulated partition function to use.
-            If `parfuncfmt` is `hapi` then `parfunc` should be the link to the
-            hapi.py file. If not given, then the hapi.py embedded in RADIS is used (check version)
+
+            If not given, then the hapi.py embedded in RADIS is used (check version). This argument only affects molecules.
         levels: dict of str or None
             path to energy levels (needed for non-eq calculations). Format:
-            {1:path_to_levels_iso_1, 3:path_to_levels_iso3}. Default ``None``
+            {1:path_to_levels_iso_1, 3:path_to_levels_iso3}. Default ``None``.
+            This argument only affects molecules.
         levelsfmt: 'cdsd-pc', 'radis' (or any of :data:`~radis.lbl.loader.KNOWN_LVLFORMAT`) or ``None``
             how to read the previous file. Known formats: (see :data:`~radis.lbl.loader.KNOWN_LVLFORMAT`).
             If ``radis``, energies are calculated using the diatomic constants in radis.db database
             if available for given molecule. Look up references there.
             If ``None``, non equilibrium calculations are not possible. Default ``'radis'``.
+            This argument only affects molecules.
         db_use_cached: boolean, or ``None``
             if ``True``, a pandas-readable csv file is generated on first access,
             and later used. This saves on the datatype cast and conversion and
@@ -1523,19 +1795,21 @@ class DatabankLoader(object):
         load_energies: boolean
             if ``False``, dont load energy levels. This means that nonequilibrium
             spectra cannot be calculated, but it saves some memory. Default ``True``
+            This argument only affects molecules.
         include_neighbouring_lines: bool
             ``True``, includes off-range, neighbouring lines that contribute
             because of lineshape broadening. The ``neighbour_lines``
             parameter is used to determine the limit. Default ``True``.
-        *Other arguments are related to how to open the files:*
+        **Other arguments are related to how to open the files:**
+
         drop_columns: list
             columns names to drop from Line DataFrame after loading the file.
-            Not recommended to use, unless you explicitely want to drop information
+            Not recommended to use, unless you explicitly want to drop information
             (for instance if dealing with too large databases). If ``[]``, nothing
             is dropped. If ``'auto'``, parameters considered useless
             are dropped. See :data:`~radis.lbl.loader.drop_auto_columns_for_dbformat`
             and :data:`~radis.lbl.loader.drop_auto_columns_for_levelsfmt`.
-            If ``'all'``, parameters considered unecessary for equilibrium calculations
+            If ``'all'``, parameters considered unnecessary for equilibrium calculations
             are dropped, including all information about lines that could be otherwise
             available in :py:meth:`~radis.spectrum.spectrum.Spectrum` method.
             Warning: nonequilibrium calculations are not possible in this mode.
@@ -1546,7 +1820,7 @@ class DatabankLoader(object):
             calculations. If ``'noneq'``, also load the columns required for
             non-LTE calculations. See :data:`~radis.lbl.loader.drop_all_but_these`.
             If ``'all'``, load everything. Note that for performances, it is
-            better to load only certain columsn rather than loading them all
+            better to load only certain columns rather than loading them all
             and dropping them with ``drop_columns``.
             Default ``'equilibrium'``.
 
@@ -1567,8 +1841,13 @@ class DatabankLoader(object):
         ----------
         .. [1] `HAPI: The HITRAN Application Programming Interface <http://hitran.org/hapi>`_
         """
+        self.profiler.start("db_loading", self._db_loading_profiler_level())
+
         # %% Check inputs
         # ---------
+
+        output = config["DATAFRAME_ENGINE"]
+        self.dataframe_type = output
 
         # use radis default for calculations non equilibrium calculations
         # if the levelsfmt is not specified in the databank
@@ -1580,7 +1859,6 @@ class DatabankLoader(object):
             path,
             dbformat,
             parfunc,
-            parfuncfmt,
             levels,
             levelsfmt,
             db_use_cached,
@@ -1594,7 +1872,7 @@ class DatabankLoader(object):
             path=path,
             format=format,
             parfunc=parfunc,
-            parfuncfmt=parfuncfmt,
+            # parfuncfmt=parfuncfmt, # Removed
             levels=levels,
             levelsfmt=levelsfmt,
             db_use_cached=db_use_cached,
@@ -1611,7 +1889,7 @@ class DatabankLoader(object):
             path=path,
             format=dbformat,
             parfunc=parfunc,
-            parfuncfmt=parfuncfmt,
+            # parfuncfmt=parfuncfmt, # Removed
             levels=levels,
             levelsfmt=levelsfmt,
             db_use_cached=db_use_cached,
@@ -1621,9 +1899,10 @@ class DatabankLoader(object):
         )
         # Now that we're all set, let's load everything
 
-        # %% Line database
-        # ------------
+        # %% Load Line databases
+        # ----------------------
         self._reset_references()  # bibliographic references
+        self.dataframe_type = output
 
         self.df0 = self._load_databank(
             path,
@@ -1633,27 +1912,49 @@ class DatabankLoader(object):
             drop_columns=drop_columns,
             load_columns=load_columns,
             include_neighbouring_lines=include_neighbouring_lines,
+            output=output,
         )
         self.misc.total_lines = len(self.df0)  # will be stored in Spectrum metadata
 
-        # Check the molecule is what we expected
-        if self.input.molecule not in ["", None]:
-            assert self.input.molecule == get_molecule(
-                self.df0.attrs["id"]
-            )  # assert molecule is what we expected
+        if "molecule" in self.df0.attrs:
+            self.input.species = self.df0.attrs["molecule"]
         else:
-            self.input.molecule = get_molecule(self.df0.attrs["id"])  # get molecule
+            self.input.species = get_molecule(self.df0.attrs["id"])
+        if is_atom(self.input.species):
+            self.input.isatom = True
+            self.input.isneutral = is_neutral(self.input.species)
+            if isinstance(self.params.diluent, Default):
+                self.params.diluent = "H"
+            for key in ["lvl_use_cached", "levelsfmt"]:
+                del self.params[key]
+            del self.misc.load_energies
+        else:
+            self.input.isatom = False
+            self.input.isneutral = None  # irrelevant for molecules
+            if isinstance(self.params.diluent, Default):
+                self.params.diluent = "air"
+        # %% Load Partition functions (and energies if needed)
+        # ----------------------------------------------------
 
-        # %% Partition functions (with energies)
-        # ------------
-
-        self._init_equilibrium_partition_functions(parfunc, parfuncfmt)
+        if self.input.isatom:
+            if dbformat == "kurucz" and not self.input.pfsource:
+                if self.input.potential_lowering:
+                    self.warn("Assuming `pfsource = 'kurucz'`")
+                    self.input.pfsource = "kurucz"
+                else:
+                    self.warn("Assuming `pfsource = 'barklem'`")
+                    self.input.pfsource = "barklem"
+            self.set_atomic_partition_functions()
+        else:
+            self._init_equilibrium_partition_functions(parfunc)
 
         # If energy levels are given, initialize the partition function calculator
         # (necessary for non-equilibrium). If levelsfmt == 'radis' then energies
         # are calculated ab initio from radis internal species database constants
-        if load_energies:
+        if load_energies and not self.input.isatom:
             self._init_rovibrational_energies(levels, levelsfmt)
+
+        self.profiler.stop("db_loading", "Loaded database")
 
         return
 
@@ -1663,7 +1964,7 @@ class DatabankLoader(object):
         path=None,
         format=None,
         parfunc=None,
-        parfuncfmt=None,
+        # parfuncfmt=None, # Removed
         levels=None,
         levelsfmt=None,
         db_use_cached=None,
@@ -1680,11 +1981,12 @@ class DatabankLoader(object):
         Returns
         -------
         tuple
-            (name, path, dbformat, parfunc, parfuncfmt, levels, levelsfmt,
+            (name, path, dbformat, parfunc, levels, levelsfmt,
              db_use_cached, load_energies, include_neighbouring_lines, drop_columns)
         """
 
         dbformat = format
+        # parfuncfmt = None # Removed
 
         # Get database format and path
         # ... either from name (~/radis.json config file)
@@ -1692,19 +1994,20 @@ class DatabankLoader(object):
             try:
                 entries = getDatabankEntries(name)
             except IOError:
-                print("There was a problem looking for database name: {0}".format(name))
+                print(f"There was a problem looking for database name: {name}")
                 raise
 
             if self.verbose:
-                print("Using database: {0}".format(name))
+                print(f"Using database: {name}")
                 printDatabankEntries(name)
                 print("\n")
             path = entries["path"]
             dbformat = entries["format"]
             if "parfunc" in entries:
                 parfunc = entries["parfunc"]
-            if "parfuncfmt" in entries:
-                parfuncfmt = entries["parfuncfmt"]
+            # if "parfuncfmt" in entries: # Removed
+            #     # Legacy: ignore parfuncfmt in config file
+            #     pass
             if "levels" in entries:
                 levels = entries["levels"]
             if "levelsfmt" in entries:
@@ -1720,28 +2023,24 @@ class DatabankLoader(object):
                 raise ValueError(
                     "No database name. Please give a path and a dbformat"
                     + ", or use one of the predefined databases in your"
-                    + " ~/radis.json: {0}".format(",".join(dblist))
+                    + f" ~/radis.json: {','.join(dblist)}"
                 )
 
         # Check database format
         if dbformat not in KNOWN_DBFORMAT:
             raise ValueError(
-                "Database format ({0}) not in known list: {1}".format(
-                    dbformat, KNOWN_DBFORMAT
-                )
+                f"Database format ({dbformat}) not in known list: {KNOWN_DBFORMAT}"
             )
         if levels is not None and levelsfmt not in KNOWN_LVLFORMAT:
             raise ValueError(
-                "Energy level format ({0}) not in known list: {1}".format(
-                    levelsfmt, KNOWN_LVLFORMAT
-                )
+                f"Energy level format ({levelsfmt}) not in known list: {KNOWN_LVLFORMAT}"
             )
-        if parfuncfmt not in [None] + KNOWN_PARFUNCFORMAT:
-            raise ValueError(
-                "Partition function format ({0}) not in known list: {1}".format(
-                    parfuncfmt, KNOWN_PARFUNCFORMAT
-                )
-            )
+        # Infer parfuncfmt if irrelevant
+
+        # if parfuncfmt not in [None] + KNOWN_PARFUNCFORMAT: # Removed
+        #     raise ValueError(
+        #         f"Partition function format ({parfuncfmt}) not in known list: {KNOWN_PARFUNCFORMAT}"
+        #     )
 
         # Line database path
         if isinstance(path, str):  # make it a list
@@ -1768,7 +2067,10 @@ class DatabankLoader(object):
                     splitext(fname)[0] + ".hdf5",
                     fname + ".hdf5",
                 ]:
-                    if likely_fname_cache in path and likely_fname_cache != fname:
+                    if (
+                        likely_fname_cache in filtered_path
+                        and likely_fname_cache != fname
+                    ):
                         filtered_path.remove(likely_fname_cache)
             new_paths += filtered_path
 
@@ -1788,16 +2090,16 @@ class DatabankLoader(object):
         # ... test paths
         for p in path:
             if not exists(p):
-                raise FileNotFoundError("databank lines file: `{0}`".format(p))
+                raise FileNotFoundError(f"databank lines file: `{p}`")
 
         # Energy levels and partition functions
         if levels is not None:
             for iso, lvl in levels.items():  # one file per isotope
                 if not exists(lvl):
-                    raise FileNotFoundError("levels = `{0}`".format(lvl))
+                    raise FileNotFoundError(f"levels = `{lvl}`")
         if parfunc is not None:  # all isotopes in same file?
             if not exists(parfunc):
-                raise FileNotFoundError("parfunc = `{0}`".format(parfunc))
+                raise FileNotFoundError(f"parfunc = `{parfunc}`")
 
         # Get cache
         if db_use_cached is None:
@@ -1808,7 +2110,6 @@ class DatabankLoader(object):
             path,
             dbformat,
             parfunc,
-            parfuncfmt,
             levels,
             levelsfmt,
             db_use_cached,
@@ -1825,7 +2126,7 @@ class DatabankLoader(object):
         path=None,
         format=None,
         parfunc=None,
-        parfuncfmt=None,
+        # parfuncfmt=None, # Removed
         levels=None,
         levelsfmt=None,
         db_use_cached=None,
@@ -1855,7 +2156,7 @@ class DatabankLoader(object):
             self.levelspath = None
         self.params.levelsfmt = levelsfmt
         self.params.parfuncpath = format_paths(parfunc)
-        self.params.parfuncfmt = parfuncfmt
+        # self.params.parfuncfmt = parfuncfmt # Removed
         self.params.include_neighbouring_lines = include_neighbouring_lines
         self.params.db_use_cached = db_use_cached
         self.params.lvl_use_cached = lvl_use_cached
@@ -1890,7 +2191,7 @@ class DatabankLoader(object):
         autoupdate: boolean
             if ``True``, all spectra calculated by this Factory are automatically
             exported in database. Default ``True`` (but only if init_database is
-            explicitely called by user)
+            explicitly called by user)
         add_info: list, or ``None``/``False``
             append these parameters and their values if they are in conditions.
             Default ``['Tvib', 'Trot']``
@@ -1900,7 +2201,7 @@ class DatabankLoader(object):
         compress: boolean, or 2
             if ``True``, Spectrum are read and written in binary format. This is faster,
             and takes less memory space. Default ``True``.
-            If ``2``, additionaly remove all redundant quantities.
+            If ``2``, additionally remove all redundant quantities.
 
         Other Parameters
         ----------------
@@ -1942,21 +2243,15 @@ class DatabankLoader(object):
     # =========================================================================
 
     def _init_equilibrium_partition_functions(
-        self, parfunc, parfuncfmt, predefined_partition_functions={}
+        self, parfunc, predefined_partition_functions={}
     ):
         """Initializes equilibrium partition functions in ``self.parsum_tab``
 
         Parameters
         ----------
-        parfuncfmt: 'cdsd', 'hapi' (see :data:`~radis.lbl.loader.KNOWN_PARFUNCFORMAT`)
-            format to read tabulated partition function file. If `hapi`, then
-            HAPI (HITRAN Python interface) [1]_ is used to retrieve them (valid if
-            your database is HITRAN data). HAPI is embedded into RADIS. Check the
-            version.
         parfunc: filename or None
             path to tabulated partition function to use.
-            If ``parfuncfmt`` is ``hapi`` then ``parfunc`` should be the link to the
-            hapi.py file. If not given, then the hapi.py embedded in RADIS is used (check version)
+            If not given, then the hapi.py embedded in RADIS is used (check version)
 
         Other Parameters
         ----------------
@@ -1966,19 +2261,63 @@ class DatabankLoader(object):
         """
 
         # Let's get the tabulated partition function (to calculate eq spectra)
-        molecule = self.input.molecule
+        molecule = self.input.species
         state = self.input.state
         self.parsum_tab[molecule] = {}
+
+        # Infer logic based on dbformat if not explicitly set
         for iso in self._get_isotope_list():
             self.parsum_tab[molecule][iso] = {}
             ParsumTab = self._build_partition_function_interpolator(
                 parfunc,
-                parfuncfmt,
-                self.input.molecule,
+                self.input.species,
                 isotope=iso,
                 predefined_partition_functions=predefined_partition_functions,
             )
             self.parsum_tab[molecule][iso][state] = ParsumTab
+
+    def set_atomic_partition_functions(self, pfsource=None):
+        """
+        Construct an interpolator or calculator for atomic partition functions and store it in the `parsum` attribute
+
+        Parameters
+        ----------
+        pfsource : ``string``
+            The source for the partition function tables for an interpolator or energy level tables for a calculator. Sources implemented so far are 'barklem' and 'kurucz' for the former, and 'nist' for the latter. 'default' is currently 'nist'.
+        """
+        if pfsource is None:
+            pfsource = self.input.pfsource
+        else:
+            self.input.pfsource = pfsource
+        species = self.input.species
+        error = False
+        if pfsource.casefold() == "default":
+            pfsource = "nist"
+        if pfsource.casefold() == "kurucz":
+            self.parsum = PartFuncKurucz(species)
+            if self.parsum.partfn is None:
+                error = True
+            # else:
+            #     self.params.parfuncpath = format_paths(self.parsum.parfuncpath)
+            #     self.params.parfuncfmt = 'atomic'
+        elif pfsource.casefold() == "barklem":
+            self.parsum = PartFuncBarklem(species)
+            if self.parsum.pf_values is None:
+                error = True
+            # else:
+            #     self.params.parfuncfmt = 'atomic'
+        elif pfsource.casefold() == "nist":
+            self.parsum = PartFuncNIST(species)
+            # self.params.levelsfmt = 'atomic'
+            # self.levelspath = format_paths(self.parsum.levelspath)
+        if error:
+            self.warn(
+                f"`pfsource` {pfsource} is not available for the species {species}. Try running `set_atomic_partition_functions` again with a different `pfsource`."
+            )
+        else:
+            self.params.parfuncpath = self.params.levelsfmt = self.levelspath = (
+                None  # all these parameters are irrelevant for atoms
+            )
 
     def _init_rovibrational_energies(self, levels, levelsfmt):
         """Initializes non equilibrium partition (which contain rovibrational
@@ -1997,7 +2336,7 @@ class DatabankLoader(object):
             possible.
         """
 
-        molecule = self.input.molecule
+        molecule = self.input.species
         state = self.input.state
         # only defined for one molecule at the moment (add loops later!)
         self.parsum_calc[molecule] = {}
@@ -2059,7 +2398,8 @@ class DatabankLoader(object):
         #        # Reset index
         #        #    (cost ~ 1 ms but is needed if the user manually edited the database
         #        #    in between the load_database() and the calculation command
-        self.df0.reset_index(inplace=True, drop=True)  # drop: don't add old index
+        if self.dataframe_type == "pandas":
+            self.df0.reset_index(inplace=True, drop=True)  # drop: don't add old index
         # Finally commented: code may crash if users edit the database manually
         # (ex: modify broadening coefficients) and forgot to reset the index,
         # but that's for advanced users anyway. The cost (time+dont know what
@@ -2095,9 +2435,7 @@ class DatabankLoader(object):
                 and count_nans(self.df0[k]) == 0
             ):
                 self.warn(
-                    "Format of column {0} was {1} instead of int. Changed to int".format(
-                        k, self.df0.dtypes[k]
-                    )
+                    f"Format of column {k} was {self.df0.dtypes[k]} instead of int. Changed to int"
                 )
                 self.df0[k] = self.df0[k].astype(np.int64)
 
@@ -2112,15 +2450,18 @@ class DatabankLoader(object):
         drop_columns,
         load_columns,
         include_neighbouring_lines=True,
-    ) -> pd.DataFrame:
-
+        output="pandas",
+    ):
         """Loads all available database files and keep the relevant one.
         Returns a Pandas dataframe.
 
         Parameters
         ----------
         database: list of str
-            list of database files
+            list of database files ::
+                    [PATH/TO/01_1000-1150_HITEMP2010.par,
+                     PATH/TO/01_1150-1300_HITEMP2010.par,
+                     PATH/TO/01_1300-1500_HITEMP2010.par]
         db_use_cached: boolean, or ``'regen'``
             if ``True``, a pandas-readable csv file is generated on first access,
             and later used. This saves on the datatype cast and conversion and
@@ -2129,12 +2470,12 @@ class DatabankLoader(object):
             If ``'regen'`` regenerate existing cache files.
         drop_columns: list
             columns names to drop from Line DataFrame after loading the file.
-            Not recommended to use, unless you explicitely want to drop information
+            Not recommended to use, unless you explicitly want to drop information
             (for instance if dealing with too large databases). If ``[]``, nothing
             is dropped. If ``'auto'``, parameters considered useless
             are dropped. See :data:`~radis.lbl.loader.drop_auto_columns_for_dbformat`
             and :data:`~radis.lbl.loader.drop_auto_columns_for_levelsfmt`.
-            If ``'all'``, parameters considered unecessary for equilibrium calculations
+            If ``'all'``, parameters considered unnecessary for equilibrium calculations
             are dropped, including all information about lines that could be otherwise
             available in :py:meth:`~radis.spectrum.spectrum.Spectrum` method.
             Warning: nonequilibrium calculations are not possible in this mode.
@@ -2144,7 +2485,7 @@ class DatabankLoader(object):
             calculations. If ``'noneq'``, also load the columns required for
             non-LTE calculations. See :data:`~radis.lbl.loader.drop_all_but_these`.
             If ``'all'``, load everything. Note that for performances, it is
-            better to load only certain columsn rather than loading them all
+            better to load only certain columns rather than loading them all
             and dropping them with ``drop_columns``.
             Default ``'equilibrium'``.
 
@@ -2211,8 +2552,10 @@ class DatabankLoader(object):
 
         # subroutine load_and_concat
         # --------------------------------------
-        def load_and_concat(files):
+
+        def load_and_concat(files, output="pandas"):
             """Contatenate many files in RAM
+
             Parameters
             ----------
             files: list of str
@@ -2227,7 +2570,7 @@ class DatabankLoader(object):
             for i, filename in enumerate(files):
 
                 if __debug__:
-                    printdbg("Loading {0}/{1}".format(i + 1, len(files)))
+                    printdbg(f"Loading {i + 1}/{len(files)}")
 
                 # Read all the lines
                 # ... this is where the cache files are read/generated.
@@ -2242,6 +2585,12 @@ class DatabankLoader(object):
                                 "Missing doi for CDSD-HITEMP. Use HITEMP-2010?",
                                 "MissingReferenceWarning",
                             )
+
+                        if self.dataframe_type == "pandas":
+                            engine = "pytables"
+                        elif self.dataframe_type == "vaex":
+                            engine = "vaex"
+
                         df = cdsd2df(
                             filename,
                             version="hitemp" if dbformat == "cdsd-hitemp" else "4000",
@@ -2251,7 +2600,8 @@ class DatabankLoader(object):
                             drop_non_numeric=True,
                             load_wavenum_min=wavenum_min,
                             load_wavenum_max=wavenum_max,
-                            engine="pytables",
+                            engine=engine,
+                            output=output,
                         )
                         # TODO: implement load_columns
                     elif dbformat in ["hitran", "hitemp"]:
@@ -2263,6 +2613,12 @@ class DatabankLoader(object):
                             self.reftracker.add(
                                 doi["HITEMP-2010"], "line database"
                             )  # [HITEMP-2010]_
+
+                        if self.dataframe_type == "pandas":
+                            engine = "pytables"
+                        elif self.dataframe_type == "vaex":
+                            engine = "vaex"
+
                         df = hit2df(
                             filename,
                             cache=db_use_cached,
@@ -2271,7 +2627,8 @@ class DatabankLoader(object):
                             drop_non_numeric=True,
                             load_wavenum_min=wavenum_min,
                             load_wavenum_max=wavenum_max,
-                            engine="pytables",
+                            engine=engine,
+                            output=output,
                         )
                     elif dbformat in ["hdf5-radisdb", "hitemp-radisdb"]:
                         if dbformat == "hitemp-radisdb":
@@ -2283,31 +2640,63 @@ class DatabankLoader(object):
                                 f"Missing doi reference for database used {filename}",
                                 "MissingReferenceWarning",
                             )
+
+                        if self.dataframe_type == "pandas":
+                            engine = "guess"
+                        elif self.dataframe_type == "vaex":
+                            engine = "vaex"
+
                         df = hdf2df(
                             filename,
                             columns=columns,
                             # cache=db_use_cached,
                             verbose=verbose,
                             # drop_non_numeric=True,
-                            isotope=self.input.isotope
-                            if self.input.isotope != "all"
-                            else None,
+                            isotope=(
+                                self.input.isotope
+                                if self.input.isotope != "all"
+                                else None
+                            ),
                             load_wavenum_min=wavenum_min,
                             load_wavenum_max=wavenum_max,
-                            engine="guess",
+                            engine=engine,
+                            output=output,
                         )
-                    elif dbformat in ["exomol"]:
+                    elif dbformat in ["geisa"]:
+                        if self.dataframe_type == "pandas":
+                            engine = "pytables"
+                        elif self.dataframe_type == "vaex":
+                            engine = "vaex"
+
+                        df = gei2df(
+                            filename,
+                            load_columns=columns,
+                            drop_non_numeric=False,
+                            load_wavenum_min=wavenum_min,
+                            load_wavenum_max=wavenum_max,
+                            engine=engine,
+                            cache=False,
+                        )
+
+                        df = add_geisa_local_quanta(df, mol=self.input.species)
+                        # Switch 'P', 'Q', 'R' to -1, 0, 1
+                        if "branch" in df:
+                            replace_PQR_with_m101(df)
+
+                    elif dbformat in [
+                        "exomol-radisdb"
+                    ]:  # Changed from "exomol" to "exomol-radisdb" for consistency
+
                         # self.reftracker.add("10.1016/j.jqsrt.2020.107228", "line database")  # [ExoMol-2020]
                         raise NotImplementedError("use fetch_databank('exomol')")
-
                     else:
-                        raise ValueError("Unknown dbformat: {0}".format(dbformat))
+                        raise ValueError(f"Unknown dbformat: {dbformat}")
                 except IrrelevantFileWarning as err:
                     if db_use_cached == "force":
                         raise
                     else:
                         # Irrelevant file, just print and continue.
-                        if verbose >= 2:
+                        if self.verbose >= 2:
                             printg(str(err))
                         continue
 
@@ -2317,10 +2706,14 @@ class DatabankLoader(object):
                     if col in drop_columns or (
                         drop_columns == "all" and col not in drop_all_but_these
                     ):
-                        del df[col]
-                        dropped.append(col)
+                        if output == "pandas":
+                            del df[col]
+                            dropped.append(col)
+                        elif output == "vaex":
+                            df.drop(col, inplace=True)
                 if verbose >= 2 and len(dropped) > 0:
-                    print("Dropped columns: {0}".format(dropped))
+
+                    print(f"Dropped columns: {dropped}")
 
                 # Crop to the wavenumber of interest
                 # TODO : is it still needed since we use load_only_wavenum_above ?
@@ -2328,11 +2721,7 @@ class DatabankLoader(object):
 
                 if __debug__:
                     if len(df) == 0:
-                        printdbg(
-                            "File {0} loaded for nothing (out of range)".format(
-                                filename
-                            )
-                        )
+                        printdbg(f"File {filename} loaded for nothing (out of range)")
 
                 # Select correct isotope(s)
                 if self.input.isotope != "all":
@@ -2343,18 +2732,28 @@ class DatabankLoader(object):
 
             # Finally: Concatenate all
             if frames == []:
-                df = (
-                    pd.DataFrame()
-                )  # a database empty error will be raised a few lines below
+                if output == "pandas":
+                    df = (
+                        pd.DataFrame()
+                    )  # a database empty error will be raised a few lines below
+                elif output == "vaex":
+                    raise EmptyDatabaseError()
+                else:
+                    raise NotImplementedError(output)
             else:
-                df = pd.concat(frames, ignore_index=True)  # reindex
+                if output == "pandas":
+                    df = pd.concat(frames, ignore_index=True)  # reindex
+                elif output == "vaex":
+
+                    df = vaex.concat(frames)
+                    df.attrs = {}
 
             return df
 
         # end subroutine load_and_concat
         # --------------------------------------
 
-        df = load_and_concat(database)
+        df = load_and_concat(database, output=output)
 
         # Final checks
 
@@ -2368,30 +2767,51 @@ class DatabankLoader(object):
 
         if len(df) == 0:
             msg = (
-                "Reference databank "
-                + "has 0 lines in range {0:.2f}-{1:.2f}cm-1".format(
-                    wavenum_min, wavenum_max
+                (
+                    "Reference databank "
+                    + f"has 0 lines in range {wavenum_min:.2f}-{wavenum_max:.2f}cm-1"
                 )
-            ) + " ({0:.2f}-{1:.2f}nm) Check your range !".format(
-                cm2nm(wavenum_min), cm2nm(wavenum_max)
+                + f" ({cm2nm(wavenum_min):.2f}-{cm2nm(wavenum_max):.2f}nm) Check your range !"
             )
             raise EmptyDatabaseError(msg)
 
         maxwavdb = df.wav.max()
         minwavdb = df.wav.min()
 
-        # ... Explicitely write molecule if not given
-        if self.input.molecule in [None, ""]:
-            id_set = df.id.unique()
-            if len(id_set) > 1:
-                raise NotImplementedError(
-                    "RADIS expects one molecule per run for the "
-                    + "moment. Got {0}. Use different runs ".format(id_set)
-                    + "and use MergeSlabs(out='transparent' afterwards"
-                )
-            self.input.molecule = get_molecule(id_set[0])
+        # ... Explicitly write molecule if not given
+        if self.input.species in [
+            None,
+            "",
+        ]:  # and self.input.species not in [None, ""]:
 
-        # ... explicitely write all isotopes based on isotopes found in the database
+            try:
+                id_set = df.id.unique()
+            except AttributeError:  # for kurucz
+                species_unique = df.species.unique()
+                assert len(species_unique) == 1
+                self.input.species = to_conventional_name(species_unique[0])
+            else:
+                if len(id_set) > 1:
+                    raise NotImplementedError(
+                        "RADIS expects one molecule per run for the "
+                        + f"moment. Got {id_set}. Use different runs "
+                        + "and use MergeSlabs(out='transparent' afterwards"
+                    )
+                self.input.species = get_molecule(id_set[0])
+
+        # Add necessary attribute for databases without 'id' column, else _remove_unecessary_columns below raises an AssertionError
+        if output in ["pandas", "vaex"]:  # no attribtes in "Jax" or "Vaex" mode
+            attrs = {}
+            attrs["molecule"] = self.input.species
+
+            if output == "vaex":
+                df.attrs = {}
+                df.attrs = attrs
+            elif output == "pandas":
+                for k, v in attrs.items():
+                    df.attrs[k] = v
+
+        # ... explicitly write all isotopes based on isotopes found in the database
         if self.input.isotope == "all":
             self.input.isotope = ",".join(
                 [str(k) for k in self._get_isotope_list(df=df)]
@@ -2406,17 +2826,15 @@ class DatabankLoader(object):
             # check no isotope shows 0 line in this range. Raise an warning if it
             # happens
             for k in isotope_list:
-                if not (sum(df.iso == k) > 0):
+                if self.dataframe_type == "pandas":
+                    iso_count = sum(df.iso == k)
+                elif self.dataframe_type == "vaex":
+                    iso_count = (df.iso == k).sum()
+                if not (iso_count > 0):
                     msg = (
-                        "Reference databank ({0:.2f}-{1:.2f}cm-1)".format(
-                            minwavdb, maxwavdb
-                        )
-                        + " has 0 lines in range ({0:.2f}-{1:.2f}cm-1)".format(
-                            wavenum_min, wavenum_max
-                        )
-                    ) + " for isotope {0}. Change your range or isotope options".format(
-                        k
-                    )
+                        f"Reference databank ({minwavdb:.2f}-{maxwavdb:.2f}cm-1)"
+                        + f" has 0 lines in range ({wavenum_min:.2f}-{wavenum_max:.2f}cm-1)"
+                    ) + f" for isotope {k}. Change your range or isotope options"
                     printwarn(msg, verbose, warnings_default)
 
         # ... check the database range looks correct
@@ -2427,9 +2845,7 @@ class DatabankLoader(object):
             if neighbour_lines > 0 and minwavdb > wavenum_min + neighbour_lines:
                 # no lines on left side
                 self.warn(
-                    "There are no lines in database in range {0:.5f}-{1:.5f}cm-1 ".format(
-                        wavenum_min, wavenum_min + neighbour_lines
-                    )
+                    f"There are no lines in database in range {wavenum_min:.5f}-{wavenum_min + neighbour_lines:.5f}cm-1 "
                     + "to calculate the effect "
                     + "of neighboring lines. Did you add all lines in the database?",
                     "OutOfRangeLinesWarning",
@@ -2437,26 +2853,20 @@ class DatabankLoader(object):
             if neighbour_lines > 0 and maxwavdb < wavenum_max - neighbour_lines:
                 # no lines on right side
                 self.warn(
-                    "There are no lines in database in range {0:.5f}-{1:.5f}cm-1 ".format(
-                        maxwavdb - neighbour_lines, maxwavdb
-                    )
+                    f"There are no lines in database in range { maxwavdb - neighbour_lines:.5f}-{maxwavdb:.5f}cm-1 "
                     + "to calculate the effect "
                     + "of neighboring lines. Did you add all lines in the database?",
                     "OutOfRangeLinesWarning",
                 )
 
         if self.verbose >= 2:
-            printg(
-                "Loaded databank in {0:.1f}s ({1:,d} lines)".format(
-                    time() - t0, len(df)
-                )
-            )
+            printg(f"Loaded databank in {time() - t0:.1f}s ({len(df):,d} lines)")
 
-        self._remove_unecessary_columns(df)
+        self._remove_unecessary_columns(df, output)
 
         return df
 
-    def _remove_unecessary_columns(self, df):
+    def _remove_unecessary_columns(self, df, output="pandas"):
         """Remove unecessary columns and add values as attributes
 
         Returns
@@ -2473,9 +2883,17 @@ class DatabankLoader(object):
                     + "in SpectrumFactory. Use radis.calc_spectrum, which "
                     + "calculates them independently then use MergeSlabs"
                 )
+            if output == "pandas":
+                df.drop("id", axis=1, inplace=True)
+            elif output == "vaex":
+                df.drop("id", inplace=True)
+            else:
+                raise NotImplementedError(output)
 
-            df.drop("id", axis=1, inplace=True)
             df_metadata.append("id")
+
+            if "attrs" not in df.columns:
+                df.attrs = {}
             df.attrs["id"] = id_set[0]
         else:
             assert "id" in df.attrs or "molecule" in df.attrs
@@ -2484,7 +2902,13 @@ class DatabankLoader(object):
             isotope_set = df.iso.unique()
 
             if len(isotope_set) == 1:
-                df.drop("iso", axis=1, inplace=True)
+                if output == "pandas":
+                    df.drop("iso", axis=1, inplace=True)
+                elif output == "vaex":
+                    df.drop("iso", inplace=True)
+                else:
+                    raise NotImplementedError(output)
+
                 df_metadata.append("iso")
                 df.attrs["iso"] = isotope_set[0]
         else:
@@ -2503,11 +2927,9 @@ class DatabankLoader(object):
             line database to parse. Default ``None``
         """
 
-        if molecule is not None and self.input.molecule != molecule:
+        if molecule is not None and self.input.species != molecule:
             raise ValueError(
-                "Expected molecule is {0} according to the inputs, but got {1} ".format(
-                    self.input.molecule, molecule
-                )
+                f"Expected molecule is {self.input.species} according to the inputs, but got {molecule} "
                 + "in line database. Check your `molecule=` parameter, or your "
                 + "line database."
             )
@@ -2515,7 +2937,7 @@ class DatabankLoader(object):
         if df is None:
             isotope_list = self.input.isotope.split(",")
         else:  # get all isotopes in line database
-            isotope_list = set(df.iso)
+            isotope_list = set(df.iso.unique())
 
         return [int(k) for k in isotope_list]
 
@@ -2609,7 +3031,7 @@ class DatabankLoader(object):
                 return None
 
     def _build_partition_function_interpolator(
-        self, parfunc, parfuncfmt, molecule, isotope, predefined_partition_functions={}
+        self, parfunc, molecule, isotope, predefined_partition_functions={}
     ):
         """Returns an universal partition function object ``parsum`` with the
         following methods defined::
@@ -2624,15 +3046,22 @@ class DatabankLoader(object):
                 {molecule: {isotope: PartitionFunctionTabulator object}}
         """
 
-        if __debug__:
-            printdbg(
-                "called _build_partition_function_interpolator"
-                + "(parfuncfmt={0}, isotope={1})".format(parfuncfmt, isotope)
-            )
-
         isotope = int(isotope)
 
-        if parfuncfmt in ["hapi", "tips"] or parfuncfmt is None:
+        if self.params.dbformat == "exomol-radisdb":
+            self.reftracker.add(doi["ExoMol-2020"], "partition function")
+            # Just read dictionary of predefined partition function
+            assert len(predefined_partition_functions) > 0
+            parsum = predefined_partition_functions[molecule][isotope]
+
+        elif "cdsd" in self.params.dbformat and parfunc is not None:
+            # Use tabulated CDSD partition functions
+            self.reftracker.add(doi["CDSD-4000"], "partition function")
+            assert len(predefined_partition_functions) == 0
+            assert molecule == "CO2"
+            parsum = PartFuncCO2_CDSDtab(isotope, parfunc)
+
+        else:  # "hapi", "tips" or parfuncfmt is None
             assert len(predefined_partition_functions) == 0
             self.reftracker.add(doi["TIPS-2020"], "partition function")
             self.reftracker.add(doi["HAPI"], "partition function")
@@ -2642,21 +3071,8 @@ class DatabankLoader(object):
             parsum = PartFuncTIPS(
                 M=molecule, I=isotope, path=parfunc, verbose=self.verbose
             )
-        elif parfuncfmt == "cdsd":  # Use tabulated CDSD partition functions
-            self.reftracker.add(doi["CDSD-4000"], "partition function")
-            assert len(predefined_partition_functions) == 0
-            assert molecule == "CO2"
-            parsum = PartFuncCO2_CDSDtab(isotope, parfunc)
-        elif parfuncfmt == "exomol":
-            self.reftracker.add(doi["ExoMol-2020"], "partition function")
-            # Just read dictionary of predefined partition function
-            assert len(predefined_partition_functions) > 0
-            parsum = predefined_partition_functions[molecule][isotope]
-        else:
-            raise ValueError(
-                "Unknown format for partition function: {0}".format(parfuncfmt)
-            )
-            # other formats ?
+            self.parsum_tab[molecule][isotope]["Tmin"] = parsum.Tmin
+            self.parsum_tab[molecule][isotope]["Tmax"] = parsum.Tmax
 
         return parsum
 
@@ -2669,7 +3085,7 @@ class DatabankLoader(object):
             parsum.at_noneq(Tvib, Trot)
 
         Partition functions are calculated from energy levels. Populations for
-        all levels (independantly of the spectral range) can optionaly be
+        all levels (independently of the spectral range) can optionally be
         calculated with argument ``update_populations=True``  (used to export
         populations of all states in Spectrum object)
 
@@ -2692,7 +3108,7 @@ class DatabankLoader(object):
         if __debug__:
             printdbg(
                 "called _build_partition_function_calculator"
-                + "(levelsfmt={0}, isotope={1})".format(levelsfmt, isotope)
+                + f"(levelsfmt={levelsfmt}, isotope={isotope})"
             )
 
         isotope = int(isotope)
@@ -2715,7 +3131,7 @@ class DatabankLoader(object):
         elif levelsfmt == "radis":
             self.reftracker.add(doi["RADIS-2018"], "rovibrational energies")
             state = getMolecule(
-                self.input.molecule, isotope, self.input.state, verbose=self.verbose
+                self.input.species, isotope, self.input.state, verbose=self.verbose
             )
             if state.doi is not None:
                 self.reftracker.add(state.doi, "spectroscopic constants")
@@ -2728,8 +3144,23 @@ class DatabankLoader(object):
             # note: use 'levels' (useless here) to specify calculations options
             # for the abinitio calculation ? Like Jmax, etc.
 
+        # read energy levels from ExoMol .states file
+        elif levelsfmt == "exomol":
+            from radis.levels.partfunc import PartFuncExoMolStates
+
+            self.reftracker.add(doi["ExoMol-2020"], "rovibrational energies")
+            parsum = PartFuncExoMolStates(
+                states_file=levels,
+                molecule=self.input.species,
+                isotope=isotope,
+                state=self.input.state,
+                use_cached=self.params.lvl_use_cached,
+                verbose=self.verbose,
+                mode=parsum_mode,
+            )
+
         else:
-            raise ValueError("Unknown format for energy levels : {0}".format(levelsfmt))
+            raise ValueError(f"Unknown format for energy levels : {levelsfmt}")
             # other formats ?
 
         return parsum
@@ -2841,7 +3272,6 @@ class DatabankLoader(object):
         isotope: int
         elec_state: str
         """
-
         parsum = self.parsum_tab[molecule][isotope][elec_state]
 
         # helps IDE find methods
@@ -2884,7 +3314,7 @@ class DatabankLoader(object):
                 "Error while Retrieving Partition Function of Molecule!"
                 + " Load the energies levels with SpectrumFactory.load_databank"
                 + "('path', load_energies=True). If using SpectrumFactory.fetch_databank()"
-                + " consider adding arguement load_energies=True"
+                + " consider adding argument load_energies=True"
             ) from err
 
         return parsum

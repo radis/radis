@@ -45,10 +45,10 @@ References
 
 
 
--------------------------------------------------------------------------------
+
 """
 
-# TODO: vectorize partition function caclulations for different temperatures. Would need
+# TODO: vectorize partition function calculations for different temperatures. Would need
 # stuff like E = df.E.values.reshape((1,-1)), etc.
 
 # TODO: store molecule_data.json in the H5 file metadata. If not done already.
@@ -63,17 +63,19 @@ import pandas as pd
 from numpy import exp
 
 import radis
+from radis.api.atomic_pf_api import (
+    fetch_kurucz_pfs,
+    fetch_NIST_pfs,
+    load_pf_Barklem2016,
+)
 from radis.api.cache_files import load_h5_cache_file, save_to_hdf
 from radis.db.classes import (
     HITRAN_CLASS1,
     HITRAN_CLASS2,
     HITRAN_CLASS3,
-    HITRAN_CLASS5,
-    HITRAN_CLASS6,
     get_molecule,
     get_molecule_identifier,
 )
-from radis.lbl.labels import vib_lvl_name_hitran_class1, vib_lvl_name_hitran_class5
 from radis.misc.basics import all_in
 from radis.misc.debug import printdbg
 from radis.misc.printer import printg
@@ -123,7 +125,7 @@ class RovibParFuncTabulator(RovibPartitionFunction):
         super(RovibParFuncTabulator, self).__init__()
 
     def at(self, T, **kwargs):
-        """Get partition function at temperature T under equilibrium
+        r"""Get partition function at temperature T under equilibrium
         conditions, from tabulated data.
 
         Parameters
@@ -149,9 +151,7 @@ class RovibParFuncTabulator(RovibPartitionFunction):
         update_populations = kwargs.pop("update_populations", False)
         if kwargs != {}:
             raise TypeError(
-                "RovibParFuncTabulator.at() got an unexpected keyword: {0}".format(
-                    kwargs.keys()
-                )
+                f"RovibParFuncTabulator.at() got an unexpected keyword: {kwargs.keys()}"
             )
         if update_populations != False:
             raise ValueError(
@@ -202,9 +202,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
             ElecState.Erovib
         except AttributeError:
             raise AttributeError(
-                "{0} has no energy function defined in RADIS".format(
-                    ElecState.get_fullname()
-                )
+                f"{ElecState.get_fullname()} has no energy function defined in RADIS"
             )
 
         # Store
@@ -220,6 +218,16 @@ class RovibParFuncCalculator(RovibPartitionFunction):
 
         if not mode in ["full summation", "tabulation"]:
             raise ValueError("Choose mode = one of 'full summation', 'tabulation'")
+        if mode == "tabulation":
+            try:
+                import vaex
+
+                vaex  # to avoid linting errors
+            except ImportError:
+                raise ImportError(
+                    "On-the-fly tabulation of partition functions requires Vaex. Install it "
+                    + "(RADIS installs it automatically on Python < 3.15)."
+                )
 
         self.mode = mode
         self._tab_at = None  # tabulated function
@@ -235,7 +243,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         """
 
     def at(self, T, update_populations=False):
-        """Get partition function at temperature T under equilibrium
+        r"""Get partition function at temperature T under equilibrium
         conditions.
 
         Parameters
@@ -265,8 +273,8 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         """
         if __debug__:
             printdbg(
-                "called RovibPartitionFunction.at(T={0}K, ".format(T)
-                + "update_populations={0})".format(update_populations)
+                f"called RovibPartitionFunction.at(T={T}K, "
+                + f"update_populations={update_populations})"
                 + f". mode = {self.mode}"
             )
 
@@ -283,7 +291,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
             return self._eq_tabulation_eval(T=T)
 
     def _eq_tabulation_setup(self, N_bins):
-        """Bins all levels into an ``E`` grid
+        r"""Bins all levels into an ``E`` grid
 
         Parameters
         ----------
@@ -294,6 +302,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         --------
         :py:func:`~radis.levels.partfunc._noneq_tabulation_eval`
         """
+        # Note @dev : this is a Vaex only feature
         shape = N_bins
         if self.verbose >= 3:
             print(f"Tabulation eq partition functions with : shape = {shape}")
@@ -302,7 +311,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         import vaex  # import delayed until now (takes ~2s to import)
 
         df = vaex.from_pandas(self.df)
-        # Vaex processs may get stuck in Spyder IDE. https://github.com/radis/radis/issues/338
+        # Vaex process may get stuck in Spyder IDE. https://github.com/radis/radis/issues/338
         # Temp fix : >>> df.executor.async_method = "awaitio"     (doesn't always work here)
 
         epsilon = 1e-4  # prevent log(0)
@@ -322,7 +331,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         self._tab_N_bins = N_bins
 
     def _eq_tabulation_eval(self, T):
-        """Computes partition function using tabulated grid
+        r"""Computes partition function using tabulated grid
 
         See Also
         --------
@@ -348,7 +357,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         else:
             raise ValueError(
                 "either g, or gvib+grot must be defined to "
-                + "calculate total degeneracy. Got: {0}".format(list(df.keys()))
+                + f"calculate total degeneracy. Got: {list(df.keys())}"
             )
 
         # Calculate
@@ -368,13 +377,14 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         self,
         Tvib,
         Trot,
+        Telec=None,
         overpopulation=None,
         vib_distribution="boltzmann",
         rot_distribution="boltzmann",
         returnQvibQrot=False,
         update_populations=False,
     ):
-        """Calculate Partition Function under non equilibrium (Tvib, Trot),
+        r"""Calculate Partition Function under non equilibrium (Tvib, Trot, Telec),
         with boltzmann/treanor distributions and overpopulations as specified
         by the user.
 
@@ -382,6 +392,9 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         ----------
         Tvib, Trot: float
             vibrational & rotational temperatures (K)
+        Telec: float, optional
+            electronic temperature (K). If provided and Te column exists in
+            energy levels, includes exp(-Te/Telec) in the partition function.
         overpopulation: dict, or ``None``
             dict of overpopulated levels: ``{'level':over_factor}``
         vib_distribution: ``'boltzmann'``, ``'treanor'``
@@ -419,8 +432,8 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         if __debug__:
             printdbg(
                 "called RovibPartitionFunction.atnoneq"
-                + "(Tvib={0}K, Trot={1}K, ... )".format(Tvib, Trot)
-                + "update_populations={0})".format(update_populations)
+                + f"(Tvib={Tvib}K, Trot={Trot}K, ... )"
+                + f"update_populations={update_populations})"
                 + f". mode = {self.mode}"
             )
 
@@ -458,6 +471,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
             return self._noneq_full_summation(
                 Tvib=Tvib,
                 Trot=Trot,
+                Telec=Telec,
                 overpopulation=overpopulation,
                 vib_distribution=vib_distribution,
                 rot_distribution=rot_distribution,
@@ -479,7 +493,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
             )
 
     def _noneq_tabulation_setup(self, N_bins, vib_distribution, rot_distribution):
-        """Bins all levels into an Evib and Erot grid
+        r"""Bins all levels into an Evib and Erot grid
 
         Parameters
         ----------
@@ -498,7 +512,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         import vaex  # import delayed until now (takes ~2s to import)
 
         df = vaex.from_pandas(self.df)
-        # Vaex processs may get stuck in Spyder IDE. https://github.com/radis/radis/issues/338
+        # Vaex process may get stuck in Spyder IDE. https://github.com/radis/radis/issues/338
         # Temp fix : >>> df.executor.async_method = "awaitio"     (doesn't always work here)
 
         epsilon = 1e-4  # prevent log(0)
@@ -541,7 +555,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         rot_distribution="boltzmann",
         returnQvibQrot=False,
     ):
-        """Computes partition function using tabulated grid
+        r"""Computes partition function using tabulated grid
 
         See Also
         --------
@@ -578,13 +592,19 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         self,
         Tvib,
         Trot,
+        Telec=None,
         overpopulation=None,
         vib_distribution="boltzmann",
         rot_distribution="boltzmann",
         returnQvibQrot=False,
         update_populations=False,
     ):
-        """Computes partition function by summing over all levels"""
+        r"""Computes partition function by summing over all levels.
+
+        For electronic spectra with multiple electronic states:
+        Q = Σ g × exp(-Te/kTelec) × exp(-Evib/kTvib) × exp(-Erot/kTrot)
+
+        If Telec is None, assumes all states have Te=0 (ground state only)."""
 
         # Get variables
         df = self.df
@@ -623,18 +643,30 @@ class RovibParFuncCalculator(RovibPartitionFunction):
                 for viblvl in overpopulation.keys():
                     if not viblvl in levels:
                         raise ValueError(
-                            "Level {0} not in energy levels database".format(viblvl)
+                            f"Level {viblvl} not in energy levels database"
                         )
                         # could be a simple warning too
                 # Add overpopulations (so they are taken into account in the partition function)
                 for viblvl, ov in overpopulation.items():
                     if ov != 1:
-                        df.loc[df.viblvl == viblvl, "nvibQvib"] *= ov
-                        # TODO: add warning if empty? I dont know how to do it without
-                        # an extra lookup though.
+                        mask = df.viblvl == viblvl
+                        if mask.sum() == 0:
+                            warn(
+                                f"Overpopulation set for level '{viblvl}' but no "
+                                f"rows match in the energy level database."
+                            )
+                        df.loc[mask, "nvibQvib"] *= ov
 
             # Calculate sum of levels
-            nQ = df.nvibQvib * df.nrotQrot
+            # Include electronic factor if Te column exists and Telec is provided
+            has_Te = "Te" in df.columns
+            use_Te = has_Te and Telec is not None
+
+            if use_Te:
+                df["nelecQelec"] = exp(-df.Te * hc_k / Telec)
+                nQ = df.nvibQvib * df.nrotQrot * df.nelecQelec
+            else:
+                nQ = df.nvibQvib * df.nrotQrot
             Q = nQ.sum()
 
             # Group by vibrational level, and get level-dependant
@@ -675,7 +707,9 @@ class RovibParFuncCalculator(RovibPartitionFunction):
                 df["nrot"] = df.nrotQrot / df.Qrot
 
             # Check that partition functions are valid
-            if __debug__:  # discarded if running with python -O
+            # Skip this check when using electronic states (use_Te) since the
+            # factorization Q = Qvib * Qrot only works for single electronic state
+            if __debug__ and not use_Te:  # discarded if running with python -O
                 # the calculation below is valid without Born-Oppenheimer, however
                 # it assumes Boltzmann distribution + no overpopulation
                 #                Qrovib = ((dfQrot.gvib*exp(-dfQrot.Evib*hc_k/Tvib))*dfQrot.Qrot).sum()
@@ -683,17 +717,17 @@ class RovibParFuncCalculator(RovibPartitionFunction):
                 Qrovib = (dfQrot.nvib * Qvib * dfQrot.Qrot).sum()
                 if not np.isclose(Q, Qrovib):
                     raise ValueError(
-                        "Rovibrational partition function ({0:.2f}) doesnt ".format(Q)
+                        f"Rovibrational partition function ({Q:.2f}) doesnt "
                         + "match value recomputed from vibrational and rotational "
-                        + "partition functions ({0:.2f}). Check how Evib and Erot ".format(
-                            Qrovib
-                        )
+                        + f"partition functions ({Qrovib:.2f}). Check how Evib and Erot "
                         + "are defined in your Energy Database"
                     )
 
             # Clean
             del df["nrotQrot"]
             del df["nvibQvib"]
+            if "nelecQelec" in df.columns:
+                del df["nelecQelec"]
 
             return Q, Qvib, dfQrot
 
@@ -702,10 +736,33 @@ class RovibParFuncCalculator(RovibPartitionFunction):
 
             g = gvib * grot
 
+            # Check if we have electronic energy (Te) and Telec is provided
+            has_Te = "Te" in df.columns
+            use_Te = has_Te and Telec is not None
+
             if vib_distribution == "boltzmann" and rot_distribution == "boltzmann":
-                nQ = g * exp(-hc_k * (df.Evib / Tvib + df.Erot / Trot))
+                if use_Te:
+                    # Full formula: Q = Σ g × exp(-Te/Telec - Evib/Tvib - Erot/Trot)
+                    nQ = g * exp(
+                        -hc_k * (df.Te / Telec + df.Evib / Tvib + df.Erot / Trot)
+                    )
+                else:
+                    # Original formula (no electronic states or Telec not provided)
+                    nQ = g * exp(-hc_k * (df.Evib / Tvib + df.Erot / Trot))
             elif vib_distribution == "treanor" and rot_distribution == "boltzmann":
-                nQ = g * exp(-hc_k * (df.Evib_h / Tvib + (df.Evib_a + df.Erot) / Trot))
+                if use_Te:
+                    nQ = g * exp(
+                        -hc_k
+                        * (
+                            df.Te / Telec
+                            + df.Evib_h / Tvib
+                            + (df.Evib_a + df.Erot) / Trot
+                        )
+                    )
+                else:
+                    nQ = g * exp(
+                        -hc_k * (df.Evib_h / Tvib + (df.Evib_a + df.Erot) / Trot)
+                    )
             else:
                 raise NotImplementedError
 
@@ -729,7 +786,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         returnQvibQrot=False,
         update_populations=False,
     ):
-        """Calculate Partition Function under non equilibrium ((Tvib1, Tvib2,
+        r"""Calculate Partition Function under non equilibrium ((Tvib1, Tvib2,
         Tvib3), Trot), with boltzmann/treanor distributions and overpopulations
         as specified by the user.
 
@@ -768,8 +825,8 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         if __debug__:
             printdbg(
                 "called RovibPartitionFunction.at_noneq_3Tvib"
-                + "(Tvib={0}K, Trot={1}K)".format(Tvib, Trot)
-                + "update_populations={0})".format(update_populations)
+                + f"(Tvib={Tvib}K, Trot={Trot}K)"
+                + f"update_populations={update_populations})"
                 + f". mode = {self.mode}"
             )
         #                               'overpopulation={0}, vib_distribution={1}'.format(overpopulation, vib_distribution)+\
@@ -788,9 +845,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
             if not all_in(["Evib1", "Evib2", "Evib3"], list(self.df.keys())):
                 raise ValueError(
                     "Evib1, Evib2, Evib3 must be defined to calculate non-equilibrium "
-                    + "partition functions with Tvib1, Tvib2, Tvib3. Got {0}".format(
-                        list(self.df.keys())
-                    )
+                    + f"partition functions with Tvib1, Tvib2, Tvib3. Got {list(self.df.keys())}"
                 )
         elif vib_distribution == "treanor":
             if not all_in(
@@ -836,7 +891,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
             )
 
     def _noneq_3Tvib_tabulation_setup(self, N_bins, vib_distribution, rot_distribution):
-        """Bins all levels into an Evib and Erot grid
+        r"""Bins all levels into an Evib and Erot grid
 
         Parameters
         ----------
@@ -855,7 +910,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         import vaex  # import delayed until now (takes ~2s to import)
 
         df = vaex.from_pandas(self.df)
-        # Vaex processs may get stuck in Spyder IDE. https://github.com/radis/radis/issues/338
+        # Vaex process may get stuck in Spyder IDE. https://github.com/radis/radis/issues/338
         # Temp fix : >>> df.executor.async_method = "awaitio"     (doesn't always work here)
 
         epsilon = 1e-4  # prevent log(0)
@@ -951,7 +1006,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         rot_distribution="boltzmann",
         returnQvibQrot=False,
     ):
-        """Computes partition function using tabulated grid
+        r"""Computes partition function using tabulated grid
 
         See Also
         --------
@@ -997,7 +1052,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         returnQvibQrot=False,
         update_populations=False,
     ):
-        """Computes partition function by summing over all levels"""
+        r"""Computes partition function by summing over all levels"""
 
         # Get variables
         Tvib1, Tvib2, Tvib3 = Tvib
@@ -1051,7 +1106,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
             return Q
 
     def reset_populations(self):
-        """Discard computed populations of all energy levels.
+        r"""Discard computed populations of all energy levels.
 
         To call on every RovibrationalPartitionFunction object before
         each new spectrum calculation
@@ -1064,7 +1119,7 @@ class RovibParFuncCalculator(RovibPartitionFunction):
     # %% Methods to get populations of all states
 
     def _get_vib_populations(self):
-        """Return vibrational populations for all levels featured in given line
+        r"""Return vibrational populations for all levels featured in given line
         set."""
 
         df = self.df
@@ -1072,14 +1127,14 @@ class RovibParFuncCalculator(RovibPartitionFunction):
         return df.drop_duplicates("viblvl")
 
     def _get_rovib_populations(self):
-        """Return rovibrational populations for all levels featured in the
+        r"""Return rovibrational populations for all levels featured in the
         energy levels list df.
 
         Notes
         -----
 
-        assumes a complete rovibrational assigmnent but no hyperfine assignment
-        (i.e: all energy levels are returned!). If hyperfine assigmnent is given,
+        assumes a complete rovibrational assignment but no hyperfine assignment
+        (i.e: all energy levels are returned!). If hyperfine assignment is given,
         this method should be modified to return only the ``roviblvl`` unique
         keys
         """
@@ -1134,6 +1189,118 @@ class PartFuncExoMol(RovibParFuncTabulator):
 
     def _at(self, T):
         return np.interp(T, self.T_range, self.Q_range)
+
+
+class PartFuncKurucz:
+    """Return partition function using interpolation of tabulated values of local files provided with kurucz linelists
+
+    Parameters
+    ----------
+    species: string
+        The atomic species in spectroscopic notation
+    """
+
+    def __init__(self, species):
+        self.partfn, self.parfuncpath = fetch_kurucz_pfs(species)
+
+    def at(self, T, potential_lowering=None):
+        """
+        Parameters
+        ----------
+        T: float
+            equilibrium temperature
+        potential_lowering: float
+            The potential lowering in cm-1/Zeff**2
+
+        Returns
+        -------
+        Q: float
+            partition function interpolated  at temperature T
+        """
+        # Interpolate to find the partition function at the desired temperature
+        if self.partfn is None:
+            raise Exception(
+                "Kurucz partition functions are unavailable for this species."
+            )
+        if potential_lowering is None:
+            raise Exception("Please specify the potential lowering.")
+        else:
+            Temp = self.partfn["T"]
+            try:
+                Qvals = self.partfn[f"{potential_lowering}"]
+            except KeyError:
+                print("Available values of potential lowering:")
+                print(
+                    *self.partfn.columns.difference(["T"], sort=False).to_list(),
+                    sep=", ",
+                )
+                raise
+
+        if T < Temp.min() or T > Temp.max():
+            raise OutOfBoundError(
+                f"The temperature {T} K is outside the tabulated range of the partition functions [{Temp.min()}, {Temp.max()}] K for Kurucz"
+            )
+        return np.interp(T, Temp, Qvals)
+
+
+class PartFuncBarklem(RovibParFuncTabulator):
+    """Return partition function using interpolation of tabulated values of the included file from Barklem & Collet (2016)
+
+    Parameters
+    ----------
+    species: string
+        The atomic species in spectroscopic notation
+    """
+
+    def __init__(self, species):
+        super(PartFuncBarklem, self).__init__()
+        # Load data in constructor
+        self.species = species
+        self.pfTdat, self.pfdat = load_pf_Barklem2016()
+        # Locate the row for the specific atom and ionization state
+        try:
+            pf_atom = self.pfdat.loc[f"{species}"]
+        except KeyError:
+            warn(
+                "Note: the partition functions from Barklem & Collet (2016) don't include this species."
+            )
+            self.pf_values = self.pfT_values = None
+        else:
+            self.pfT_values = self.pfTdat.values.flatten().astype(
+                float
+            )  # namespace["pfT_values"]
+            self.pf_values = pf_atom.values.astype(float)
+
+    def _at(self, T):
+        # Interpolate to find the partition function at the desired temperature
+        if self.pf_values is None:
+            raise Exception(
+                "The partition functions from Barklem & Collet (2016) don't include this species"
+            )
+
+        Temp = self.pfT_values
+        Qvals = self.pf_values
+
+        if T < Temp.min() or T > Temp.max():
+            raise OutOfBoundError(
+                f"The temperature {T} K is outside the tabulated range of the partition functions [{Temp.min()}, {Temp.max()}] K for Barklem & Collet (2016)"
+            )
+        return np.interp(T, Temp, Qvals)
+
+
+class PartFuncNIST(RovibParFuncCalculator):
+    # inherit from RovibParFuncCalculator for the convenience of its `at` method
+    """Return partition function using calculation based on tabulated energy levels from NIST
+
+    Parameters
+    ----------
+    species: string
+        The atomic species in spectroscopic notation
+    """
+
+    def __init__(self, species):
+        self.mode = "full summation"
+        self.df, self.levelspath = fetch_NIST_pfs(species)
 
 
 class PartFuncTIPS(RovibParFuncTabulator):
@@ -1198,19 +1365,41 @@ class PartFuncTIPS(RovibParFuncTabulator):
         if isinstance(M, str):
             M = get_molecule_identifier(M)
         if type(M) is not int:
-            raise TypeError("Molecule id must be int: got {0} ({1})".format(M, type(M)))
+            raise TypeError(f"Molecule id must be int: got {M} ({type(M)})")
         if type(I) not in [int, np.int64]:
-            raise TypeError(
-                "Isotope number must be int: got {0} ({1})".format(I, type(I))
-            )
+            raise TypeError(f"Isotope number must be int: got {I} ({type(I)})")
 
         self.partitionSum = partitionSum
         self.M = M
         self.molecule = get_molecule(M)
         self.I = I
 
+        # Get min and maximum of partition functions in TIPS
+        # Suppress HAPI import output
+        from contextlib import redirect_stdout
+
+        with redirect_stdout(None):
+            from hapi import TIPS_2021_ISOT_HASH
+
+            try:  # TIPS-2025 only exists in recent HAPI versions
+                from hapi import TIPS_2025_ISOT_HASH
+            except ImportError:
+                TIPS_2025_ISOT_HASH = {}
+
+        # Molecules added to HITRAN after TIPS-2021 (ids 56-61) only have TIPS-2025 data
+        if (M, I) in TIPS_2021_ISOT_HASH:
+            TT = TIPS_2021_ISOT_HASH[(M, I)]
+        elif (M, I) in TIPS_2025_ISOT_HASH:
+            TT = TIPS_2025_ISOT_HASH[(M, I)]
+        else:
+            raise KeyError(
+                f"No TIPS partition function in HAPI for {self.molecule} (id {M}), isotope {I}"
+            )
+        self.Tmin = min(TT)
+        self.Tmax = max(TT)
+
     def import_from_file(self, path):
-        """Import hapi.py from a given file (in case user wants to specify a
+        r"""Import hapi.py from a given file (in case user wants to specify a
         different HAPI version than the one embedded in RADIS)"""
         if sys.version == 2:
             import imp
@@ -1225,7 +1414,7 @@ class PartFuncTIPS(RovibParFuncTabulator):
         return hapi.partitionSum
 
     def _at(self, T):
-        """Get partition function of species M, isotope I at temperature T.
+        r"""Get partition function of species M, isotope I at temperature T.
 
         Called by :meth:`radis.levels.partfunc.RovibParFuncTabulator.at`
         """
@@ -1257,7 +1446,7 @@ class PartFuncTIPS(RovibParFuncTabulator):
                 }
                 raise KeyError(
                     "KeyError spotted! "
-                    + f"If you are computing GEISA spectra, this result might be because of an "
+                    + "If you are computing GEISA spectra, this result might be because of an "
                     + f"unsupported isotope. Currently isotope ID {GEISA_ns_iso[molecule]} "
                     + f"of molecule {molecule} is not supported by HAPI partitional function, "
                     + "thus stopping this spectrum calculation. Please select other isotopes "
@@ -1282,8 +1471,8 @@ def _get_cachefile_name(ElecState):
     isotope = ElecState.iso
     state = ElecState.state
     jsonfile = ElecState.jsonfile
-    filename = "{0}_{1}_iso{2}_{3}_levels.h5".format(
-        jsonfile.replace(".json", ""), molecule, isotope, state
+    filename = (
+        f"{jsonfile.replace('.json', '')}_{molecule}_iso{isotope}_{state}_levels.h5"
     )
     return filename
 
@@ -1375,6 +1564,8 @@ class PartFunc_Dunham(RovibParFuncCalculator):
     Above a certain vibrational level a Morse Potential may be used. See how
     the molecule is defined in :mod:`~radis.db.molecules`
 
+    The HITRAN class dispatch in initialization was edited with AI assistance.
+
     See Also
     --------
 
@@ -1414,7 +1605,7 @@ class PartFunc_Dunham(RovibParFuncCalculator):
             electronic_state=electronic_state, mode=mode, verbose=verbose
         )
 
-        # Check inputs ('return' is not mentionned in signature. it will just return
+        # Check inputs ('return' is not mentioned in signature. it will just return
         # after cache name is given)
         assert use_cached in [True, False, "regen", "force", "return"]
 
@@ -1483,9 +1674,9 @@ class PartFunc_Dunham(RovibParFuncCalculator):
         )
 
         # Get levels
-        if molecule in HITRAN_CLASS1 + HITRAN_CLASS2 + HITRAN_CLASS3:
+        if molecule in HITRAN_CLASS1:
             nb_vib_modes = 1
-        elif molecule in HITRAN_CLASS5 + HITRAN_CLASS6:
+        elif molecule in HITRAN_CLASS2 + HITRAN_CLASS3:
             nb_vib_modes = 3
         else:
             raise NotImplementedError
@@ -1496,9 +1687,7 @@ class PartFunc_Dunham(RovibParFuncCalculator):
             # Build energy levels
             if verbose:
                 print(
-                    "Calculating energy levels with Dunham expansion for {0}".format(
-                        ElecState.get_fullname()
-                    )
+                    f"Calculating energy levels with Dunham expansion for {ElecState.get_fullname()}"
                 )
                 if not use_cached:
                     print(
@@ -1506,7 +1695,7 @@ class PartFunc_Dunham(RovibParFuncCalculator):
                     )
             if molecule in HITRAN_CLASS1:
                 self.build_energy_levels_class1()
-            elif molecule in HITRAN_CLASS5:  # CO2
+            elif molecule == "CO2":
                 self.build_energy_levels_class5(
                     calc_Evib_per_mode=calc_Evib_per_mode,
                     calc_Evib_harmonic_anharmonic=calc_Evib_harmonic_anharmonic,
@@ -1568,11 +1757,11 @@ class PartFunc_Dunham(RovibParFuncCalculator):
 
                 else:
                     raise NotImplementedError(
-                        "group_energy_modes_in_2T_model: {0}".format(group_energy_modes)
+                        f"group_energy_modes_in_2T_model: {group_energy_modes}"
                     )
 
     def build_energy_levels_class1(self):  # , ZPE=0):
-        """in the case where only Ediss is given. Deal with vmax, Jmax later.
+        r"""in the case where only Ediss is given. Deal with vmax, Jmax later.
 
         Applies to molecules in :data:`~radis.api.hitranapi.HITRAN_CLASS1`
 
@@ -1588,6 +1777,8 @@ class PartFunc_Dunham(RovibParFuncCalculator):
             - ``Erot`` : rotational energy
             - ``viblvl`` : vibrational level name
         """
+
+        from radis.lbl.labels import vib_lvl_name_hitran_class1
 
         vib_lvl_name = vib_lvl_name_hitran_class1
 
@@ -1621,7 +1812,7 @@ class PartFunc_Dunham(RovibParFuncCalculator):
             if __debug__:
                 printdbg(
                     "Calculating Evib for "
-                    + "v={0}: {1:.2f}cm-1 (Dunham expansion)".format(v, Evib)
+                    + f"v={v}: {Evib:.2f}cm-1 (Dunham expansion)"
                 )
             # ... Rotational loop
             E = Evib
@@ -1651,15 +1842,11 @@ class PartFunc_Dunham(RovibParFuncCalculator):
                 delta_E = delta_E_last - (v + 1 - vmax) * v_inc
                 Evib = Evib + delta_E
                 if Evib > Ediss:
-                    warn(
-                        "Energy above dissociation threshold: {0}>{1}".format(
-                            Evib, Ediss
-                        )
-                    )
+                    warn(f"Energy above dissociation threshold: {Evib}>{Ediss}")
                 if __debug__:
                     printdbg(
                         "Calculating Evib for "
-                        + "v={0}: {1:.2f}cm-1 (Morse Potential)".format(v, Evib)
+                        + f"v={v}: {Evib:.2f}cm-1 (Morse Potential)"
                     )
                 # ... Rotational loop
                 J = 0
@@ -1688,9 +1875,7 @@ class PartFunc_Dunham(RovibParFuncCalculator):
         if isinstance(gs, tuple):
             raise NotImplementedError(
                 "Different degeneracies (symmetric/antisymmetric)"
-                + " not implemented for molecule {0} isotope {1}".format(
-                    ElecState.id, ElecState.iso
-                )
+                + f" not implemented for molecule {ElecState.id} isotope {ElecState.iso}"
             )
             # (for devs: to implement that efficiently see CO2 (_class5))
 
@@ -1699,7 +1884,7 @@ class PartFunc_Dunham(RovibParFuncCalculator):
         df["Erot"] = df.E - df.Evib
 
         if self.verbose:
-            print("Database generated up to v={0}, J={1}".format(v, Jmaxcalc))
+            print(f"Database generated up to v={v}, J={Jmaxcalc}")
 
         self.df = df
 
@@ -1709,10 +1894,11 @@ class PartFunc_Dunham(RovibParFuncCalculator):
         calc_Evib_harmonic_anharmonic=False,
         group_energy_modes_in_2T_model=(["Evib1", "Evib2", "Evib2"], ["Erot"]),
     ):
-        """in the case where only Ediss is given. Deal with vmax, Jmax later.
+        r"""in the case where only Ediss is given. Deal with vmax, Jmax later.
 
-        :data:`~radis.api.hitranapi.HITRAN_CLASS5` = ['CO2']
-        # Linear triatomic with large Fermi resonance
+        For CO2, a linear triatomic with large Fermi resonance. The method
+        name refers to the HITRAN2004 class number (class 2 in HITRAN2020).
+        Edited with AI assistance.
 
         Parameters
         ----------
@@ -1749,6 +1935,8 @@ class PartFunc_Dunham(RovibParFuncCalculator):
             - ``viblvl`` : vibrational level name
         """
 
+        from radis.lbl.labels import vib_lvl_name_hitran_class5
+
         vib_lvl_name = vib_lvl_name_hitran_class5
 
         ElecState = self.ElecState
@@ -1765,7 +1953,7 @@ class PartFunc_Dunham(RovibParFuncCalculator):
         if Jmax is None:
             Jmax = ElecState.Jmax
 
-        #        if vmax is None: vmax = 100    # just to prevent infinite loop. Ediss should be limitant
+        #        if vmax is None: vmax = 100    # just to prevent infinite loop. Ediss should be limited
         if Jmax is None:
             Jmax = 1000
 
@@ -1846,7 +2034,7 @@ class PartFunc_Dunham(RovibParFuncCalculator):
                             # (can there be non null 'forbidden' levels as
                             # there are forbidden transitions?).
                             # Anyway, their linestrengths are very small,
-                            # and they wont be acounted for in the
+                            # and they wont be accounted for in the
                             # partition function because of gs=0
 
                             if not calc_Evib_harmonic_anharmonic:
@@ -2007,9 +2195,7 @@ class PartFunc_Dunham(RovibParFuncCalculator):
 
         else:
             raise NotImplementedError(
-                "group_energy_modes_in_2T_model: {0}".format(
-                    group_energy_modes_in_2T_model
-                )
+                f"group_energy_modes_in_2T_model: {group_energy_modes_in_2T_model}"
             )
         #         # same as above but harder to read
         #        Evib_columns, Erot_columns = group_energy_modes_in_2T_model
@@ -2050,7 +2236,7 @@ class PartFunc_Dunham(RovibParFuncCalculator):
             Hence:
 
             - symmetric vibrational levels -> only even j numbers
-            - assymmetric vibrational levels -> only odd j numbers
+            - asymmetric vibrational levels -> only odd j numbers
 
             If oxygen atoms are different isotopologues (ex: CO2 628), then all
             levels exist
@@ -2061,7 +2247,7 @@ class PartFunc_Dunham(RovibParFuncCalculator):
             See Section (2.3) in ``The CO2 Laser by Witteman 1987,
             ISBN 3540477446, 9783540477440``
 
-            Exemples
+            Examples
             --------
 
             Output of ``is_symmetric(v1, v2, l2, v3)`` for different levels::
@@ -2133,15 +2319,13 @@ class PartFunc_Dunham(RovibParFuncCalculator):
 
         if self.verbose:
             print(
-                "Database generated up to v1={0}, v2={1}, v3={2}, J={3}".format(
-                    v1max, v2max, v3max, Jmax_calc
-                )
+                f"Database generated up to v1={v1max}, v2={v2max}, v3={v3max}, J={Jmax_calc}"
             )
 
         self.df = df
 
     def gs(self, ElecState):  # , viblvl):
-        """Get state specific rotational degeneracy.
+        r"""Get state specific rotational degeneracy.
 
         Parameters
         ----------
@@ -2160,7 +2344,7 @@ class PartFunc_Dunham(RovibParFuncCalculator):
         return gs(M, I)
 
     def gi(self, ElecState):
-        """Get state independant rotational degeneracy. Typically depends on
+        r"""Get state independent rotational degeneracy. Typically depends on
         the isotope.
 
         See Also
@@ -2174,9 +2358,265 @@ class PartFunc_Dunham(RovibParFuncCalculator):
         return gi(M, I)
 
 
+class PartFuncExoMolStates(RovibParFuncCalculator):
+    """Calculate partition functions from ExoMol .states file.
+
+    This class reads energy levels from an ExoMol .states file and uses them
+    to calculate equilibrium and non-equilibrium partition functions.
+
+    Parameters
+    ----------
+    states_file: str
+        path to ExoMol .states file
+    molecule: str
+        molecule name
+    isotope: int
+        isotope number
+
+    Other Parameters
+    ----------------
+    use_cached: bool or str
+        if ``True``, use (and generate if doesn't exist) a ``.h5`` file.
+        If ``'regen'``, regenerate cache file. If ``'force'``, raise an error
+        if file doesn't exist. Default ``True``
+    verbose: bool
+        verbosity level
+    mode: str
+        'full summation' or 'tabulation'. Default 'full summation'.
+    """
+
+    def __init__(
+        self,
+        states_file,
+        molecule,
+        isotope,
+        state="X",
+        use_cached=True,
+        verbose=False,
+        mode="full summation",
+    ):
+        # Create a minimal ElectronicState object for compatibility
+        from radis.db.classes import ElectronicState
+
+        # Create minimal electronic state
+        # For ExoMol, we don't need spectroscopic constants since we read
+        # energies directly from .states file
+        elec_state = ElectronicState(
+            molecule_name=molecule,
+            isotope=isotope,
+            state=state,
+            term_symbol="",  # unknown for ExoMol
+            spectroscopic_constants={},  # Empty dict - we don't need them
+        )
+
+        # Initialize parent with electronic state
+        super(PartFuncExoMolStates, self).__init__(
+            elec_state, mode=mode, verbose=verbose
+        )
+
+        self.states_file = states_file
+        self.use_cached = use_cached
+
+        # Load energy levels from .states file
+        self._load_energy_levels()
+
+    def _load_energy_levels(self):
+        """Load energy levels from ExoMol .states file."""
+        from pathlib import Path
+
+        from radis.api.exomolapi import read_def, read_states
+
+        states_path = Path(self.states_file)
+        states_dir = states_path.parent
+
+        # Handle both .states and .states.bz2 paths
+        # Pattern: 16O-1H__MYTHOS.states or 16O-1H__MYTHOS.states.bz2 -> 16O-1H__MYTHOS.def
+        states_name = states_path.name
+        if states_name.endswith(".states.bz2"):
+            base_name = states_name[:-11]  # Remove '.states.bz2'
+            states_bz2 = states_path
+            states_uncompressed = states_dir / f"{base_name}.states"
+        elif states_name.endswith(".states"):
+            base_name = states_name[:-7]  # Remove '.states'
+            states_uncompressed = states_path
+            states_bz2 = states_dir / f"{base_name}.states.bz2"
+        else:
+            raise ValueError(f"Unexpected states file format: {states_path}")
+
+        def_file = states_dir / f"{base_name}.def"
+
+        if not def_file.exists():
+            raise FileNotFoundError(f"Definition file not found: {def_file}")
+
+        if self.verbose:
+            print(f"Loading ExoMol states from {self.states_file}")
+
+        # Read definition
+        dic_def = read_def(def_file)
+
+        # Try to read from .bz2 file to get quantum numbers
+        # If not available, fall back to decompressed file
+        if states_bz2.exists():
+            if self.verbose:
+                print("  Reading from .bz2 file to get quantum numbers")
+            df_states = read_states(
+                states_bz2,
+                dic_def,
+                engine="csv",
+                skip_optional_data=False,  # Get quantum numbers!
+            )
+        else:
+            if self.verbose:
+                print(
+                    "  Warning: .bz2 file not found, using cached file (no quantum numbers)"
+                )
+            df_states = read_states(
+                states_uncompressed, dic_def, engine="csv", skip_optional_data=True
+            )
+
+        # Fix column mapping for MoLLIST states files
+        # The .def file says quantum labels are [v, Es, F1/F2, e/f]
+        # But the actual states file has [e/f, v, F1/F2, Es]
+        if (
+            "v" in df_states.columns
+            and "Es" in df_states.columns
+            and "e/f" in df_states.columns
+        ):
+            v_sample = df_states["v"].iloc[0]
+            if isinstance(v_sample, str) and v_sample in ["e", "f"]:
+                if self.verbose:
+                    print("  Detected MoLLIST column mismatch - fixing column mapping")
+                # Columns are mislabeled, swap them
+                mislabeled_v = df_states["v"].values.copy()  # Actually e/f
+                mislabeled_Es = df_states["Es"].values.copy()  # Actually v
+                mislabeled_ef = df_states["e/f"].values.copy()  # Actually Es
+                df_states["e/f"] = mislabeled_v
+                df_states["v"] = mislabeled_Es
+                df_states["Es"] = mislabeled_ef
+
+        # Rename 'Es' to 'ElecState' for consistency (MoLLIST uses 'Es')
+        if "Es" in df_states.columns and "ElecState" not in df_states.columns:
+            df_states["ElecState"] = df_states["Es"]
+
+        # ExoMol states file gives total energy E and total degeneracy g
+        # For diatomics, we need to separate into Evib and Erot for non-eq calculations
+        #
+        # Strategy:
+        # 1. Group states by vibrational level v
+        # 2. Find minimum E for each v (that's E_vib + E_elec)
+        # 3. Calculate E_rot = E_total - Te - E_vib_for_that_v
+        # IMPORTANT: Must account for electronic states!
+
+        # Check if we have vibrational quantum number AND electronic state
+        has_v = "v" in df_states.columns
+        has_elec = "ElecState" in df_states.columns
+
+        if has_v and has_elec:
+            # CORRECT: Group by (ElecState, v) to get proper energy separation
+            # Each electronic state has its own Te and vibrational ladder
+
+            # Calculate Te for each electronic state (min energy at v=0)
+            Te_lookup = {}
+            Evib_lookup = {}  # (elec_state, v) -> Evib
+
+            for elec_state in df_states["ElecState"].unique():
+                df_elec = df_states[df_states["ElecState"] == elec_state]
+
+                # Te = minimum energy of v=0 for this electronic state
+                df_v0 = df_elec[df_elec["v"] == 0]
+                if len(df_v0) > 0:
+                    Te = df_v0["E"].min()
+                else:
+                    Te = df_elec["E"].min()
+                Te_lookup[elec_state] = Te
+
+                # Evib for each v in this electronic state
+                for v in df_elec["v"].unique():
+                    df_v = df_elec[df_elec["v"] == v]
+                    E_v_min = df_v["E"].min()
+                    Evib_lookup[(elec_state, int(v))] = E_v_min - Te
+
+            # Calculate Evib and Erot for each state
+            Evib_vals = np.zeros(len(df_states))
+            Erot_vals = np.zeros(len(df_states))
+            Te_vals = np.zeros(len(df_states))
+
+            for i, (elec, v, E) in enumerate(
+                zip(df_states["ElecState"], df_states["v"], df_states["E"])
+            ):
+                Te = Te_lookup.get(elec, 0.0)
+                Evib = Evib_lookup.get((elec, int(v)), 0.0)
+                Te_vals[i] = Te
+                Evib_vals[i] = Evib
+                Erot_vals[i] = E - Te - Evib
+
+            if self.verbose:
+                print(f"  Electronic states found: {list(Te_lookup.keys())}")
+                for elec, Te in Te_lookup.items():
+                    print(f"    {elec}: Te = {Te:.2f} cm⁻¹")
+
+            gvib_vals = np.ones(len(df_states))
+            grot_vals = df_states["g"].values
+
+        elif has_v:
+            # Fallback: no electronic state info, group by v only
+            # This was the old buggy behavior - kept for backwards compatibility
+            # but should issue a warning
+            if self.verbose:
+                print(
+                    "  Warning: No ElecState column - grouping by v only (may be inaccurate)"
+                )
+
+            Evib_lookup = df_states.groupby("v")["E"].min().to_dict()
+            Evib_vals = df_states["v"].map(Evib_lookup).values
+            Erot_vals = df_states["E"].values - Evib_vals
+            Te_vals = np.zeros(len(df_states))
+            gvib_vals = np.ones(len(df_states))
+            grot_vals = df_states["g"].values
+
+        else:
+            # Fallback: no quantum numbers available
+            if self.verbose:
+                print("  Warning: No vibrational quantum numbers - using E as Evib")
+            Evib_vals = df_states["E"].values
+            Erot_vals = np.zeros(len(df_states))
+            Te_vals = np.zeros(len(df_states))
+            gvib_vals = np.ones(len(df_states))
+            grot_vals = df_states["g"].values
+
+        self.df = pd.DataFrame(
+            {
+                "E": df_states["E"].values,
+                "Evib": Evib_vals,
+                "Erot": Erot_vals,
+                "g": df_states["g"].values,
+                "gvib": gvib_vals,
+                "grot": grot_vals,
+            }
+        )
+
+        # Store Te if calculated
+        if has_elec:
+            self.df["Te"] = Te_vals
+
+        # Store quantum numbers if available
+        if "v" in df_states.columns:
+            self.df["v"] = df_states["v"].values
+        if "J" in df_states.columns:
+            self.df["J"] = df_states["J"].values
+        if "ElecState" in df_states.columns:
+            self.df["ElecState"] = df_states["ElecState"].values
+
+        if self.verbose:
+            print(f"  Loaded {len(self.df)} energy levels")
+            print(
+                f"  Energy range: {self.df['E'].min():.2f} - {self.df['E'].max():.2f} cm⁻¹"
+            )
+
+
 # %% Test
 if __name__ == "__main__":
 
     from radis.test.levels.test_partfunc import _run_testcases
 
-    print("Testing parfunc: {0}".format(_run_testcases()))
+    print(f"Testing parfunc: {_run_testcases()}")

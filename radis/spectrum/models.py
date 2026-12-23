@@ -25,7 +25,7 @@ see the functions in :py:mod:`radis.spectrum.operations`:
 - :func:`~radis.spectrum.operations.Transmittance_noslit`
 
 
--------------------------------------------------------------------------------
+
 
 
 """
@@ -128,7 +128,7 @@ def transmittance_spectrum(
         wavespace unit: wavelength in air (``'nm'``), wavenumber
         (``'cm-1'``), or wavelength in vacuum (``'nm_vac'``). Default ``'nm'``.
     Iunit: str
-        intensity unit. Default ``""`` (adimensionned)
+        intensity unit. Default ``""`` (adimensioned)
 
 
     Other Parameters
@@ -229,9 +229,7 @@ def experimental_spectrum(
 
     if np.shape(w) != np.shape(I):
         raise ValueError(
-            "Wavelength {0} and intensity {1} do not have the same shape".format(
-                np.shape(w), np.shape(I)
-            )
+            f"Wavelength {np.shape(w)} and intensity {np.shape(I)} do not have the same shape"
         )
     return Spectrum.from_array(
         np.array(w),

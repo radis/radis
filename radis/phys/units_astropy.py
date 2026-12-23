@@ -1,10 +1,5 @@
 # -*- coding: utf-8 -*-
-"""
-
--------------------------------------------------------------------------------
-
-
-"""
+""" """
 
 
 def convert_and_strip_units(quantity, output_unit=None, digit=10):
@@ -49,7 +44,7 @@ def convert_and_strip_units(quantity, output_unit=None, digit=10):
     if isinstance(quantity, u.Quantity):
         from astropy.units.imperial import deg_F
 
-        # TODO : make it possible to test if not adimensionned, before loading.
+        # TODO : make it possible to test if not adimensioned, before loading.
         # This would allow not to have to load Astropy.units on start-up?
         if output_unit in (u.deg_C, deg_F, u.K):
             quantity = quantity.to_value(output_unit, equivalencies=u.temperature())
@@ -57,9 +52,7 @@ def convert_and_strip_units(quantity, output_unit=None, digit=10):
             quantity = quantity.to_value(output_unit, equivalencies=u.spectral())
         else:
             raise TypeError(
-                "'output_unit' parameter is not a valid astropy unit: {0}".format(
-                    output_unit
-                )
+                f"'output_unit' parameter is not a valid astropy unit: {output_unit}"
             )
 
         if digit:

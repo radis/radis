@@ -18,11 +18,12 @@ Generate Earth blackbody::
                 T=288, eps=1)
     s.plot()
 
--------------------------------------------------------------------------------
+
 
 
 """
 
+import numpy as np
 from numpy import arange, exp, inf, ones_like, zeros_like
 
 from radis.phys.air import air2vacuum
@@ -31,7 +32,7 @@ from radis.phys.units import Unit as Q_
 from radis.phys.units import conv2
 
 
-def planck(lmbda, T, eps=1, unit="mW/cm2/sr/nm"):
+def planck(lambda_, T, eps=1, unit="mW/cm2/sr/nm"):
     r"""Planck function for blackbody radiation.
 
     .. math::
@@ -57,8 +58,11 @@ def planck(lmbda, T, eps=1, unit="mW/cm2/sr/nm"):
     --------
     :py:func:`~radis.tools.blackbody.sPlanck`, :py:func:`~radis.phys.blackbody.planck_wn`
     """
+    if np.any(np.asarray(T) <= 0):
+        raise ValueError(f"Temperature must be strictly positive (K), got T={T}")
+
     k = k_b
-    lbd = lmbda * 1e-9
+    lbd = lambda_ * 1e-9
     iplanck = (
         eps * (2 * h * c**2 / lbd**5) * (1 / (exp(h * c / (lbd * k * T)) - 1))
     )  # S.I  (W.sr-1.m-3)
@@ -97,14 +101,15 @@ def planck_wn(wavenum, T, eps=1, unit="mW/cm2/sr/cm-1"):
     --------
     :py:func:`~radis.tools.blackbody.sPlanck`, :py:func:`~radis.phys.blackbody.planck`
     """
+    if np.any(np.asarray(T) <= 0):
+        raise ValueError(f"Temperature must be strictly positive (K), got T={T}")
+
     k = k_b_CGS
     h = h_CGS
     c = c_CGS
 
     iplanck = (
-        eps
-        * (2 * h * c**2 * wavenum**3)
-        * (1 / (exp(h * c * wavenum / (k * T)) - 1))
+        eps * (2 * h * c**2 * wavenum**3) * (1 / (exp(h * c * wavenum / (k * T)) - 1))
     )
     # iplanck in erg/s/sr/cm2/cm-1
     iplanck *= 1e-4  # erg/s/sr/cm2/cm-1 > mW/sr/cm^2/cm-1
@@ -127,7 +132,7 @@ def sPlanck(
     eps=1,
     wstep=0.01,
     medium="air",
-    **kwargs
+    **kwargs,
 ):
     r"""Return a RADIS :py:class:`~radis.spectrum.spectrum.Spectrum` object with blackbody radiation.
 
@@ -180,6 +185,10 @@ def sPlanck(
     .. math::
         \epsilon 2h c^2 {\nu}^3 \frac{1}{\operatorname{exp}\left(\frac{h c \nu}{k T}\right)-1}
 
+    Additional Reference:
+    - ["Blackbody Radiation and Planck's Law," Optics Express]
+    (https://opg.optica.org/oe/fulltext.cfm?uri=oe-14-18-8121&id=97928).
+
     See Also
     --------
     :py:func:`~radis.phys.blackbody.planck`, :py:func:`~radis.phys.blackbody.planck_wn`
@@ -203,8 +212,9 @@ def sPlanck(
         elif medium == "vacuum":
             waveunit = "nm_vac"
         else:
-            raise ValueError(medium)
-
+            raise NotImplementedError(
+                f"The medium = {medium} was not implemented for a black body."
+            )
     if T is None:
         raise ValueError("T must be defined")
 
@@ -242,7 +252,7 @@ def sPlanck(
         units={"radiance_noslit": Iunit, "transmittance_noslit": "", "absorbance": ""},
         cond_units={"wstep": waveunit},
         wunit=waveunit,
-        name="Planck {0}K, eps={1:.2g}".format(T, eps),
+        name=f"Planck {T}K, eps={eps:.2g}",
     )
 
 

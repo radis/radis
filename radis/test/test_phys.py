@@ -17,10 +17,9 @@ Run only fast tests (i.e: tests that have a 'fast' label)::
 
     pytest -m fast
 
--------------------------------------------------------------------------------
+
 
 """
-
 
 import numpy as np
 import pytest
@@ -41,10 +40,15 @@ from radis.phys.convert import (
     cm2hz,
     cm2J,
     cm2K,
+    cm2nm,
+    cm2nm_air,
     dcm2dnm,
+    dcm2dnm_air,
     dhz2dnm,
+    div_safe,
     dnm2dcm,
     dnm2dhz,
+    dnm_air2dcm,
     eV2cm,
     eV2J,
     eV2K,
@@ -54,8 +58,10 @@ from radis.phys.convert import (
     nm2cm,
     nm2eV,
     nm2hz,
+    nm_air2cm,
     torr2atm,
     torr2bar,
+    zero2nan,
 )
 from radis.phys.units import conv2, is_homogeneous
 
@@ -71,7 +77,7 @@ def test_convert(verbose=True, *args, **kwargs):
     assert J2cm(cm2J(E)) == E
     assert K2cm(cm2K(E)) == E
     if verbose:
-        print("K -> cm: ~ {0:.2f} K/cm".format(cm2K(1)))
+        print(f"K -> cm: ~ {cm2K(1):.2f} K/cm")
 
     E = 1  # eV
     assert eV2cm(E) == J2cm(eV2J(1))
@@ -91,13 +97,7 @@ def test_convert(verbose=True, *args, **kwargs):
     lbd_0 = 632.8
     fwhm_hz = dnm2dhz(fwhm, lbd_0)  # ~ 1.5 GHz
     if verbose:
-        print(
-            (
-                "{0:.2g} nm broadening at {1} nm = {2:.2g} Ghz".format(
-                    fwhm, lbd_0, fwhm_hz * 1e-9
-                )
-            )
-        )
+        print((f"{fwhm:.2g} nm broadening at {lbd_0} nm = {fwhm_hz * 1e-9:.2g} Ghz"))
     assert isclose(fwhm_hz * 1e-9, 1.4973307983125002)
     assert isclose(dhz2dnm(fwhm_hz, nm2hz(lbd_0)), fwhm)
 
@@ -109,9 +109,38 @@ def test_convert(verbose=True, *args, **kwargs):
     assert isclose(1 / hz2cm(1e9), 30, atol=0.1)  # 1 Ghz is about 30 cm
     assert hz2cm(cm2hz(600)) == 600
 
-    return True
+
+@pytest.mark.fast
+def test_air_conversions(verbose=True, *args, **kwargs):
+    """Test air wavelength conversion functions."""
+    wl_cm1 = 15000  # cm-1
+    wl_nm_air = cm2nm_air(wl_cm1)
+    # Round-trip consistency
+    assert isclose(nm_air2cm(wl_nm_air), wl_cm1, rtol=1e-6)
+    assert wl_nm_air < cm2nm(wl_cm1)  # air < vacuum
+    # Hard-coded reference values (Ciddor 1996 dispersion formula)
+    assert isclose(wl_nm_air, 666.483, rtol=1e-4)
+    assert isclose(cm2nm(wl_cm1), 666.667, rtol=1e-4)
+    # Delta conversions
+    fwhm_cm, nu_0 = 10, 15000
+    fwhm_nm_air = dcm2dnm_air(fwhm_cm, nu_0)
+    assert isclose(dnm_air2dcm(fwhm_nm_air, cm2nm_air(nu_0)), fwhm_cm, rtol=1e-6)
+    assert isclose(fwhm_nm_air, 0.4443, rtol=1e-3)
 
 
+@pytest.mark.fast
+def test_safe_division_functions(verbose=True, *args, **kwargs):
+    """Test zero2nan and div_safe helper functions."""
+    assert np.isnan(zero2nan(0)) and zero2nan(5) == 5
+    arr = np.array([0.0, 1.0, 2.0, 0.0, 3.0])
+    result = zero2nan(arr)
+    assert np.isnan(result[0]) and np.isnan(result[3]) and result[2] == 2.0
+    safe_reciprocal = div_safe(lambda x: 1 / x)
+    result = safe_reciprocal(np.array([1.0, 2.0, 0.0, 4.0]))
+    assert result[0] == 1.0 and result[1] == 0.5 and np.isnan(result[2])
+
+
+@pytest.mark.fast
 def test_units(verbose=True, *args, **kwargs):
 
     # Test unit-ware arrays
@@ -127,7 +156,7 @@ def test_units(verbose=True, *args, **kwargs):
     for a, f, r, t in convtable:
         cr = conv2(a, f, t)
         if verbose:
-            print(("{0} {1} = {2} {3}".format(a, f, cr, t)))
+            print(f"{a} {f} = {cr} {t}")
         assert isclose(cr, r)
 
     # Ensures that an error is raised if units with angles are converted
@@ -137,14 +166,13 @@ def test_units(verbose=True, *args, **kwargs):
     with pytest.raises(TypeError):
         conv2(1, "mW/cm**2/sr/nm", "mW/cm**2/nm")
 
-    return True
-
 
 def _run_testcases(*args, **kwargs):
 
-    assert test_convert(*args, **kwargs)
-    assert test_units(*args, **kwargs)
-
+    test_convert(*args, **kwargs)
+    test_air_conversions(*args, **kwargs)
+    test_safe_division_functions(*args, **kwargs)
+    test_units(*args, **kwargs)
     return True
 
 

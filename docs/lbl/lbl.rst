@@ -20,13 +20,7 @@ Calculations are performed within the :class:`~radis.lbl.factory.SpectrumFactory
 .. toctree::
    :maxdepth: 3
 
-   lbl
-
-For any other question you can use the `Q&A forum <https://groups.google.com/forum/#!forum/radis-radiation>`__,
-the `GitHub issues <https://github.com/radis/radis/issues>`__ or the
-community chats on `Gitter <https://gitter.im/radis-radiation/community>`__ or
-`Slack <https://radis.github.io/slack-invite/>`__ . |badge_gitter| |badge_slack|
-
+   gpu
 
 .. include:: _databases.rst
 
@@ -153,7 +147,7 @@ You can also compute the chemical equilibrium composition in
 other codes like [CANTERA]_, and feed the output to
 RADIS :py:func:`~radis.lbl.calc.calc_spectrum`. The
 :py:func:`~radis.tools.gascomp.get_eq_mole_fraction` function
-provides an interace to [CANTERA]_ directly from RADIS ::
+provides an interface to [CANTERA]_ directly from RADIS ::
 
     from radis import calc_spectrum, get_eq_mole_fraction
 
@@ -182,21 +176,13 @@ or supply an energy level database. In the latter case, you need to edit the
 :ref:`Configuration file <label_lbl_config_file>` .
 
 
-Fit a Spectrum
---------------
-
-
-.. minigallery:: radis.lbl.factory.fit_spectrum
-
-
-
 Calculating spectrum using GPU
 ------------------------------
 
 RADIS also supports CUDA-native parallel computation, specifically
 for lineshape calculation and broadening. To use these GPU-accelerated methods to compute the spectra, use either :py:func:`~radis.lbl.calc.calc_spectrum`
 function with parameter `mode` set to `gpu`, or :py:meth:`~radis.lbl.factory.SpectrumFactory.eq_spectrum_gpu`. In order to use these methods,
-ensure that your system has an Nvidia GPU with compute capability of atleast 3.0 and CUDA Toolkit 8.0 or above. Refer to
+ensure that your system has an Nvidia GPU with compute capability of at least 3.0 and CUDA Toolkit 8.0 or above. Refer to
 :ref:`GPU Spectrum Calculation on RADIS <label_radis_gpu>` to see how to setup your system to run GPU accelerated spectrum
 calculation methods, examples and performance tests.
 
@@ -238,7 +224,6 @@ the flow chart below:
 
 .. image:: https://radis.readthedocs.io/en/latest/_images/RADIS_flow_chart.svg
     :alt: https://radis.readthedocs.io/en/latest/_images/RADIS_flow_chart.svg
-    :scale: 100 %
 
 The detail of the functions that perform each step of the RADIS calculation flow chart
 is given in :ref:`Architecture <label_dev_architecture>`.
@@ -331,7 +316,7 @@ The configuration file will help to:
 
 .. note::
 
-    it is also possible to work with local line databases without a configuration file,
+    It is also possible to work with local line databases without a configuration file,
     either by giving a file to the `databank=...` parameter of :py:func:`~radis.lbl.calc.calc_spectrum` ,
     or by giving to :py:meth:`~radis.lbl.loader.DatabankLoader.load_databank` the line database path,
     format, and partition function format directly.
@@ -342,9 +327,7 @@ The configuration file will help to:
 
 
 A ``~/radis.json`` is user-dependant, and machine-dependant. It contains a list of database, each of which
-is specific to a given molecule. It typically looks like::
-
-str: Typical expected format of a ~/radis.json entry::
+is specific to a given molecule. Typical expected format of a ``~/radis.json`` entry::
 
     {
       "database": {                                     # database key: all databanks information are stored in this key
@@ -358,7 +341,6 @@ str: Typical expected format of a ~/radis.json entry::
             "format": "hitran",                         # 'hitran' (HITRAN/HITEMP), 'cdsd-hitemp', 'cdsd-4000'
                                                         # databank text file format. More info in
                                                         # SpectrumFactory.load_databank function.
-            "parfuncfmt": "hapi"                        # calculate partition functions
           }
       }
     }
@@ -373,7 +355,6 @@ Following is an example where the path variable uses a wildcard ``*`` to find al
             "format": "hitran",                         # 'hitran' (HITRAN/HITEMP), 'cdsd-hitemp', 'cdsd-4000'
                                                         # databank text file format. More info in
                                                         # SpectrumFactory.load_databank function.
-            "parfuncfmt": "hapi"                        # calculate partition functions
           }
       }
     }
@@ -395,18 +376,9 @@ partition functions, for instance::
             "format": "hitran",                           # 'hitran' (HITRAN/HITEMP), 'cdsd-hitemp', 'cdsd-4000'
                                                           # databank text file format. More info in
                                                           # SpectrumFactory.load_databank function.
-            "parfuncfmt": "cdsd",                         # 'cdsd', 'hapi', etc.
-                                                          # format to read tabulated partition function
-                                                          # file. If `hapi`, then HAPI (HITRAN Python
-                                                          # interface) is used to retrieve them (valid if
-                                                          # your databank is HITRAN data). HAPI is embedded
-                                                          # into RADIS. Check the version. If not specified then 'hapi'
-                                                          # is used as default
             "parfunc": "PATH/TO/cdsd_partition_functions.txt"
                                                           # path to tabulated partition function to use.
-                                                          # If `parfuncfmt` is `hapi` then `parfunc`
-                                                          # should be the link to the hapi.py file. If
-                                                          # not given, then the hapi.py embedded in RADIS
+                                                          # If not given, then the hapi.py embedded in RADIS
                                                           # is used (check version)
           }
       }
@@ -450,13 +422,8 @@ The full description of a `~/radis.json` entry is given in :py:data:`~radis.misc
   ``'cdsd-hitemp'`` and ``'cdsd-4000'`` for the different CDSD versions (for CO2 only). See full list in
   :py:data:`~radis.lbl.loader.KNOWN_DBFORMAT`.
 
-- ``parfuncfmt``: ``cdsd``, ``hapi`` is the format of the tabulated partition functions used.
-  If ``'hapi'``, then [HAPI]_ is used to retrieve them (valid if your databank is HITRAN data).
-  See full list in :py:data:`~radis.lbl.loader.KNOWN_PARFUNCFORMAT`
-
 - ``parfunc`` is the path to the tabulated partition function to use in in equilibrium calculations
-  (:py:meth:`~radis.lbl.factory.SpectrumFactory.eq_spectrum`). If ``parfuncfmt`` is ``'hapi'`` then `parfunc` should be
-  the link to the hapi.py file. If not given, then the :py:mod:`~radis.io.hitran.hapi` embedded in RADIS
+  (:py:meth:`~radis.lbl.factory.SpectrumFactory.eq_spectrum`). If not given, then the :py:mod:`~radis.io.hitran.hapi` embedded in RADIS
   is used (check version)
 
 - ``levels_iso#`` are the path to the energy levels to use for each isotope, which are needed for
@@ -483,21 +450,18 @@ which will create a ``~/radis.json`` file with the following content ::
             "info": "HITRAN 2016 database, CO2, 1 main isotope (CO2-626), bandhead: 2380-2398 cm-1 (4165-4200 nm)",
             "path": "PATH_TO\\radis\\radis\\test\\files\\hitran_co2_626_bandhead_4165_4200nm.par",
             "format": "hitran",
-            "parfuncfmt": "hapi",
             "levelsfmt": "radis"
           },
           "HITRAN-CO-TEST": {
             "info": "HITRAN 2016 database, CO, 3 main isotopes (CO-26, 36, 28), 2000-2300 cm-1",
             "path": "PATH_TO\\radis\\radis\\test\\files\\hitran_co_3iso_2000_2300cm.par",
             "format": "hitran",
-            "parfuncfmt": "hapi",
             "levelsfmt": "radis"
           },
           "HITEMP-CO2-TEST": {
             "info": "HITEMP-2010, CO2, 3 main isotope (CO2-626, 636, 628), 2283.7-2285.1 cm-1",
             "path": "PATH_TO\\radis\\radis\\test\\files\\cdsd_hitemp_09_fragment.txt",
             "format": "cdsd-hitemp",
-            "parfuncfmt": "hapi",
             "levelsfmt": "radis"
           }
       }
@@ -555,7 +519,7 @@ Connect to a Spectrum Database
 ------------------------------
 
 In RADIS, the same code can be used to retrieve precomputed spectra if they exist,
-or calculate them and store them if they don't. See :ref:`Precompute Spectra <label_lbl_precompute_spectra>`
+or calculate them and store them if they don't. See :ref:`Precompute Spectra <label_lbl_precompute_spectra>` and the following example:
 
 
 .. minigallery:: radis.SpecDatabase
@@ -569,7 +533,7 @@ Performance
 
 RADIS is very optimized, making use of C-compiled libraries (NumPy, Numba) for computationally intensive steps,
 and data analysis libraries (Pandas) to handle lines databases efficiently.
-Additionaly, different strategies and parameters are used to improve performances further:
+Additionally, different strategies and parameters are used to improve performances further:
 
 Line Database Reduction Strategies
 ----------------------------------
@@ -585,7 +549,7 @@ Additional strategies (deactivated by default):
 
 - *weak lines* (pseudo-continuum): lines which are close to a much stronger line are called weak lines.
   They are added to a pseudo-continuum and their lineshape is calculated with a simple
-  rectangular approximation.
+  rectangular approximation. This feature will be deprecated in the future.
   See the default value in the arguments of :py:attr:`~radis.lbl.loader.Parameters.pseudo_continuum_threshold`
   (see arguments of :py:meth:`~radis.lbl.factory.SpectrumFactory.eq_spectrum`)
 
@@ -604,10 +568,19 @@ Two approaches can be used:
 RADIS implements the two approaches as well as various strategies and parameters
 to calculate the lineshapes efficiently.
 
-- *broadening width* : lineshapes are calculated on a reduced spectral range.
-  Voigt computation calculation times scale linearly with that parameter.
-  Gaussian x Lorentzian calculation times scale as a square with that parameter.
-  parameters: broadening_max_width
+- *LDM* :  lines are projected on a Lineshape database to reduce the number of calculated
+  lineshapes from millions to a few dozens.
+  With this optimization strategy, the lineshape convolution becomes almost instantaneous
+  and all the other strategies are rendered useless. Projection of all lines on the lineshape
+  database becomes the performance bottleneck.
+  Parameters: :py:attr:`~radis.lbl.loader.Parameters.ldm_res_L`,
+  :py:attr:`~radis.lbl.loader.Parameters.ldm_res_G`.
+  (this is the default strategy implemented in RADIS). Learn more in [Spectral-Synthesis-Algorithm]_
+
+- *broadening width* : lineshapes are calculated on a reduced spectral range because the
+  Voigt computation times scale linearly with that parameter.
+  (Gaussian x Lorentzian calculation times scale as a square with that parameter.)
+  Parameters: :py:attr:`~radis.lbl.loader.Parameters.broadening_max_width`
 
 - *Voigt approximation* : Voigt is calculated with an analytical approximation.
   Parameter : :py:attr:`~radis.lbl.loader.Parameters.broadening_max_width` and
@@ -623,19 +596,8 @@ to calculate the lineshapes efficiently.
   calculate the lineshape wings with a lower resolution. This strategy is not
   implemented in RADIS.
 
-- *LDM* :  lines are projected on a Lineshape database to reduce the number of calculated
-  lineshapes from millions to a few dozens.
-  With this optimization strategy, the lineshape convolution becomes almost instantaneous
-  and all the other strategies are rendered useless. Projection of all lines on the lineshape
-  database becomes the performance bottleneck.
-  parameters: :py:attr:`~radis.lbl.loader.Parameters.ldm_res_L`,
-  :py:attr:`~radis.lbl.loader.Parameters.ldm_res_G`.
-  (this is the default strategy implemented in RADIS). Learn more in [Spectral-Synthesis-Algorithm]_
-
-More details on the parameters below:
-
-Computation parameters
-----------------------
+Recommandations for speeding up spectra computations
+-----------------------------------------------------
 
 If performance is an issue (for instance when calculating polyatomic spectra on large spectral ranges), you
 may want to tweak the computation parameters in :py:func:`~radis.lbl.calc.calc_spectrum` and
@@ -645,13 +607,9 @@ impact on the calculation performances are:
 - The ``broadening_max_width``, which defines the spectral range over which the broadening is calculated.
 - The linestrength ``cutoff``, which defines which low intensity lines should be discarded. See
   :meth:`~radis.lbl.base.BaseFactory.plot_linestrength_hist` to choose a correct cutoff.
+- The ``pseudo_continuum_threshold`` defines a threshold to integrate weak lines into a continuum. This solution will be deprecated in the future.
 
 Check the [RADIS-2018]_ article for a quantitative assessment of the influence of the different parameters.
-
-Other strategies are possible, such as calculating the weak lines in a pseudo-continuum. This can
-result in orders of magnitude improvements in computation performances.:
-
-- The ``pseudo_continuum_threshold`` defines which treshold should be used.
 
 See the :py:func:`~radis.test.lbl.test_broadening.test_abscoeff_continuum` case in ``radis/test/lbl/test_broadening.py``
 for an example, which can be run with (you will need the CDSD-HITEMP database installed) ::
@@ -706,7 +664,7 @@ or ``db_use_cached=False, lvl_use_cached=False`` in :py:class:`~radis.lbl.factor
 
 You can also use :py:meth:`~radis.lbl.loader.DatabankLoader.init_databank` instead of the default
 :py:meth:`~radis.lbl.loader.DatabankLoader.load_databank`. The former will save the line database parameter,
-and only load them if needed. This is useful if used in conjonction with
+and only load them if needed. This is useful if used in conjunction with
 :py:meth:`~radis.lbl.loader.DatabankLoader.init_database`, which will retrieve precomputed spectra from
 a database if they exist.
 
@@ -767,7 +725,7 @@ calculation steps at runtime. Example with ``verbose=3``::
                       verbose=3,
                       )
 
-Performance profiles are kept in the output spectrum ``conditions['profiler']`` dictionary.
+Performance profiles are kept in the output spectrum ``Spectrum.profiler`` dictionary.
 You can also use the :py:meth:`~radis.lbl.factory.SpectrumFactory.print_perf_profile`
 method in the SpectrumFactory object or the :py:meth:`~radis.spectrum.spectrum.Spectrum.print_perf_profile`
 method in the Spectrum object to print them in the console :
@@ -777,6 +735,7 @@ For the above example::
     s.print_perf_profile()
 
 ::
+
     # Output:
         spectrum_calculation      0.189s ████████████████
             check_line_databank              0.000s
@@ -836,9 +795,9 @@ The following Benchmarks were used to derive the time complexity:
 Complexity vs Calculation Time Visualizations for different optimizations and broadening_method:
 
 
-|    LBL>Voigt: `LINK <https://public.tableau.com/app/profile/anand.kumar4841/viz/LegacyComplexityvsCalculationTime/Sheet1>`_
-|    DIT>Voigt: `LINK <https://public.tableau.com/app/profile/anand.kumar4841/viz/2_096e-07lines_calculated7_185e-091wLwGSpectral_PointslogSpectral_Points/Sheet1>`_
-|    DIT>FFT: `LINK <https://public.tableau.com/app/profile/anand.kumar4841/viz/LDMLatestLDMFFTComplexity4_675e-081wLwGSpectralPointslogSpectralPoints/Sheet1>`_
+|    LBL>Voigt: `LINK <https://public.tableau.com/app/profile/anand.kumar4841/viz/LegacyComplexityvsCalculationTime/Sheet1>`__
+|    DIT>Voigt: `LINK <https://public.tableau.com/app/profile/anand.kumar4841/viz/2_096e-07lines_calculated7_185e-091wLwGSpectral_PointslogSpectral_Points/Sheet1>`__
+|    DIT>FFT: `LINK <https://public.tableau.com/app/profile/anand.kumar4841/viz/LDMLatestLDMFFTComplexity4_675e-081wLwGSpectralPointslogSpectralPoints/Sheet1>`__
 
 Precompute Spectra
 ------------------

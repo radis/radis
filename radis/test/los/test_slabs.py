@@ -12,7 +12,7 @@ Run only fast tests (i.e: tests that a  'fast' label)::
 
     pytest -m fast
 
--------------------------------------------------------------------------------
+
 
 """
 
@@ -28,7 +28,6 @@ def test_merge_slabs(
     plot=False,
     close_plots=True,
     warnings=True,
-    debug=False,
     *args,
     **kwargs,
 ):
@@ -59,38 +58,49 @@ def test_merge_slabs(
 
         # Merge 50 times s1 in the same slab
         s50 = [s1] * 50
-        s1N = MergeSlabs(*s50, optically_thin=optically_thin, debug=debug)
+        s1N = MergeSlabs(*s50, optically_thin=optically_thin)
 
         if plot:
             for k in ["radiance_noslit"]:  # , 'transmittance_noslit']:
                 s2.plot(k, lw=3, label="1x[CO=0.5]")
                 s1N.plot(k, nfig="same", label="50x[CO=0.01]")
                 plt.legend()
-                plt.title("Optically thin: {0}".format(optically_thin))
+                plt.title(f"Optically thin: {optically_thin}")
                 plt.tight_layout()
 
         if verbose:
             print("test_merge_slabs")
             print(
-                "... Compare 50x[CO=0.01] vs 1x[CON=0.5] (optically thin: {0})".format(
-                    optically_thin
-                )
+                f"... Compare 50x[CO=0.01] vs 1x[CON=0.5] (optically thin: {optically_thin})"
             )
             print(
-                "... Difference: {0:.2f}%".format(
-                    abs(s1N.get_power() / s2.get_power() - 1) * 100
-                )
+                f"... Difference: {abs(s1N.get_power() / s2.get_power() - 1) * 100:.2f}%"
             )
         assert np.isclose(s2.get_power(), s1N.get_power(), 1.5e-2)
 
-    return True
+
+@pytest.mark.fast
+def test_merge_slabs_resample_intersect(verbose=True, *args, **kwargs):
+    """Test MergeSlabs with resample='intersect' option."""
+    from radis.spectrum.operations import crop
+    from radis.test.utils import getTestFile
+    from radis.tools.database import load_spec
+
+    s = load_spec(getTestFile("CO_Tgas1500K_mole_fraction0.01.spec"), binary=True)
+    s.update("all")
+    s1 = crop(s, 2000, 2200, "cm-1", inplace=False)
+    s2 = crop(s, 2100, 2300, "cm-1", inplace=False)
+    s_merged = MergeSlabs(s1, s2, resample="intersect")
+    w, _ = s_merged.get("radiance_noslit")
+    assert np.isclose(w.min(), 2100)
+    assert np.isclose(w.max(), 2200)
 
 
 @pytest.mark.fast
 def test_equilibrium_condition():
     """See issue #370
 
-    'thermal_equilibrium' is used to reocmpute some spectral arrays from others,
+    'thermal_equilibrium' is used to recompute some spectral arrays from others,
     it is important to make sure a line-of-sight doesn't assume thermal equilibrium wrongly
     """
 
@@ -119,9 +129,9 @@ def test_equilibrium_condition():
 
 @pytest.mark.fast
 def test_serial_slabs_transmittance(
-    verbose=True, plot=False, warnings=True, debug=False, *args, **kwargs
+    verbose=True, plot=False, warnings=True, *args, **kwargs
 ):
-    """Add some slabs in serie, ensure that overall transmittance decreases
+    """Add some slabs in series, ensure that overall transmittance decreases
     Also check that some quantities are propagated (like path length?)
 
     """
@@ -161,14 +171,12 @@ def test_serial_slabs_transmittance(
     if verbose:
         print("Tested Serialslabs transmittance decreases s1>s2: OK")
 
-    return True
-
 
 @pytest.mark.fast
 def test_serial_slabs_radiance(
-    verbose=True, plot=False, warnings=True, debug=False, *args, **kwargs
+    verbose=True, plot=False, warnings=True, *args, **kwargs
 ):
-    """Add some slabs in serie under optically thin conditions, ensures
+    """Add some slabs in series under optically thin conditions, ensures
     that radiance is about the sum of all.
     """
 
@@ -206,14 +214,11 @@ def test_serial_slabs_radiance(
     s_serial = s > s
     assert s_serial == s_los
 
-    return True
-
 
 def _run_testcases(
     verbose=True,
     plot=True,
     close_plots=True,
-    debug=False,
     warnings=True,
     *args,
     **kwargs,
@@ -223,23 +228,20 @@ def _run_testcases(
         verbose=verbose,
         plot=plot,
         close_plots=close_plots,
-        debug=debug,
         warnings=warnings,
         *args,
         **kwargs,
     )
 
     test_serial_slabs_transmittance(
-        verbose=verbose, plot=plot, debug=debug, warnings=warnings, *args, **kwargs
+        verbose=verbose, plot=plot, warnings=warnings, *args, **kwargs
     )
 
     test_serial_slabs_radiance(
-        verbose=verbose, plot=plot, debug=debug, warnings=warnings, *args, **kwargs
+        verbose=verbose, plot=plot, warnings=warnings, *args, **kwargs
     )
 
     test_equilibrium_condition()
-
-    return True
 
 
 if __name__ == "__main__":

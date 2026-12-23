@@ -8,6 +8,7 @@ Created on Sun Aug  5 14:26:44 2018
 import astropy.units as u
 import numpy as np
 import pytest
+from scipy.integrate import trapezoid
 
 from radis.los import MergeSlabs, SerialSlabs
 from radis.spectrum.compare import get_diff, plot_diff
@@ -64,7 +65,68 @@ def test_crop(verbose=True, *args, **kwargs):
 
     print("Crop test cases passed successfully.")
 
-    return True
+
+@pytest.mark.fast
+def test_crop_zero_boundary():
+    """Regression test for GitHub issue #1000.
+
+    ``crop()`` used ``if wmin:`` instead of ``if wmin is not None:`` to guard
+    boundary checks. Because ``0.0`` is falsy in Python, passing ``wmin=0.0``
+    silently skipped the crop and returned the original (uncropped) spectrum.
+    """
+    from radis.spectrum.spectrum import Spectrum
+
+    # Create a spectrum that spans from 0.0 to 10.0 wavenumbers
+    w = np.linspace(0.0, 10.0, 201)
+    I = np.ones_like(w)
+    s = Spectrum.from_array(w, I, "transmittance_noslit", wunit="cm-1", Iunit="")
+
+    # --- Test wmin = 0.0 ---
+    s_crop = s.crop(wmin=0.0, wmax=5.0, wunit="cm-1", inplace=False)
+    w_crop = s_crop.get("transmittance_noslit", wunit="cm-1")[0]
+    assert w_crop.min() >= 0.0, f"wmin=0.0 was not applied: got w.min()={w_crop.min()}"
+    assert w_crop.max() <= 5.0
+
+    # --- Test wmax = 0.0 ---
+    s_crop2 = s.crop(wmin=None, wmax=0.0, wunit="cm-1", inplace=False)
+    w_crop2 = s_crop2.get("transmittance_noslit", wunit="cm-1")[0]
+    assert (
+        w_crop2.max() <= 0.0
+    ), f"wmax=0.0 was not applied: got w.max()={w_crop2.max()}"
+
+    # --- Test both = 0.0 (wmin >= wmax correctly raises ValueError) ---
+    with pytest.raises(ValueError, match="wmin should be < wmax"):
+        s.crop(wmin=0.0, wmax=0.0, wunit="cm-1", inplace=False)
+
+    # --- Test different units to increase coverage of the zero boundary check ---
+    for stored_wunit in ["cm-1", "nm", "nm_vac"]:
+        # Use an array without 0 to avoid any log(0) or 1/0 warnings in setup
+        w_pos = np.linspace(1, 10, 50)
+        I_pos = np.ones_like(w_pos)
+        s_unit = Spectrum.from_array(
+            w_pos, I_pos, "transmittance_noslit", wunit=stored_wunit, Iunit=""
+        )
+
+        for test_wunit in ["cm-1", "nm", "nm_vac"]:
+            if test_wunit == stored_wunit:
+                continue
+
+            # Use wmin=0.0, wmax=None
+            with pytest.raises(Exception):
+                # We expect physical unit conversion errors for 0.0 depending on the direction
+                # (e.g. 0 nm -> inf cm-1) which might raise ZeroDivisionError or similar.
+                # The purpose of this call is to hit the `is not None` branch in crop().
+                s_unit.crop(wmin=0.0, wmax=None, wunit=test_wunit, inplace=False)
+
+            # Use wmin=None, wmax=0.0
+            with pytest.raises(Exception):
+                s_unit.crop(wmin=None, wmax=0.0, wunit=test_wunit, inplace=False)
+
+    # --- Test that ordinary (non-zero) boundaries still work ---
+    s_crop4 = s.crop(wmin=2.0, wmax=8.0, wunit="cm-1", inplace=False)
+    w_crop4 = s_crop4.get("transmittance_noslit", wunit="cm-1")[0]
+    assert w_crop4.min() >= 2.0
+    assert w_crop4.max() <= 8.0
 
 
 @pytest.mark.fast
@@ -173,7 +235,7 @@ def test_multiplyAndAddition(verbose=True, plot=False, *args, **kwargs):
     s_ter = multiply(multiply(s, 50), 1 / 50)
     #    plot_diff(s_ter, s_5)
     diff = get_diff(s_ter, s, "radiance")
-    ratio = abs(np.trapz(diff[1], x=diff[0]) / s.get_integral("radiance"))
+    ratio = abs(trapezoid(diff[1], x=diff[0]) / s.get_integral("radiance"))
     assert ratio < 1e-10
 
 
@@ -289,7 +351,7 @@ def test_dimensioned_operations(*args, **kwargs):
 
     # Test division
     # Example : a manual normalization
-    s /= s.max()  # no need to correct for  byunits anymore : * u.Unit("mW/cm2/sr/nm")
+    s /= s.max()  # no need to correct for by units anymore : * u.Unit("mW/cm2/sr/nm")
 
     assert s.units["radiance"] == ""  # normalized
     assert s.max() == 1.0
@@ -302,7 +364,11 @@ def test_dimensioned_operations(*args, **kwargs):
     assert u.Unit(s.units["radiance"]) == u.Unit(
         "mW/cm2/sr/nm"
     )  # check units are valid
-    assert s.units["radiance"] == "mW / (cm2 nm sr)"  # check units have been simplified
+    assert s.units["radiance"] in [
+        "mW / (nm sr cm2)",  # output in python 3.10
+        "mW / (cm2 nm sr)",
+    ]  # output in python 3.8
+    # check units have been simplified
 
 
 @pytest.mark.fast
@@ -369,15 +435,13 @@ def _run_testcases(verbose=True, plot=False, *args, **kwargs):
     test_get_baseline(plot=plot, *args, **kwargs)
     test_resample_even()
 
-    return True
-
 
 if __name__ == "__main__":
 
-    from warnings import catch_warnings, filterwarnings
+    # from warnings import catch_warnings, filterwarnings
 
-    with catch_warnings():
-        filterwarnings("error")
-        _run_testcases(plot=True)
-
+    # with catch_warnings():
+    #     filterwarnings("error")
     # _run_testcases(plot=True)
+
+    _run_testcases(plot=True)

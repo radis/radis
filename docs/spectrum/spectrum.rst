@@ -32,11 +32,6 @@ Refer to the guide below for an exhaustive list of all features:
 
 ---------------------------------------------------------------------
 
-.. toctree::
-   :maxdepth: 3
-
-   spectrum
-
 For any other question you can use the `Q&A forum <https://groups.google.com/forum/#!forum/radis-radiation>`__,
 the `GitHub issues <https://github.com/radis/radis/issues>`__ or the
 community chats on `Gitter <https://gitter.im/radis-radiation/community>`__ or
@@ -90,6 +85,7 @@ The standard way to build a Radis Spectrum is from a dictionary of
     from radis import Spectrum
     s = Spectrum({"wavenumber":w, "abscoeff":k, "radiance_noslit":I},
                  units={"radiance_noslit":"mW/cm2/sr/nm", "abscoeff":"cm-1"})
+
 Or::
 
     s = Spectrum({"abscoeff":(w,k), "radiance_noslit":(w,I)},
@@ -104,7 +100,7 @@ convenience function::
     s = Spectrum.from_array(w, T, 'transmittance_noslit',
                                wunit='nm', unit='') # adimensioned
 
-Dimensionned arrays can also be used directly ::
+Dimensioned arrays can also be used directly ::
 
     import astropy.units as u
     w = np.linspace(200, 300) * u.nm
@@ -127,7 +123,7 @@ Initialize from Specutils
 -------------------------
 
 Use :py:meth:`~radis.spectrum.spectrum.Spectrum.from_specutils` to convert
-from a ``specutils`` :py:class:`specutils.spectra.spectrum1d.Spectrum1D` object ::
+from a ``specutils`` :py:class:`specutils.spectra.spectrum.Spectrum` object ::
 
     from radis import Spectrum
     Spectrum.from_specutils(spectrum)
@@ -188,16 +184,16 @@ Use :py:meth:`~radis.spectrum.spectrum.Spectrum.from_hdf5`  ::
 Calculate a test spectrum
 -------------------------
 
-You need a spectrum immediatly, to run some tests ? Use :py:func:`~radis.test.utils.test_spectrum` ::
+You need a spectrum immediatly, to run some tests ? Use :py:func:`~radis.test.utils.spectrum_test` ::
 
-    s = radis.test_spectrum()
+    s = radis.spectrum_test()
     s.apply_slit(0.5, 'nm')
     s.plot('radiance')
 
 This returns the CO spectrum from the :ref:`first documentation example <label_first_example>`
 
-.. figure:: examples/co_spectrum_700K.png
-:scale: 60 %
+.. figure:: ../examples/co_spectrum_700K.png
+   :scale: 60 %
 
 
 Generate a Blackbody (Planck) function object
@@ -245,14 +241,14 @@ as measured in experimental spectra:
 Other variables represent quantities that have not been convolved (theoretical spectra):
 
 - ``'radiance_noslit'``: the spectral radiance (typically in :math:`mW/cm^2/sr/nm`). This
-is sometimes confusingly called *spectral intensity*.
-- ``'transmittance_noslit'``: the directional spectral transmittance (:math:``0`` to :math:``1``)
+  is sometimes confusingly called *spectral intensity*.
+- ``'transmittance_noslit'``: the directional spectral transmittance (:math:`0` to :math:`1`)
 - ``'emissivity_noslit'``: spectral emissivity (``0`` to ``1``) *i.e.* the radiance emitted by a surface
   divided by that emitted by a black body at the same temperature as that surface. This value is only
   defined under thermal equilibrium.
-- ``'emisscoeff'``: the directional spectral emission density (typically in :math:``'mW/cm^3/sr/nm'``).
+- ``'emisscoeff'``: the directional spectral emission density (typically in :math:`mW/cm^3/sr/nm`).
 - ``'absorbance'``: the directional spectral absorbance (no dimension), also called *optical depth*.
-- ``'abscoeff'``: spectral absorption coefficient (typically in :math:``'cm^{-1}'``), also called *opacity*.
+- ``'abscoeff'``: spectral absorption coefficient (typically in :math:`cm^{-1}`), also called *opacity*.
   This is sometimes found as the *extinction coefficient* in the literature (strictly speaking, *extinction*
   is *absorption* + *diffusion*, the latter being negligible in the infrared).
 - ``'xsection'``: absorption cross-section, typically in cm2
@@ -331,7 +327,7 @@ Get spectral arrays
 Spectral Arrays of a Spectrum object can be stored in arbitrary
 wavespace (wavenumbers, wavelengths in air, or wavelengths in vacuum) and arbitrary units.
 
-Therefore, it is recommendeded to use the :py:meth:`~radis.spectrum.spectrum.Spectrum.get`
+Therefore, it is recommended to use the :py:meth:`~radis.spectrum.spectrum.Spectrum.get`
 method to retrieve the quantity un the units you want::
 
     w, I = s.get('transmittance_noslit', wunit='cm-1')
@@ -343,7 +339,7 @@ Use with `return_units` to get dimensioned Astropy Quantities ::
     w, R  = s.get('radiance_noslit', return_units=True)
     # w, R are astropy quantities
 
-See :ref:`spectral arrays <label_spectral _arrays>` for the list
+See :ref:`spectral arrays <label_spectral_arrays>` for the list
 of spectral arrays.
 
 Get wavelength/wavenumber
@@ -364,7 +360,7 @@ Just print it::
 
     print(s)
 
-(that shows all spectral arrays stored in the object, all keys and
+(it shows all spectral arrays stored in the object, all keys and
 values in the :attr:`~radis.spectrum.spectrum.Spectrum.conditions` dictionary,
 and all atoms/molecules stored in the :attr:`~radis.spectrum.spectrum.Spectrum.populations`
 dictionary)
@@ -373,6 +369,15 @@ You can also show the conditions only with
 :py:meth:`~radis.spectrum.spectrum.Spectrum.print_conditions`::
 
 	s.print_conditions()
+
+
+Get condition
+-------------
+
+To get a calculation or input condition, use :py:meth`~radis.spectrum.spectrum.Spectrum.get_condition`
+which can return condition in arbitrary units::
+
+    pressure_Pa, _ = s.get_condition("pressure", "Pa", return_unit=True)
 
 
 .. _label_spectrum_plot:
@@ -439,7 +444,7 @@ Know if a spectrum has nan
 :py:meth:`~radis.spectrum.spectrum.Spectrum.has_nan` looks over all spectral
 quantities. ``print(s)`` will also show the number of nans per quantity ::
 
-    s = radis.test_spectrum()
+    s = radis.spectrum_test()
     s.has_nan()
 
 
@@ -520,12 +525,12 @@ Export to Specutils
 -------------------
 
 Use :py:meth:`~radis.spectrum.spectrum.Spectrum.to_specutils` to convert
-to a to ``specutils`` :py:class:`specutils.spectra.spectrum1d.Spectrum1D` object ::
+to a to ``specutils`` :py:class:`specutils.spectra.spectrum.Spectrum` object ::
 
     s.to_specutils()
 
 
-.. minigallery:: radis.spectrum.spectrum.Spectrum.to_specutils
+.. minigallery:: radis.Spectrum.to_specutils
 
 
 
@@ -537,7 +542,7 @@ How to modify a Spectrum object?
 Calculate missing quantities
 ----------------------------
 
-Some spectral arrays can be infered from quantities stored in the Spectrum
+Some spectral arrays can be inferred from quantities stored in the Spectrum
 if enough conditions are given. For instance, transmittance can be recomputed
 from the spectral absorption coefficient if the path length is stored in the
 conditions.
@@ -661,7 +666,7 @@ For instance, remove a constant baseline in a given unit::
 
     s -= 0.1 * u.Unit('W/cm2/sr/nm')
 
-The :py:meth:`~radis.spectrum.spectrum.Spectrum.max` function returns a dimensionned
+The :py:meth:`~radis.spectrum.spectrum.Spectrum.max` function returns a dimensioned
 value, therefore it can be used to normalize a spectrum directly :  ::
 
     s /= s.max()
@@ -736,7 +741,7 @@ for the first command that allows it. i.e ::
 Remove a baseline
 -----------------
 
-Either use the :py:func:`~radis.spectrum.operations.add_constant` mentionned
+Either use the :py:func:`~radis.spectrum.operations.add_constant` mentioned
 above, which is implemented with the ``-`` operator::
 
     s2 = s - 0.1
@@ -806,7 +811,7 @@ to simply compare the spectra themselves, or even a particular quantity like
     s1.compare_with(s2, spectra_only=True)                    # compares all spectral arrays
     s1.compare_with(s2, spectra_only='transmittance_noslit')  # compares transmittance only
 
-The aforementionned methods will return a boolean array (True/False). If you
+The aforementioned methods will return a boolean array (True/False). If you
 need the difference, or ratio, or distance, between your two spectra, or simply
 want to plot the difference, you can use one of the predefined functions
 :func:`~radis.spectrum.compare.get_diff`, :func:`~radis.spectrum.compare.get_ratio`,
@@ -881,7 +886,7 @@ class.
 
 An example of a script that uses the :class:`~radis.lbl.factory.SpectrumFactory`,
 multiple fitting parameters, and plots the residual and the calculated spectrum
-in real-time, can be found :ref:`in the Examples page <label_examples_multitemperature_fit>`
+in real-time, can be found in the :ref:`Fitting examples <sphx_glr_auto_examples_3_Fitting>`.
 
 
 .. _label_spectrum_howto_interpolate:

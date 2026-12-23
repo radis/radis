@@ -25,6 +25,7 @@ PUBLIC FUNCTIONS - BROADENING
 - :py:func:`radis.lbl.broadening.doppler_broadening_HWHM`
 - :py:func:`radis.lbl.broadening.gaussian_lineshape`
 - :py:func:`radis.lbl.broadening.pressure_broadening_HWHM`
+- :py:func:`radis.lbl.broadening.gamma_vald3`
 - :py:func:`radis.lbl.broadening.lorentzian_lineshape`
 - :py:func:`radis.lbl.broadening.voigt_broadening_HWHM`
 - :py:func:`radis.lbl.broadening.voigt_lineshape`
@@ -36,7 +37,6 @@ convolve them, apply them on all calculated range)
 - :py:func:`radis.lbl.broadening.whiting`
 - :py:func:`radis.lbl.broadening._whiting_jit` : precompiled version
 - :py:meth:`radis.lbl.broadening.BroadenFactory._calc_broadening_HWHM`
-- :py:meth:`radis.lbl.broadening.BroadenFactory._add_voigt_broadening_HWHM`
 - :py:meth:`radis.lbl.broadening.BroadenFactory._voigt_broadening`
 - :py:meth:`radis.lbl.broadening.BroadenFactory._calc_lineshape`
 - :py:meth:`radis.lbl.broadening.BroadenFactory._calc_lineshape_LDM`
@@ -57,7 +57,6 @@ Formula in docstrings generated with :py:func:`~pytexit.pytexit.py2tex` ::
     from pytexit import py2tex
     py2tex('...')
 
-----------
 
 """
 
@@ -67,32 +66,40 @@ import numpy as np
 from numba import float64, jit
 from numpy import arange, exp
 from numpy import log as ln
-from numpy import pi, sin, sqrt, trapz, zeros, zeros_like
-from scipy.signal import oaconvolve
+from numpy import pi, sin, sqrt, zeros, zeros_like
 
 import radis
 from radis.db.references import doi
 from radis.lbl.base import BaseFactory
-from radis.misc.arrays import (
-    add_at,
+from radis.misc.arrays import (  # add_at, #cython
     arange_len,
     boolean_array_from_ranges,
     non_zero_ranges_in_array,
     numpy_add_at,
     sparse_add_at,
 )
-from radis.misc.basics import is_float
-from radis.misc.debug import printdbg
-from radis.misc.plot import fix_style, set_style
-from radis.misc.progress_bar import ProgressBar
-from radis.misc.warning import reset_warnings
-from radis.phys.constants import Na, c_CGS, k_b_CGS
+
+from ..misc.basics import is_float
+from ..misc.debug import printdbg
+from ..misc.plot import fix_style, set_style
+from ..misc.progress_bar import ProgressBar
+from ..misc.utils import NotInstalled, not_installed_vaex_args
+from ..misc.warning import reset_warnings
+from ..phys.constants import Na, c_CGS, eV2wn, k_b_CGS
+
+try:
+    import vaex
+except ImportError:
+    vaex = NotInstalled(*not_installed_vaex_args)
+
 
 # %% Broadening functions
 
+atomic_broadening_coeff = {"H": 1.0, "He": 0.41336, "H2": 0.85}
+
 
 def doppler_broadening_HWHM(wav, molar_mass, Tgas):
-    """Computes Gaussian (Doppler) broadening HWHM over all lines with [1]_,
+    r"""Computes Gaussian (Doppler) broadening HWHM over all lines with [1]_,
     [2]_
 
     .. math::
@@ -234,7 +241,8 @@ def gaussian_FT(w_centered, hwhm):
 
     Returns
     -------
-    array
+    numpy array or vaex expression.
+    Depends upon the type of hwhm parameter, if it of vaex expression type then,returned value is vaex expression
 
     See Also
     --------
@@ -293,11 +301,14 @@ def pressure_broadening_HWHM(
 
     Returns
     -------
-    pandas Series        [shape N]
+    pandas Series or Vaex Expression        [shape N]
+        Depends on the engine used . Vaex Expression are memory efficient
         Lorentzian half-width at half-maximum (HWHM) for each line profile
 
     References
     ----------
+
+    For self (resonant) and air broadening :
 
     .. math::
 
@@ -309,6 +320,17 @@ def pressure_broadening_HWHM(
 
     .. [1] `Rothman 1998 (HITRAN 1996) eq (A.14) <https://www.sciencedirect.com/science/article/pii/S0022407398000788>`_
 
+
+
+
+    For multiple diluents with respective mole fractions ```x_{air}```, ```x_i``` , ```x_j```, etc. :
+
+    .. math::
+
+        \\gamma_{lb}={\\left(\\frac{T_{ref}}{T_{gas}}\\right)}^{n_{air}} \\gamma_{air} P x_{air} +{\\left(\\frac{T_{ref}}{T_{gas}}\\right)}^{n_{self}} \\gamma_{self} P x + {\\left(\\frac{T_{ref}}{T_{gas}}\\right)}^{n_{i}} \\gamma_{i} P x_{i} + {\\left(\\frac{T_{ref}}{T_{gas}}\\right)}^{n_{i}} \\gamma_{j} P x_{j} + ...
+
+
+
     See Also
     --------
     :py:func:`~radis.lbl.broadening.lorentzian_lineshape`
@@ -319,116 +341,201 @@ def pressure_broadening_HWHM(
 
     # Temperature and pressure dependent half width
     # ... Reference: Rothman 1998 (HITRAN 1996) eq (A.12)
-    # ... Hypothesis: we only consider self broadening, and air broadening,
-    # ... weighted with mole fractions
+    # ... Hypothesis: we consider self broadening, air broadening, and include the effect
+    # ... of other collisioners in the 'diluent' dictionary, weighted with mole fractions
 
-    # Note: if not Tdpsel in dg Tdpair is used. Lookup parent function
-    # | dev note: in that case we simplify the expression by calculation the
-    # | power function once only.
+    # check if gamma_diluent and n_diluent exists or not and in case they are not present use broadening coefficient of air instead
+    gamma_lb = 0
+    for diluent_molecule, diluent_mole_fraction in diluent.items():
+        diluent_name = diluent_molecule.lower()
 
-    diluent_molecules = diluent.keys()
-
-    # check if gamma_diluent and n_diluent exists or not
-    try:
-        gamma_lb = 0
-        for diluent_molecule, diluent_mole_fraction in diluent.items():
-            if diluent_molecule != "air":
-                gamma_lb += (
-                    (Tref / Tgas)
-                    ** diluent_broadening_coeff["n_" + diluent_molecule.lower()]
-                ) * (
-                    diluent_broadening_coeff["gamma_" + diluent_molecule.lower()]
-                    * pressure_atm
-                    * diluent_mole_fraction
-                )
-        # Adding air coefficient
-        if "air" in diluent_molecules:
-            gamma_lb += ((Tref / Tgas) ** Tdpair) * (
-                (airbrd * pressure_atm * diluent["air"])
-            )
-        # Adding self coefficient
-        if Tdpsel is None:  # use Tdpair instead
-            gamma_lb += ((Tref / Tgas) ** Tdpair) * (
-                (selbrd * pressure_atm * mole_fraction)
-            )
+        ## Temperature coefficient - n_i ##
+        if "n_" + diluent_name in diluent_broadening_coeff:
+            n_i = diluent_broadening_coeff["n_" + diluent_name]
         else:
-            gamma_lb += ((Tref / Tgas) ** Tdpsel) * (
-                selbrd * pressure_atm * mole_fraction
-            )
-    except KeyError as err:
-        raise KeyError("Column not found {0}".format(err))
+            ## A warning is normally raised already in '_calc_broadening_HWHM' when constructing the dict diluent_broadening_coef
+            n_i = Tdpair
+        # @dev: if n_air is not defined, then add another default. #TODO
+
+        ## Broadening coefficient - gamma_i ##
+        if "gamma_" + diluent_name in diluent_broadening_coeff:
+            gamma_i = diluent_broadening_coeff["gamma_" + diluent_name]
+        else:
+            ## A warning is normally raised already in '_calc_broadening_HWHM' when constructing the dict diluent_broadening_coef
+            gamma_i = airbrd
+        # @dev: if gamma_air is not defined, then add another default. #TODO
+
+        gamma_lb += (
+            (Tref / Tgas) ** n_i * gamma_i * pressure_atm * diluent_mole_fraction
+        )
+    total_mole_fraction = mole_fraction + sum(diluent.values())
+    assert np.isclose(total_mole_fraction, 1)
+
+    # Adding self (resonant) broadening and temperature dependance self coefficient
+    # ... if Tdpsel is not in `dg` then Tdpair is used.
+    if Tdpsel is None:  # use Tdpair instead
+        gamma_lb += ((Tref / Tgas) ** Tdpair) * (
+            (selbrd * pressure_atm * mole_fraction)
+        )
+    else:
+        gamma_lb += ((Tref / Tgas) ** Tdpsel) * (selbrd * pressure_atm * mole_fraction)
 
     return gamma_lb
 
 
-def lorentzian_lineshape(w_centered, gamma_lb):
-    r"""Computes collisional broadening over all lines [1]_
+def gamma_vald3(
+    T,
+    P,
+    nu_lines,
+    elower,
+    ionE,
+    gamRad,
+    gamSta,
+    gamVdW,
+    diluent,
+    is_neutral,
+    enh_damp=1.0,
+):  # , vdW_meth="V"):
+    r"""(This function is derived from exojax.spec.atomll.gamma_vald3)
 
-    .. math::
-
-        \frac{1}{\pi} \frac{\gamma_{lb}}{\gamma_{lb}^2+w_{centered}^2}
+    HWHM of Lorentzian (cm-1) caluculated as gamma/(4*pi*c) [cm-1] for lines
+    with the van der Waals gamma in the line list (such as VALD or Kurucz), otherwise
+    estimated according to the [Unsöld-1955]_
 
     Parameters
     ----------
-    w_centered: 2D array       [one per line: shape W x N]
-        waverange (nm / cm-1) (centered on 0)
-    gamma_lb: array   (cm-1)        [length N]
-        half-width half maximum coefficient (HWHM) for pressure broadening
-        calculation
+    T: float [K]
+        (translational) gas temperature
+    P: float  [bar]
+        pressure in bar
+    nu_lines: array or Vaex expression   (cm-1)        [length N]
+        transition wavenumber
+    elower: array or Vaex expression   (cm-1)        [length N]
+        excitation potential (lower level)
+    ionE: array or Vaex expression   (eV)        [length N]
+        ionization potential
+    gamRad: array or Vaex expression   (s-1)        [length N]
+        log of the half-width half maximum coefficient (HWHM) for radiative broadening
+    gamSta: array or Vaex expression   (s-1 * cm-3)         [length N]
+        log of the half-width half maximum coefficient (HWHM) per electron density for Stark broadening, at 10000 K
+    gamVdW: array or Vaex expression   (s-1 * cm-3)        [length N]
+        log of the half-width half maximum coefficient (HWHM) per atomic hydrogen density for Van der Waals broadening, at 10000 K
+    diluent: dictionary
+        contains diluent and their mole fraction
+    is_neutral: bool
+        True if the radiating species is neutral, False if it's ionised
+    enh_damp: float
+        empirical "enhancement factor" for classical Unsoeld's damping constant
 
     Returns
     -------
-    array :  [shape N x W]
-        line profile
-
-    References
-    ----------
-    .. [1] `Rothman 1998 (HITRAN 1996) eq (A.14) <https://www.sciencedirect.com/science/article/pii/S0022407398000788>`_
+    gammma_rad, gamma_stark, gamma_vdw: (cm-1) numpy array or Vaex expression (depending on input type) [length N]
+        Radiation, Stark, and Van der Waals HWHM
 
     Notes
     -----
-    *formula generated from the Python equation with* :py:func:`~pytexit.pytexit.py2tex`
+    ``gamVdW`` given in the Kurucz linelists is, as [Kurucz-\&-Avrett-1981]_ state, ":math:`\\frac{\\Gamma_{W}}{N_{H}}` at 10000 K for pure hydrogen"
 
-    See Also
-    --------
-    :py:func:`~radis.lbl.broadening.pressure_broadening_HWHM`,
-    :py:func:`~radis.lbl.broadening.gaussian_lineshape`,
-    :py:func:`~radis.lbl.broadening.voigt_lineshape`,
-    :py:func:`~radis.lbl.broadening.lorentzian_FT`
-    """
-
-    # Calculate broadening
-    # -------
-    lineshape = 1 / pi * gamma_lb / ((gamma_lb**2) + (w_centered**2))
-
-    return lineshape
-
-
-def lorentzian_FT(w_centered, gamma_lb):
-    r"""Fourier Transform of a Lorentzian lineshape.
+    ``gamSta`` given in the Kurucz linelists can be recovered with a small error for a large proportion of lines from the values of :math:`C_4` given in the associated .gam files using an equation of the form:
 
     .. math::
-        \operatorname{exp}\left(-2\pi w_{centered} \gamma_{lb}\right)
 
-    Parameters
+        \\gamma_{4} = 40 {\\left(\\frac{8kT}{\pi m_e}\\right)}^{\\frac{1}{6}} C_4^2 N_e
+
+    See e.g. [Aller-1963]_ p318 and [Gray-2005]_ p244 for the background. See [Rivière-et-al-2002]_ for a treatment distinguishing between neutral and ionised radiators.
+
+    References
     ----------
-    w_centered: 2D array       [one per line: shape W x N]
-        waverange (nm / cm-1) (centered on 0)
-    gamma_lb: array   (cm-1)        [length N]
-        half-width half maximum coefficient (HWHM) for pressure broadening
-        calculation
 
-    Returns
-    -------
-    array
+    .. [Unsöld-1955] `"Physik der Sternatmospharen, MIT besonderer Berucksichtigung der Sonne." <https://ui.adsabs.harvard.edu/abs/1955psmb.book.....U>`_
+    .. [Aller-1963] `" Astrophysics The atmospheres of the sun and stars" <https://ui.adsabs.harvard.edu/abs/1963aass.book.....A>`_
+    .. [Gray-2005] `"The Observation and Analysis of Stellar Photospheres" <https://ui.adsabs.harvard.edu/abs/2005oasp.book.....G>`_
+    .. [Kurucz-\&-Avrett-1981] `"Solar Spectrum Synthesis. I. A Sample Atlas from 224 to 300 nm" <https://ui.adsabs.harvard.edu/abs/1981SAOSR.391.....K>`_
+    .. [Barklem-et-al-2000] `"A list of data for the broadening of metallic lines by neutral hydrogen collisions" <https://ui.adsabs.harvard.edu/abs/2000A%2526AS..142..467B>`_
+    .. [Rivière-et-al-2002] `"Systematic semi-classical calculations of Stark broadening parameters of NI, OI, NII, OII multiplets for modelling the radiative transfer in atmospheric air mixture plasmas" <https://ui.adsabs.harvard.edu/abs/2002JQSRT..73...91R>`_
 
     See Also
     --------
-    :py:func:`~radis.lbl.broadening.lorentzian_lineshape`
-    """
 
-    I = np.exp(-2 * np.pi * w_centered * gamma_lb)
-    return I
+    :py:func:`~radis.lbl.broadening.doppler_broadening_HWHM`,
+    """
+    # based on: https://github.com/HajimeKawahara/exojax/blob/78466cef0170ee1a2768b6a6f7b7c911d715c1bd/src/exojax/spec/atomll.py#L40
+    try:  # using this syntax to account for the case where vaex isn't installed
+        assert isinstance(gamRad, vaex.expression.Expression)
+    except Exception:
+        gamRad = np.where(gamRad == 0.0, -99, gamRad)
+    else:
+        gamRad = (gamRad == 0.0).where(-99, gamRad)
+    try:
+        assert isinstance(gamRad, vaex.expression.Expression)
+    except Exception:
+        gamRad = np.where(gamRad == 0.0, -99, gamRad)
+    else:
+        gamRad = (gamRad == 0.0).where(-99, gamRad)
+    chi_lam = nu_lines / eV2wn  # [cm-1] -> [eV]
+    chi = elower / eV2wn  # [cm-1] -> [eV]
+
+    C6 = 0.3e-30 * ((1 / (ionE - chi - chi_lam) ** 2) - (1 / (ionE - chi) ** 2))
+    C6 = np.abs(C6)
+
+    weighted_coeff = {}
+    # assuming diluent is dictionary
+    for key in diluent:
+        if key != "e-" and key in atomic_broadening_coeff:
+            weighted_coeff[key] = diluent[key] * atomic_broadening_coeff[key]
+    gamma6 = 0
+    for key in weighted_coeff:
+        gamma6 += 1e20 * C6**0.4 * P * 1e6 * weighted_coeff[key] / T**0.7
+    gamma6 *= enh_damp
+    gamma_case1 = gamma6 / (4 * np.pi * c_CGS)
+    # gamma_case1 = np.nan_to_num(gamma_case1) #revisit if NaN or NA ever does appear
+    try:
+        if gamma_case1.countna():
+            raise Exception(
+                "NA values were encountered in the estimated van der Waals gamma"
+            )
+    except Exception:
+        if np.isnan(gamma_case1).any():
+            raise Exception(
+                "NaN values were encountered in the estimated van der Waals gamma"
+            )
+
+    Texp = 0.38  # Barklem+2000
+    gamma6 = 0
+    for key in weighted_coeff:
+        gamma6 += (
+            10**gamVdW
+            * (T / 10000.0) ** Texp
+            * P
+            * 1e6
+            * weighted_coeff[key]
+            / (k_b_CGS * T)
+        )
+    gamma_case2 = gamma6 / (4 * np.pi * c_CGS)
+
+    try:
+        assert isinstance(gamVdW, vaex.expression.Expression)
+    except Exception:
+        gamma_vdw = np.where(gamVdW >= 0.0, gamma_case1, gamma_case2)
+    else:
+        gamma_vdw = (gamVdW >= 0.0).where(gamma_case1, gamma_case2)
+
+    if "e-" in diluent:
+        gamma_stark = (
+            (10**gamSta) * P * 1e6 * diluent["e-"] / (k_b_CGS * T) / (4 * np.pi * c_CGS)
+        )  # see e.g. Gray p244 for temperature scaling
+        if is_neutral:
+            gamma_stark *= (T / 10000) ** (1.0 / 6.0)  # see e.g. Gray 2005 p244
+        else:
+            gamma_stark *= (T / 10000) ** (
+                -1.0 / 2.0
+            )  # see e.g. Rivière et al 2002 §2.2, v ∝ T^1/2
+    else:
+        gamma_stark = 0
+
+    gammma_rad = 10**gamRad / (4 * np.pi * c_CGS)
+
+    return gammma_rad, gamma_stark, gamma_vdw
 
 
 def lorentzian_lineshape(w_centered, gamma_lb):
@@ -688,6 +795,8 @@ def voigt_lineshape(w_centered, hwhm_lorentz, hwhm_voigt, jit=True):
     :py:func:`~radis.lbl.broadening.whiting1968`
     """
 
+    from scipy.integrate import trapezoid
+
     # Note: Whiting and Olivero use FWHM. Here we keep HWHM in all public function
     # arguments for consistency.
     wl = 2 * hwhm_lorentz  # HWHM > FWHM
@@ -701,12 +810,13 @@ def voigt_lineshape(w_centered, hwhm_lorentz, hwhm_voigt, jit=True):
     # Normalization
     #    integral = wv*(1.065+0.447*(wl/wv)+0.058*(wl/wv)**2)
     # ... approximation used by Whiting, equation (7)
-    # ... performance: ~ 6µs vs ~84µs for np.trapz(lineshape, w_centered) ):
+    # ... performance: ~ 6µs vs ~84µs for trapezoid(lineshape, w_centered) ):
     # ... But not used because:
     # ... - it may yield wrong results when the broadening range is not refined enough
     # ... - it is defined for wavelengths only. Here we may have wavenumbers as well
 
-    integral = np.trapz(lineshape, w_centered, axis=0)
+    integral = trapezoid(lineshape, w_centered, axis=0)
+
     # Normalize
     lineshape /= integral
 
@@ -802,8 +912,6 @@ def whiting1968(w_centered, wl, wv):
     nopython=True,
     cache=True,
 )
-
-
 def _whiting_jit(w_centered, wl, wv):
     """
     Parameters
@@ -831,7 +939,6 @@ def _whiting_jit(w_centered, wl, wv):
     w_wv_2 = w_wv**2
     wl_wv = wl / wv
     w_wv_225 = np.abs(w_wv) ** 2.25
-        
 
     # Calculate!  (>>> this is the performance bottleneck <<< : ~ 2/3 of the time spent
     #              on lineshape equation below + temp array calculation above
@@ -842,43 +949,34 @@ def _whiting_jit(w_centered, wl, wv):
         (1 - wl_wv) * exp(-2.772 * w_wv_2)
         + wl_wv * 1 / (1 + 4 * w_wv_2)
         # ... 2nd order correction
-         + 0.016 * (1 - wl_wv) * wl_wv * (exp(-0.4 * w_wv_225) - 10 / (10 + w_wv_225))
+        + 0.016 * (1 - wl_wv) * wl_wv * (exp(-0.4 * w_wv_225) - 10 / (10 + w_wv_225))
     )
-                
     return lineshape
 
 
 def get_xiFactor(pressure_bar, mole_fraction, Tgas, Tref):
-    
-    """    
-    Calculate xi_factor for high-pressure CO2 broadening correction based on Westlye et al. (2022)
-    
-    Reference:
-    ----------
-    Westlye et al. (2022), "Evaluation of spectral radiative properties of gases in high-pressure combustion"
-    Journal of Quantitative Spectroscopy & Radiative Transfer, vol.280, 108089.
-    """
-    
-    pbar_ref = 1.0
-    pbar = pressure_bar
-    XCO2 = mole_fraction
-    
-    empirical_constant_1 = 3.10 # Westlye et al. value: 3.66
-    empirical_constant_2 = 0.23 # Westlye et al. value: 0.23
-            
-    aP = (np.exp(1-pbar_ref/(pbar**0.1)) - 1.0) # see Westlye et al. (2022)
-    bT = empirical_constant_1*(Tref / Tgas)**empirical_constant_2  # see Westlye et al. (2022); bT varies depending on CO2 concentration
-    
-    xi_factor = 2+aP*bT # 100%CO2 Eqn (7)-Westlye et al. (2022)
-    
-    if mole_fraction < 0.25:
-        xi_factor = 2+aP*bT*(1.0-XCO2) # 0-20%CO2 Eqn (8)-Westlye et al. (2022)
-        
-    if xi_factor < 2.0 or pbar < 1.0:
-        xi_factor =  2.0
-        
-    return xi_factor
+    """Calculate the high-pressure CO2 pseudo-Lorentzian exponent.
 
+    Based on Westlye et al. (2022), *Evaluation of spectral radiative
+    properties of gases in high-pressure combustion*, Journal of Quantitative
+    Spectroscopy and Radiative Transfer, 280, 108089.
+
+    Pressure is in bar and temperatures are in K.
+    """
+    if pressure_bar < 1.0:
+        return 2.0
+
+    pressure_ref = 1.0
+    empirical_constant_1 = 3.10  # Westlye et al. value: 3.66
+    empirical_constant_2 = 0.23
+
+    aP = np.exp(1 - pressure_ref / pressure_bar**0.1) - 1.0
+    bT = empirical_constant_1 * (Tref / Tgas) ** empirical_constant_2
+
+    # Equations (7) and (8) for pure and dilute CO2, respectively.
+    if mole_fraction < 0.25:
+        return max(2.0, 2 + aP * bT * (1.0 - mole_fraction))
+    return max(2.0, 2 + aP * bT)
 
 
 # %% Tools
@@ -897,6 +995,8 @@ class BroadenFactory(BaseFactory):
     :class:`~radis.lbl.factory.SpectrumFactory`
     """
 
+    __slots__ = BaseFactory.__slots__
+
     def __init__(self):
 
         super(BroadenFactory, self).__init__()
@@ -912,13 +1012,13 @@ class BroadenFactory(BaseFactory):
         """ See :py:meth:`~radis.lbl.factory.SpectrumFactory`
         """
 
-        # Try to use Cython ?
-        self.use_cython = radis.config[
-            "USE_CYTHON"
-        ]  # default value (read from config file)
-        # ... Note: whether Cython will be used eventually depends whether it was installed,
-        # ... else it default to the non-cython version. What was used eventually
-        # ... is stored in self.params.use_cython
+        # # Try to use Cython ?
+        # self.use_cython = radis.config[
+        #     "USE_CYTHON"
+        # ]  # default value (read from config file)
+        # # ... Note: whether Cython will be used eventually depends whether it was installed,
+        # # ... else it default to the non-cython version. What was used eventually
+        # # ... is stored in self.params.use_cython
 
         # Predict broadening times (helps trigger warnings for optimization)
         self._broadening_time_ruleofthumb = 1e-7  # s / lines / point
@@ -982,61 +1082,161 @@ class BroadenFactory(BaseFactory):
                 "Tgas not defined. Make sure the parent function creates it"
             )
         Tgas = self.input.Tgas
-        pressure_mbar = self.input.pressure_mbar
+        pressure = self.input.pressure
         mole_fraction = self.input.mole_fraction
-        # convert from mbar to atm for linebroadening calculation
-        pressure_atm = pressure_mbar / 1013.25
+        # convert from bar to atm for linebroadening calculation
+        pressure_atm = pressure / 1.01325
         # coefficients tabulation temperature
         Tref = self.input.Tref
         broadening_method = (
             self.params.broadening_method
         )  # Lineshape broadening algorithm
+        isneutral = self.input.isneutral
 
         # diluent and their broadening coeff dictionary
         diluent_broadening_coeff = {}
-        for key in diluent:
-            if key != "air":
-                diluent_broadening_coeff["gamma_" + key.lower()] = df[
-                    "gamma_" + key.lower()
-                ]
-                diluent_broadening_coeff["n_" + key.lower()] = df["n_" + key.lower()]
+
+        ###### Atoms ######
+        new_diluent = diluent.copy()
+        if self.input.isatom:
+            for key in diluent:
+                if key != "e-" and key not in atomic_broadening_coeff:
+                    raise ValueError(
+                        f"Broadening Coefficient of {key} not available. Broadening coefficients are only available for: {list(atomic_broadening_coeff.keys()) + ['e-']}."
+                    )
+                    # self.warn(
+                    #     message="Broadening Coefficient of "
+                    #     + key
+                    #     + " not available. You can silence this error by using `warnings['MissingDiluentBroadeningWarning']='ignore'`.\nThe broadening coefficient of atomic hydrogen is used instead.",
+                    #     category="MissingDiluentBroadeningWarning",
+                    # )
+                    # new_diluent['H'] = new_diluent.get('H', 0) + new_diluent[key]
+                    # del new_diluent[key]
+            diluent = new_diluent
+        ###### Molecules ######
+        else:
+            if not radis.config["MISSING_BROAD_COEF"] in ["air", False]:
+                raise ValueError(
+                    f"radis.config is set to '{radis.config['MISSING_BROAD_COEF']}'. Only 'air' or {False} is allowed."
+                )
+            for key in diluent:
+                msg_missing = f"Broadening Coefficient of {self.get_conditions()['species']} by {key} not present in database."
+                msg_miss_Tdep = f"Temperature dependance of Broadening Coefficient of {self.get_conditions()['species']} by {key} not present in database."
+                solution1 = "If the database should include these coefficients, update the database once with `use_cached='regen'` in `calc_spectrum(...)` or `db_use_cached='regen'` in `fetch_databank(...)`."
+                solution2 = (
+                    f"Replace manually '{key}' by 'air' in the `diluent=` parameter."
+                )
+                solution3 = (
+                    "Set radis.config['MISSING_BROAD_COEF'] = 'air'"
+                    + f" This will assume {self.get_conditions()['species']} is broadened by 'air' instead of {key}."
+                )
+                list_solutions = f"\n*** Solution1 ***\n==> {solution1}\n*** Solution2 ***\n==> {solution2}\n*** Solution3 ***\n==> {solution3}"
+                if key == "air":
+                    # no need to add broadening dictionary with air, as "airbrd" and "Tdpair" is already in the dataframe
+                    continue
+                diluent_name = key.lower()
+                if "gamma_" + diluent_name in df.columns:
+                    diluent_broadening_coeff["gamma_" + diluent_name] = df[
+                        "gamma_" + diluent_name
+                    ]
+                    # Check if there are Nans in the gamma column
+                    num_nans = (
+                        diluent_broadening_coeff["gamma_" + diluent_name].isna().sum()
+                    )
+                    msg_Nan = f"""
+                    Broadening Coefficient by {key} has Nan values in the database.
+                    We found {num_nans} nans out of
+                    {diluent_broadening_coeff['gamma_' + diluent_name].shape[0]} elements
+                    in the columns {'gamma_' + diluent_name}.
+                    """
+                    if num_nans > 0 and not radis.config["MISSING_BROAD_COEF"]:
+                        raise ValueError(f"""{msg_Nan}{list_solutions}""")
+                    elif num_nans > 0:  # radis.config['MISSING_BROAD_COEF'] == 'air':
+                        self.warn(
+                            message=f"""{msg_Nan}\nYou set radis.config['MISSING_BROAD_COEF'] = 'air' and the broadening coefficients of air is used instead of {key}.\nYou can silence this warning by using `warnings['MissingDiluentBroadeningWarning']='ignore'`.""",
+                            category="MissingDiluentBroadeningWarning",
+                        )
+                        diluent_broadening_coeff["gamma_" + diluent_name] = df[
+                            "airbrd"
+                        ]  # note @dev : check it doesn't create a new memory object
+
+                else:
+                    if not radis.config["MISSING_BROAD_COEF"]:
+                        raise ValueError(f"""{msg_missing}{list_solutions}""")
+                    else:  # radis.config['MISSING_BROAD_COEF'] == 'air'
+                        self.warn(
+                            message=f"""{msg_missing}.\nYou set radis.config['MISSING_BROAD_COEF'] = 'air' and the broadening coefficients of air is used instead of {key}.\nYou can silence this warning by using `warnings['MissingDiluentBroadeningWarning']='ignore'`.""",
+                            category="MissingDiluentBroadeningWarning",
+                        )
+                        diluent_broadening_coeff["n_" + diluent_name] = df[
+                            "Tdpair"
+                        ]  # note @dev : check it doesn't create a new memory object
+
+                if "n_" + diluent_name in df.columns:
+                    diluent_broadening_coeff["n_" + diluent_name] = df[
+                        "n_" + diluent_name
+                    ]
+                    # Check if there are Nans in the gamma column
+                    num_nans = (
+                        diluent_broadening_coeff["n_" + diluent_name].isna().sum()
+                    )
+                    msg_Nan_Tdep = """
+                    Temperature dependance of Broadening Coefficient of
+                    {self.get_conditions()['species']} by {key} has Nan values in the database.
+                    \nWe found {num_nans} nans out of
+                    {diluent_broadening_coeff['gamma_' + diluent_name].shape[0]}
+                    elements in the columns {'gamma_' + diluent_name}.
+                    """
+                    if num_nans > 0 and not radis.config["MISSING_BROAD_COEF"]:
+                        raise ValueError(f"{msg_Nan_Tdep}{list_solutions}")
+                    elif num_nans > 0:  # radis.config['MISSING_BROAD_COEF'] == 'air':
+                        self.warn(
+                            message=f"{msg_Nan_Tdep}\nYou set radis.config['MISSING_BROAD_COEF'] = 'air' and the broadening coefficients of air is used instead of {key}.\nYou can silence this warning by using `warnings['MissingDiluentBroadeningWarning']='ignore'`.",
+                            category="MissingDiluentBroadeningTdepWarning",
+                        )
+                        diluent_broadening_coeff["n_" + diluent_name] = df[
+                            "Tdpair"
+                        ]  # note @dev : check it doesn't create a new memory object
+                else:
+                    if not radis.config["MISSING_BROAD_COEF"]:
+                        raise ValueError(f"{msg_miss_Tdep}{list_solutions}")
+                    else:  # radis.config['MISSING_BROAD_COEF'] == 'air'
+                        self.warn(
+                            message=f"{msg_miss_Tdep}\nYou set radis.config['MISSING_BROAD_COEF'] = 'air' and the broadening coefficients of air is used instead of {key}.\nYou can silence this warning by using `warnings['MissingDiluentBroadeningWarning']='ignore'`.",
+                            category="MissingDiluentBroadeningTdepWarning",
+                        )
+                        diluent_broadening_coeff["n_" + diluent_name] = df[
+                            "Tdpair"
+                        ]  # note @dev : check it doesn't create a new memory object
 
         # Get broadenings
-        if broadening_method == "voigt":
-            # Adds hwhm_voigt, hwhm_gauss, hwhm_lorentz:
-            self._add_voigt_broadening_HWHM(
-                df,
-                pressure_atm,
-                mole_fraction,
-                Tgas,
-                Tref,
-                diluent,
-                diluent_broadening_coeff,
+        # Adds hwhm_lorentz:
+        self._add_Lorentzian_broadening_HWHM(
+            df,
+            pressure_atm,
+            mole_fraction,
+            Tgas,
+            Tref,
+            diluent,
+            diluent_broadening_coeff,
+            isneutral,
+        )
+        # Add hwhm_gauss:
+        self._add_doppler_broadening_HWHM(df, Tgas)
+        if broadening_method == "voigt_poly":
+            # Adds hwhm_voigt:
+            df["hwhm_voigt"] = (
+                olivero_1977(2 * df["hwhm_gauss"], 2 * df["hwhm_lorentz"]) / 2
             )
-        elif broadening_method in ["convolve", "fft"]:
-            # Adds hwhm_lorentz:
-            self._add_collisional_broadening_HWHM(
-                df,
-                pressure_atm,
-                mole_fraction,
-                Tgas,
-                Tref,
-                diluent,
-                diluent_broadening_coeff,
-            )
-            # Add hwhm_gauss:
-            self._add_doppler_broadening_HWHM(df, Tgas)
-        else:
+        elif broadening_method not in ["convolve", "fft"]:
             raise ValueError(
-                "Unexpected lineshape broadening algorithm : broadening_method={0}".format(
-                    broadening_method
-                )
+                f"Unexpected lineshape broadening algorithm : broadening_method={broadening_method}"
             )
 
         self.profiler.stop("calc_hwhm", "Calculate broadening HWHM")
 
     def _calc_min_width(self, df):
-        """Calculates the minimum FWHW of the lines
+        """Calculates the minimum FWHM of the lines
         and stores in self.min_width
         """
         if "hwhm_voigt" in df:
@@ -1045,7 +1245,7 @@ class BroadenFactory(BaseFactory):
             min_lorentz_fwhm = 2 * df.hwhm_lorentz.min()
             min_gauss_fwhm = 2 * df.hwhm_gauss.min()
             # We take the max of both. Note: could also have used
-            # Olivero1977 to get the Voigt-equivlaent width of all lines,
+            # Olivero1977 to get the Voigt-equivalent width of all lines,
             # but it's quite expensive to compute
             min_width = max(min_lorentz_fwhm, min_gauss_fwhm)
 
@@ -1064,7 +1264,7 @@ class BroadenFactory(BaseFactory):
             if less than `1` grid point per spectral line
 
         .. note::
-            Warning and Error treshold reduced from `5, 2`  to `3, 1` in 0.9.29,
+            Warning and Error threshold reduced from `5, 2`  to `3, 1` in 0.9.29,
             because some outlier lines with very small lineshapes would systematically
             raise an error. Suggestion : ignore outlier lines (1% smallest?) in normal/performance
             mode.
@@ -1081,7 +1281,7 @@ class BroadenFactory(BaseFactory):
 
         """
         # TODO : make it a Method of a PhysicalHypothesis class, with a
-        # WarningTreshold and an ErrorThreshold ?
+        # WarningThreshold and an ErrorThreshold ?
 
         # TODO: thresholds depend whether we're computing Transmittance/optically thin emission,
         # for a homogeneous slab, or self-absorbed radiance combined with other slabs.
@@ -1123,7 +1323,7 @@ class BroadenFactory(BaseFactory):
 
         return
 
-    def _add_voigt_broadening_HWHM(
+    def _add_Lorentzian_broadening_HWHM(
         self,
         df,
         pressure_atm,
@@ -1132,79 +1332,9 @@ class BroadenFactory(BaseFactory):
         Tref,
         diluent,
         diluent_broadening_coeff,
+        isneutral,
     ):
-        """Update dataframe with Voigt HWHM.
-
-        Returns
-        -------
-        None:
-            But input pandas Dataframe ``'df'`` is updated with keys:
-
-            - ``hwhm_voigt``
-
-            - ``hwhm_lorentz``
-
-            - ``hwhm_gauss``
-        """
-
-        # Check self broadening is here
-        if not "Tdpsel" in list(df.keys()):
-            self.warn(
-                "Self-broadening temperature coefficient Tdpsel not given in database: used Tdpair instead",
-                "MissingSelfBroadeningWarning",
-                level=2,  # only appear if verbose>=2
-            )
-            Tdpsel = None  # if None, voigt_broadening_HWHM uses df.Tdpair
-        else:
-            Tdpsel = df.Tdpsel
-
-        molar_mass = self.get_molar_mass(df)
-
-        if not "selbrd" in list(df.keys()):
-            self.warn(
-                "Self-broadening coefficient selbrd not given in database: used airbrd instead",
-                "MissingSelfBroadeningWarning",
-                level=2,  # only appear if verbose>=2
-            )
-
-            selbrd = df.airbrd
-        else:
-            selbrd = df.selbrd
-
-        # Calculate broadening FWHM
-        wv, wl, wg = voigt_broadening_HWHM(
-            df.airbrd,
-            selbrd,
-            df.Tdpair,
-            Tdpsel,
-            df.wav,
-            molar_mass,
-            pressure_atm,
-            mole_fraction,
-            Tgas,
-            Tref,
-            diluent,
-            diluent_broadening_coeff,
-        )
-
-        # Update dataframe
-        df["hwhm_voigt"] = wv
-        df["hwhm_lorentz"] = wl
-        df["hwhm_gauss"] = wg
-
-        return
-
-    def _add_collisional_broadening_HWHM(
-        self,
-        df,
-        pressure_atm,
-        mole_fraction,
-        Tgas,
-        Tref,
-        diluent,
-        diluent_broadening_coeff,
-    ):
-        """Update dataframe with collisional HWHM [1]_
+        """Update dataframe with Lorentzian HWHM [1]_
 
         Returns
         -------
@@ -1216,7 +1346,7 @@ class BroadenFactory(BaseFactory):
         -----
         Temperature and pressure dependent half width
 
-        Hypothesis: we only consider self broadening, and air broadening,
+        Hypothesis: For molecules, we only consider self broadening, and air broadening,
         weighted with mole fractions
 
         If not ``Tdpsel``, ``Tdpair`` is used
@@ -1226,44 +1356,102 @@ class BroadenFactory(BaseFactory):
         .. [1] `Rothman 1998 (HITRAN 1996) eq (A.12) <https://www.sciencedirect.com/science/article/pii/S0022407398000788>`_
         """
 
-        # Check self broadening temperature-dependance coefficient is here
-        if not "Tdpsel" in list(df.keys()):
-            self.warn(
-                "Self-broadening temperature coefficient `Tdpsel` not given in database: used `Tdpair` instead",
-                "MissingSelfBroadeningTdepWarning",
-                level=2,  # only appear if verbose>=2
+        if self.params.lbfunc:
+            wl, shift = self.params.lbfunc(
+                df=df,
+                pressure_atm=pressure_atm,
+                mole_fraction=mole_fraction,
+                Tgas=Tgas,
+                Tref=Tref,
+                diluent=diluent,
+                diluent_broadening_coeff=diluent_broadening_coeff,
+                isneutral=isneutral,
             )
-            Tdpsel = None  # will be corrected in pressure_broadening_HWHM()
+            if shift is not None:
+                # convoluted solution for vaex, account for case where wl is e.g. int or float, and for case where it's e.g. list
+                if self.dataframe_type == "vaex" and not isinstance(
+                    shift, vaex.expression.Expression
+                ):
+                    try:
+                        df["shft"] = np.asarray(shift)
+                    except Exception:
+                        df["shft"] = np.asarray(shift) + df["wav"] * 0
+                else:
+                    df["shft"] = shift
         else:
-            Tdpsel = df.Tdpsel
+            if self.input.isatom and self.get_conditions()["dbformat"] == "kurucz":
+                gammma_rad, gamma_stark, gamma_vdw = gamma_vald3(
+                    Tgas,
+                    pressure_atm * 1.01325,
+                    df["wav"],
+                    df["El"],
+                    df["ionE"],
+                    df["gamRad"],
+                    df["gamSta"],
+                    df["gamvdW"],
+                    diluent,
+                    isneutral,
+                )
+                df["shft"] = (
+                    (1.0 / 3.0) * 2 * gamma_vdw
+                )  # Konjević et al. 2012 §4.1.3.2, neglect stark shift by default
+                wl = gammma_rad + gamma_stark + gamma_vdw
+            elif self.input.isatom and self.get_conditions()["dbformat"] == "nist":
+                raise Exception(
+                    "The NIST database does not have Lorentzian broadening parameters. You must use the argument `lbfunc` in `SpectrumFactory` to specify the Lorentizian HWHM and a shift. See the help of `SpectrumFactory` or the examples for atomic spectra in https://radis.readthedocs.io/en/latest/auto_examples/index.html . \n\nSuggestion:\ndef broad_arbitrary(**kwargs):\n\treturn 1 * (296 / kwargs['Tgas']) ** 0.7, None"
+                )
+            else:  # for molecules
+                # Check self broadening temperature-dependance coefficient is here
+                if self.dataframe_type == "pandas":
+                    columns = list(df.keys())
+                elif self.dataframe_type == "vaex":
+                    columns = df.column_names
+                if not "Tdpsel" in columns:
+                    self.warn(
+                        "Self-broadening temperature coefficient `Tdpsel` not given in database: used `Tdpair` instead",
+                        "MissingSelfBroadeningTdepWarning",
+                        level=2,  # only appear if verbose>=2
+                    )
+                    Tdpsel = None  # will be corrected in pressure_broadening_HWHM()
+                else:
+                    Tdpsel = df.Tdpsel
 
-        # Check self broadening is here
-        if not "selbrd" in list(df.keys()):
-            self.warn(
-                "Self-broadening reference width `selbrd` not given in database: used air broadening reference width `airbrd` instead",
-                "MissingSelfBroadeningWarning",
-                level=2,  # only appear if verbose>=2
-            )
-            selbrd = df.airbrd
-        else:
-            selbrd = df.selbrd
+                # Check self broadening is here
+                if not "selbrd" in columns:
+                    self.warn(
+                        "Self-broadening reference width `selbrd` not given in database: used air broadening reference width `airbrd` instead",
+                        "MissingSelfBroadeningWarning",
+                        level=2,  # only appear if verbose>=2
+                    )
+                    selbrd = df.airbrd
+                else:
+                    selbrd = df.selbrd
 
-        # Calculate broadening HWHM
-        wl = pressure_broadening_HWHM(
-            df.airbrd,
-            selbrd,
-            df.Tdpair,
-            Tdpsel,
-            pressure_atm,
-            mole_fraction,
-            Tgas,
-            Tref,
-            diluent,
-            diluent_broadening_coeff,
-        )
+                # Calculate broadening HWHM
+                wl = pressure_broadening_HWHM(
+                    df.airbrd,
+                    selbrd,
+                    df.Tdpair,
+                    Tdpsel,
+                    pressure_atm,
+                    mole_fraction,
+                    Tgas,
+                    Tref,
+                    diluent,
+                    diluent_broadening_coeff,
+                )
 
         # Update dataframe
-        df["hwhm_lorentz"] = wl
+        # convoluted solution for vaex, account for case where wl is e.g. int or float, and for case where it's e.g. list
+        if self.dataframe_type == "vaex" and not isinstance(
+            wl, vaex.expression.Expression
+        ):
+            try:
+                df["hwhm_lorentz"] = np.asarray(wl)
+            except Exception:
+                df["hwhm_lorentz"] = np.asarray(wl) + df["wav"] * 0
+        else:
+            df["hwhm_lorentz"] = wl
 
         #####
 
@@ -1313,31 +1501,38 @@ class BroadenFactory(BaseFactory):
             line profile normalized with area = 1
         """
 
+        from scipy.integrate import trapezoid
+
         # Get collisional broadening HWHM
         gamma_lb = dg.hwhm_lorentz
 
         # Prepare vectorized operations:
         try:  # make it a (1, N) row vector
-            gamma_lb = gamma_lb.values.reshape((1, -1))
-        except AttributeError:  # probably not a dataframe: assert there is one line only.
+            if isinstance(gamma_lb, np.ndarray) or self.dataframe_type == "pandas":
+                gamma_lb = gamma_lb.values.reshape((1, -1))
+            elif self.dataframe_type == "vaex":
+                gamma_lb = gamma_lb.to_numpy().reshape((1, -1))
+        except (
+            AttributeError
+        ):  # probably not a dataframe: assert there is one line only.
             assert type(gamma_lb) is np.float64
 
         # Calculate broadening for all lines
         # -------
         lineshape = lorentzian_lineshape(wbroad_centered, gamma_lb)
-        
+
         # Normalize
         # ---------
         # ... 'wbroad_centered' is w_array-(w_shifted_line_center)
         # ... Normalization should not be needed as Lorentzian is normalized already
         # ... but that's only with a good enough wavestep
         # ... Here we compute the integral to check the error that is made
-        area = trapz(lineshape.T, x=wbroad_centered.T)
+        area = trapezoid(lineshape.T, x=wbroad_centered.T)
         err = abs((area - 1))
         if self.warnings and self.warnings["CollisionalBroadeningWarning"] != "ignore":
             if (err > self.misc.warning_broadening_threshold).any():
                 self.warn(
-                    "Large error ({0:.1f}%) ".format(err.max() * 100)
+                    f"Large error ({err.max() * 100:.1f}%) "
                     + "in pressure broadening. Increase broadening width / reduce wstep. "
                     + "Use .plot_broadening() to visualize each line broadening",
                     "CollisionalBroadeningWarning",
@@ -1371,6 +1566,8 @@ class BroadenFactory(BaseFactory):
         # Prepare coefficients, vectorize
         # --------
 
+        from scipy.integrate import trapezoid
+
         # Broadening parameter:
         # ... Doppler broadened half-width:
         # ... Reference: either Wikipedia (in cm-1), or former Sean's code (HITRAN based)
@@ -1380,8 +1577,13 @@ class BroadenFactory(BaseFactory):
 
         # Prepare vectorized operations:
         try:  # make it a (1,N) row vector
-            gamma_db = gamma_db.values.reshape((1, -1))
-        except AttributeError:  # probably not a dataframe: assert there is one line only.
+            if self.dataframe_type == "pandas":
+                gamma_db = gamma_db.values.reshape((1, -1))
+            elif self.dataframe_type == "vaex":
+                gamma_db = gamma_db.to_numpy().reshape((1, -1))
+        except (
+            AttributeError
+        ):  # probably not a dataframe: assert there is one line only.
             assert type(gamma_db) is np.float64
 
         # Calculate broadening for all lines
@@ -1393,13 +1595,13 @@ class BroadenFactory(BaseFactory):
         # ... normalisation not really needed as the analytical function is normalized
         # ... but that's only with a good enough wavestep
         # ... Here we compute the integral to check the error that is made
-        area = trapz(lineshape.T, x=wbroad_centered.T)
+        area = trapezoid(lineshape.T, x=wbroad_centered.T)
         err = abs((area - 1))
         if self.warnings and self.warnings["GaussianBroadeningWarning"] != "ignore":
             # In a "performance" mode (vs "safe" mode), these warnings would be disabled
             if (err > self.misc.warning_broadening_threshold).any():
                 self.warn(
-                    "Large error ({0:.1f}%) ".format(err.max() * 100)
+                    f"Large error ({err.max() * 100:.1f}%) "
                     + "in Doppler broadening. Increase broadening width / reduce wstep. "
                     + "Use .plot_broadening() to visualize each line broadening",
                     "GaussianBroadeningWarning",
@@ -1446,27 +1648,33 @@ class BroadenFactory(BaseFactory):
 
         # Prepare coefficients, vectorize
         # ... get Voigt HWHM
-        if not "hwhm_voigt" in list(dg.keys()):
-            raise KeyError(
-                "hwhm_voigt: Calculate broadening with "
-                + "calc_voigt_broadening_HWHM first"
-            )
-        if not "hwhm_lorentz" in list(dg.keys()):
-            raise KeyError(
-                "hwhm_lorentz: Calculate broadening with "
-                + "calc_voigt_broadening_HWHM first"
-            )
+        if self.dataframe_type == "vaex":
+            columns = dg.column_names
+        elif self.dataframe_type == "pandas":
+            columns = list(dg.keys())
+
+        if not "hwhm_voigt" in columns:
+            raise KeyError("hwhm_voigt: Calculate broadening first")
+        if not "hwhm_lorentz" in columns:
+            raise KeyError("hwhm_lorentz: Calculate broadening first")
 
         hwhm_lorentz = dg.hwhm_lorentz
         hwhm_voigt = dg.hwhm_voigt
 
         # Prepare vectorized operations: make (1, N) row vectors
         try:
-            hwhm_lorentz = hwhm_lorentz.values.reshape((1, -1))
-            hwhm_voigt = hwhm_voigt.values.reshape((1, -1))
-        except AttributeError:  # probably not a dataframe: assert there is one line only.
-            assert type(hwhm_lorentz) is np.float64
-            assert type(hwhm_voigt) is np.float64
+            if self.dataframe_type == "pandas":
+                hwhm_lorentz = hwhm_lorentz.values.reshape((1, -1))
+                hwhm_voigt = hwhm_voigt.values.reshape((1, -1))
+            elif self.dataframe_type == "vaex":
+                hwhm_lorentz = hwhm_lorentz.to_numpy().reshape((1, -1))
+                hwhm_voigt = hwhm_voigt.to_numpy().reshape((1, -1))
+        except (
+            AttributeError
+        ):  # probably not a dataframe: assert there is one line only.
+            if self.dataframe_type == "pandas":
+                assert type(hwhm_lorentz) is np.float64
+                assert type(hwhm_voigt) is np.float64
 
         # Calculate broadening for all lines
         # ----------------------------------
@@ -1522,6 +1730,8 @@ class BroadenFactory(BaseFactory):
 
         self.profiler.start(key="init_vectors", verbose_level=3)
 
+        from scipy.integrate import trapezoid
+
         # Init variables
         if self.input.Tgas is None:
             raise AttributeError(
@@ -1535,8 +1745,12 @@ class BroadenFactory(BaseFactory):
         shifted_wavenum = dg.shiftwav
 
         try:  # make it a row vector
-            shifted_wavenum = shifted_wavenum.values.reshape((1, -1))
-            N = len(dg)
+            if self.dataframe_type == "pandas":
+                shifted_wavenum = shifted_wavenum.values.reshape((1, -1))
+                N = len(dg)
+            elif self.dataframe_type == "vaex":
+                shifted_wavenum = shifted_wavenum.to_numpy().reshape((1, -1))
+                N = len(dg)
         except AttributeError:  # probably not a dataframe: one line only.
             assert type(shifted_wavenum) is np.float64
             N = 1
@@ -1552,7 +1766,7 @@ class BroadenFactory(BaseFactory):
         broadening_method = (
             self.params.broadening_method
         )  # Lineshape broadening algorithm
-        if broadening_method == "voigt":
+        if broadening_method == "voigt_poly":
             jit = True
             self.profiler.start("voigt_broadening", 3)
             line_profile = self._voigt_broadening(dg, wbroad_centered, jit=jit)
@@ -1574,7 +1788,9 @@ class BroadenFactory(BaseFactory):
             line_profile = np.empty_like(pressure_profile)  # size (B, N)
             for i, (x, y) in enumerate(zip(pressure_profile.T, gaussian_profile.T)):
                 line_profile[:, i] = np.convolve(x, y, "same")
-            line_profile = line_profile / trapz(line_profile.T, x=wbroad.T)  # normalize
+            line_profile = line_profile / trapezoid(
+                line_profile.T, x=wbroad.T
+            )  # normalize
             self.profiler.stop("convolve_l_g", "Convolved both profiles")
             # ... Note that normalization should not be needed as broadening profiles
             # ... are created normalized already. However, we do normalize to reduce
@@ -1588,9 +1804,7 @@ class BroadenFactory(BaseFactory):
             )
         else:
             raise ValueError(
-                "Unexpected lineshape broadening algorithm: broadening_method={0}".format(
-                    broadening_method
-                )
+                f"Unexpected lineshape broadening algorithm: broadening_method={broadening_method}"
             )
 
         return line_profile
@@ -1633,11 +1847,10 @@ class BroadenFactory(BaseFactory):
 
         def _init_w_axis(w_dat, log_p):
             w_min = w_dat.min()
-            if w_min == 0:
+            if w_min.min() < 0:
                 self.warn(
-                    f"{(w_dat==0).sum()}"
-                    + " line(s) had a calculated broadening of 0 cm-1. Check the database. At least this line is faulty: \n\n"
-                    + "{}".format(self.df1.iloc[(w_min == 0).argmax()])
+                    "Some line(s) had a calculated broadening < 0 cm-1. Check the database. At least this line is faulty: \n\n"
+                    + f"{self.df1.iloc[(w_min <= 0).argmax()]}"
                     + "\n\nIf you want to ignore, use `warnings['ZeroBroadeningWarning'] = 'ignore'`",
                     category="ZeroBroadeningWarning",
                 )
@@ -1651,8 +1864,12 @@ class BroadenFactory(BaseFactory):
         log_pL = self.params.dxL  # LDM user params
         log_pG = self.params.dxG  # LDM user params
 
-        wL_dat = df.hwhm_lorentz.values * 2  # FWHM
-        wG_dat = df.hwhm_gauss.values * 2  # FWHM
+        if self.dataframe_type == "pandas":
+            wL_dat = df.hwhm_lorentz.values * 2.000  # FWHM
+            wG_dat = df.hwhm_gauss.values * 2.000  # FWHM
+        elif self.dataframe_type == "vaex":
+            wL_dat = df.hwhm_lorentz * 2.000  # FWHM
+            wG_dat = df.hwhm_gauss * 2.000  # FWHM
 
         wL = _init_w_axis(wL_dat, log_pL)  # FWHM
         self.NwL = len(wL)
@@ -1661,13 +1878,15 @@ class BroadenFactory(BaseFactory):
 
         # Calculate the Lineshape
         # -----------------------
-        
+
+        from scipy.integrate import trapezoid
+
         line_profile_LDM = {}
         broadening_method = self.params.broadening_method
         apply_chi_correction = (
-            self.params.chi_correction and self.input.molecule == "CO2"
+            self.params.chi_correction and self.input.species == "CO2"
         )
-        if broadening_method == "voigt":
+        if broadening_method == "voigt_poly":
             jit = False  # not enough lines to make the just-in-time FORTRAN compilation useful
             wbroad_centered = self.wbroad_centered
 
@@ -1680,14 +1899,11 @@ class BroadenFactory(BaseFactory):
                     lineshape = voigt_lineshape(
                         wbroad_centered, wL[m] / 2, wV_ij / 2, jit=jit
                     )  # FWHM > HWHM
-                   
                     if apply_chi_correction:
                         lineshape *= self._add_CO2_chiCorrection(
-                            self.input.molecule, wbroad_centered, wV_ij / 2
+                            self.input.species, wbroad_centered, wV_ij / 2
                         )
-                            
                     line_profile_LDM[l][m] = lineshape
-                    
 
         elif broadening_method == "convolve":
             wbroad_centered = self.wbroad_centered
@@ -1696,7 +1912,7 @@ class BroadenFactory(BaseFactory):
                 gaussian_lineshape(wbroad_centered, wG[l] / 2) for l in range(len(wG))
             ]  # FWHM>HWHM
             IL = [
-                lorentzian_lineshape(wbroad_centered, wL[m] / 2) for m in range(len(wL))                
+                lorentzian_lineshape(wbroad_centered, wL[m] / 2) for m in range(len(wL))
             ]  # FWHM>HWHM
             # Non vectorized. See Voigt for vectorized.
 
@@ -1705,15 +1921,12 @@ class BroadenFactory(BaseFactory):
                 line_profile_LDM[l] = {}
                 for m in range(len(wL)):
                     lineshape = np.convolve(IL[m], IG[l], mode="same")
-                    lineshape /= np.trapz(lineshape, x=wbroad_centered)
-                    
+                    lineshape /= trapezoid(lineshape, x=wbroad_centered)
                     if apply_chi_correction:
                         lineshape *= self._add_CO2_chiCorrection(
-                            self.input.molecule, wbroad_centered, wL[m] / 2
+                            self.input.species, wbroad_centered, wL[m] / 2
                         )
-                    
                     line_profile_LDM[l][m] = lineshape
-                    
 
         elif broadening_method == "fft":
             # Unlike real space methods ('convolve', 'voigt'), here we calculate
@@ -1750,7 +1963,7 @@ class BroadenFactory(BaseFactory):
 
         else:
             raise NotImplementedError(
-                "Broadening method with LDM: {0}".format(broadening_method)
+                f"Broadening method with LDM: {broadening_method}"
             )
 
         self.profiler.stop(
@@ -1788,9 +2001,10 @@ class BroadenFactory(BaseFactory):
         # TODO #clean: make it a standalone function.
 
         import matplotlib.pyplot as plt
+        from scipy.integrate import trapezoid
 
         if pressure_atm is None:
-            pressure_atm = self.input.pressure_mbar / 1013.25
+            pressure_atm = self.input.pressure / 1.01325
         if mole_fraction is None:
             mole_fraction = self.input.mole_fraction
         if Tgas is None:
@@ -1809,7 +2023,7 @@ class BroadenFactory(BaseFactory):
         pressure_profile = self._collisional_lineshape(dg, wbroad_centered)
         gaussian_profile = self._gaussian_lineshape(dg, wbroad_centered)
         line_profile = np.convolve(pressure_profile, gaussian_profile, "same")
-        line_profile /= trapz(line_profile.T, x=wbroad.T)  # normalize
+        line_profile /= trapezoid(line_profile.T, x=wbroad.T)  # normalize
 
         # Plot!
         set_style()
@@ -1821,7 +2035,7 @@ class BroadenFactory(BaseFactory):
             plt.plot(wbroad, voigt_profile, label="Voigt (approximation)")
         plt.xlabel("Wavenumber (cm-1)")
         plt.ylabel("Broadening coefficient")
-        plt.title("Line {0}, T={1:.1f}K, P={2:.2f}atm".format(i, Tgas, pressure_atm))
+        plt.title(f"Line {i}, T={Tgas:.1f}K, P={pressure_atm:.2f}atm")
         plt.legend()
         fix_style()
 
@@ -1835,11 +2049,12 @@ class BroadenFactory(BaseFactory):
         ----------
         broadened_param: pandas Series (or numpy array)   [size N = number of lines]
             Series to apply lineshape to. Typically linestrength `S` for absorption,
-            or `nu * Aul / 4pi * DeltaE` for emission
+            or `nu * A / 4pi * DeltaE` for emission, where A [s-1] is the Einstein
+            coeffient
         line_profile:   (1/cm-1)        2D array of lines_profiles for all lines
                 (size B * N, B = width of lineshape)
         shifted_wavenum: (cm-1)     pandas Series (size N = number of lines)
-            center wavelength (used to project broaded lineshapes )
+            center wavelength (used to project broadened lineshapes )
 
         Returns
         -------
@@ -1866,7 +2081,13 @@ class BroadenFactory(BaseFactory):
         )  # calculation vector of wavenumbers (shape W + space B on the sides)
 
         # Vectorize the chunk of lines
-        S = broadened_param.reshape((1, -1))
+        if isinstance(broadened_param, np.ndarray):
+            S = broadened_param.reshape((1, -1))
+        elif self.dataframe_type == "vaex":
+            S = broadened_param.to_numpy().reshape((1, -1))
+        else:
+            raise NotImplementedError
+
         shifted_wavenum = shifted_wavenum.reshape((1, -1))  # make it a row vector
 
         # Get truncation array
@@ -1986,7 +2207,7 @@ class BroadenFactory(BaseFactory):
         ----------
         broadened_param: pandas Series (or numpy array)   [size N = number of lines]
             Series to apply lineshape to. Typically linestrength `S` for absorption,
-            or `nu * Aul / 4pi * DeltaE` for emission
+            or `nu * A / 4pi * DeltaE` for emission
         line_profile_LDM:  dict
             dict of line profiles ::
 
@@ -1996,7 +2217,7 @@ class BroadenFactory(BaseFactory):
             in Fourier space.
 
         shifted_wavenum: (cm-1)     pandas Series (size N = number of lines)
-            center wavelength (used to project broaded lineshapes )
+            center wavelength (used to project broadened lineshapes )
         wL: array       (size DL)
             array of all Lorentzian widths in LDM
         wG: array       (size DG)
@@ -2037,15 +2258,22 @@ class BroadenFactory(BaseFactory):
         broadening_method = self.params.broadening_method
 
         # Get add-at method
+
+        # before v0.15 with Cython
         # ... 1. allow user to use non-cython method (useful for tests ?)
         # ... 2. write in the Spectrum object whether Cython was used or not
         # ...    (either because deactivated, or because not installed)
-        if self.use_cython and add_at != numpy_add_at:
-            _add_at = add_at
-            self.misc.add_at_used = "cython"
-        else:
-            _add_at = numpy_add_at
-            self.misc.add_at_used = "numpy"
+        # if self.use_cython and add_at != numpy_add_at:
+        #     _add_at = add_at
+        #     self.misc.add_at_used = "cython"
+        # else:
+        #     _add_at = numpy_add_at
+        #     self.misc.add_at_used = "numpy"
+
+        # after v0.15 without Cython
+        _add_at = numpy_add_at
+        self.misc.add_at_used = "numpy"
+
         # Vectorize the chunk of lines
         S = broadened_param
 
@@ -2059,9 +2287,16 @@ class BroadenFactory(BaseFactory):
 
         # LDM : Next calculate how the line is distributed over the 2x2x2 bins.
         ki0, ki1, tvi = self._get_indices(shifted_wavenum, wavenumber_calc)
-        li0, li1, tGi = self._get_indices(np.log(wG_dat), np.log(wG))
-        mi0, mi1, tLi = self._get_indices(np.log(wL_dat), np.log(wL))
 
+        if self.dataframe_type == "vaex":
+            # TODO : check memory usage & if there is no other implementation without numpy conversion
+            wG_dat = wG_dat.to_numpy()
+            wL_dat = wL_dat.to_numpy()
+            li0, li1, tGi = self._get_indices(np.log(wG_dat), np.log(wG))
+            mi0, mi1, tLi = self._get_indices(np.log(wL_dat), np.log(wL))
+        elif self.dataframe_type == "pandas":
+            li0, li1, tGi = self._get_indices(np.log(wG_dat), np.log(wG))
+            mi0, mi1, tLi = self._get_indices(np.log(wL_dat), np.log(wL))
         # Next assign simple weights:
         if optimization == "min-RMS":
 
@@ -2104,7 +2339,7 @@ class BroadenFactory(BaseFactory):
             ) / (2 * dxL)
 
         else:
-            # Simple weigths:
+            # Simple weights:
             avi = tvi
             aGi = tGi
             aLi = tLi
@@ -2123,7 +2358,7 @@ class BroadenFactory(BaseFactory):
         )
         self.profiler.start("LDM_Distribute_lines", 3)
         # ... Initialize array on which to distribute the lineshapes
-        if broadening_method in ["voigt", "convolve"]:
+        if broadening_method in ["voigt_poly", "convolve"]:
             if self.params.sparse_ldm == True:
                 # LDM is constructed in a sparse-way later
                 pass
@@ -2136,7 +2371,7 @@ class BroadenFactory(BaseFactory):
             if self.params.sparse_ldm == True:
                 if self.verbose >= 2:
                     print(
-                        "SPARSE optimisation not implemented with 'fft' mode. Use 'voigt' for analytical voigt, or radis.config['SPARSE_WAVERANGE'] = False"
+                        "SPARSE optimization not implemented with 'fft' mode. Use 'voigt_poly' for analytical voigt_poly, or radis.config['SPARSE_WAVERANGE'] = False"
                     )
             LDM = np.zeros(
                 (
@@ -2150,7 +2385,7 @@ class BroadenFactory(BaseFactory):
 
         # Distribute all line intensities on the 2x2x2 bins.
         if (
-            broadening_method in ["voigt", "convolve"]
+            broadening_method in ["voigt_poly", "convolve"]
             and self.params.sparse_ldm == True
         ):
 
@@ -2195,7 +2430,7 @@ class BroadenFactory(BaseFactory):
                 for groupby_param, group in dgb:
                     truncation_pts = int(self.params.truncation // self.params.wstep)
                     # note: truncation can be unique for each point of the LDM basis
-                    # (allow to have line-dependant truncatino, at least as all
+                    # (allow to have line-dependant truncation, at least as all
                     # lines with same truncation are grouped together in the LDM basis)
 
                     ki0 = group.ki0.values
@@ -2249,7 +2484,7 @@ class BroadenFactory(BaseFactory):
             )
             LDM_ranges = {}
             LDM_reduced = {}
-            #  (note : could be combined faster by combining the ranges directly, rather than geenrating the boolean arrays?)
+            #  (note : could be combined faster by combining the ranges directly, rather than generating the boolean arrays?)
             for param in all_keys:
                 b = np.zeros(len(w), dtype=bool)
                 I = np.zeros(len(w))
@@ -2285,7 +2520,7 @@ class BroadenFactory(BaseFactory):
             _add_at(LDM, ki1, li1, mi0, Iv1 * awV10)
             _add_at(LDM, ki1, li1, mi1, Iv1 * awV11)
 
-            if broadening_method in ["voigt", "convolve"]:
+            if broadening_method in ["voigt_poly", "convolve"]:
                 LDM = LDM[1:-1, :, :]
                 # 1:-1 to remove the empty grid point on each side
 
@@ -2297,7 +2532,9 @@ class BroadenFactory(BaseFactory):
 
         # For each value from the LDM, retrieve the lineshape and convolve all
         # corresponding lines with it before summing.
-        if broadening_method in ["voigt", "convolve"]:
+        if broadening_method in ["voigt_poly", "convolve"]:
+
+            from scipy.signal import oaconvolve
 
             # ... Initialize array on which to distribute the lineshapes
             sumoflines_calc = zeros_like(wavenumber_calc)
@@ -2338,7 +2575,7 @@ class BroadenFactory(BaseFactory):
         return wavenumber, sumoflines
 
     def _broaden_lines(self, df):
-        """Divide over chuncks not to process to many lines in memory at the
+        """Divide over chunks not to process to many lines in memory at the
         same time (note that this is not where the parallelisation is done: all
         lines are processed on the same core. )
 
@@ -2425,13 +2662,11 @@ class BroadenFactory(BaseFactory):
                     if self.verbose >= 2:
                         estimated_time = self.predict_time()
                         print(
-                            "Estimated time for calculating broadening: {0:.2f}s on 1 CPU".format(
-                                estimated_time
-                            )
+                            f"Estimated time for calculating broadening: {estimated_time:.2f}s on 1 CPU"
                         )
 
                     line_profile = self._calc_lineshape(df)  # usually the bottleneck
-                    (wavenumber, abscoeff) = self._apply_lineshape(
+                    wavenumber, abscoeff = self._apply_lineshape(
                         df.S.values, line_profile, df.shiftwav.values
                     )
                 elif optimization in ("simple", "min-RMS"):
@@ -2448,12 +2683,10 @@ class BroadenFactory(BaseFactory):
                     if self.verbose >= 2:
                         estimated_time = self.predict_time()
                         print(
-                            "Estimated time for calculating broadening: {0:.2f}s on 1 CPU".format(
-                                estimated_time
-                            )
+                            f"Estimated time for calculating broadening: {estimated_time:.2f}s on 1 CPU"
                         )
 
-                    (wavenumber, abscoeff) = self._apply_lineshape_LDM(
+                    wavenumber, abscoeff = self._apply_lineshape_LDM(
                         df.S.values,
                         line_profile_LDM,
                         df.shiftwav.values,
@@ -2465,7 +2698,7 @@ class BroadenFactory(BaseFactory):
                     )
                 else:
                     raise ValueError(
-                        "Unexpected value for optimization: {0}".format(optimization)
+                        f"Unexpected value for optimization: {optimization}"
                     )
 
             elif is_float(chunksize):
@@ -2479,11 +2712,9 @@ class BroadenFactory(BaseFactory):
                 if N >= len(df):
                     self.warn(
                         "We suggest increasing chunksize to"
-                        + " {0:.1e} - {1:.1e}".format(
-                            10000 * len(wavenumber), 100000 * len(wavenumber)
-                        )
+                        + f" {10000 * len(wavenumber):.1e} - {100000 * len(wavenumber):.1e}"
                         + " to speed up calculations. Currently, there are more chunks"
-                        + " ({0:.3e}) than lines ({1:.3e}).".format(N, len(df))
+                        + f" ({N:.3e}) than lines ({len(df):.3e})."
                         + " Hence, calculation times will be extremely slow, since broadening will be"
                         + " calculated using only one line per iteration. Ideally, 10,000 - 100,000"
                         + " lines per chunk are recommended.",
@@ -2499,14 +2730,20 @@ class BroadenFactory(BaseFactory):
                     if self.verbose >= 2:
                         estimated_time = self.predict_time()
                         print(
-                            "Estimated time for calculating broadening: {0:.2f}s on 1 CPU".format(
-                                estimated_time
-                            )
+                            f"Estimated time for calculating broadening: {estimated_time:.2f}s on 1 CPU"
                         )
 
-                    for i, (_, dg) in enumerate(df.groupby(arange(len(df)) % N)):
+                    # Cut lines in smaller bits for better memory handling
+                    if self.dataframe_type == "pandas":
+                        df = df.groupby(arange(len(df)) % N)
+                    elif self.dataframe_type == "vaex":
+                        # idx is added to as vaex don't have index column . Then df is divided into chunks
+                        df["idx"] = vaex.vrange(0, len(df)) % N
+                        df = df.groupby(df.idx)
+
+                    for i, (_, dg) in enumerate(df):
                         line_profile = self._calc_lineshape(dg)
-                        (wavenumber, absorption) = self._apply_lineshape(
+                        wavenumber, absorption = self._apply_lineshape(
                             dg.S.values, line_profile, dg.shiftwav.values
                         )
                         abscoeff += absorption
@@ -2518,7 +2755,16 @@ class BroadenFactory(BaseFactory):
                     self.reftracker.add(doi["DIT-2020"], "algorithm")
                     # Iterating over the chunks of the line database
                     # Using DIT Algorithm calculations for optimized loops
-                    for i, (_, dg) in enumerate(df.groupby(arange(len(df)) % N)):
+
+                    # Cut lines in smaller bits for better memory handlin
+                    if self.dataframe_type == "pandas":
+                        df = df.groupby(arange(len(df)) % N)
+                    elif self.dataframe_type == "vaex":
+                        # idx is added to as vaex don't have index column . Then df is divided into chunks
+                        df["idx"] = vaex.vrange(0, len(df)) % N
+                        df = df.groupby(df.idx)
+
+                    for i, (_, dg) in enumerate(df):
                         (
                             line_profile_LDM,
                             wL_i,
@@ -2526,7 +2772,7 @@ class BroadenFactory(BaseFactory):
                             wL_dat_i,
                             wG_dat_i,
                         ) = self._calc_lineshape_LDM(dg)
-                        (wavenumber, absorption) = self._apply_lineshape_LDM(
+                        wavenumber, absorption = self._apply_lineshape_LDM(
                             dg.S.values,
                             line_profile_LDM,
                             dg.shiftwav.values,
@@ -2541,31 +2787,23 @@ class BroadenFactory(BaseFactory):
                     pb.done()
                 else:
                     raise ValueError(
-                        "Unexpected value for optimization: {0}".format(optimization)
+                        f"Unexpected value for optimization: {optimization}"
                     )
 
             else:
-                raise ValueError(
-                    "Unexpected value for chunksize: {0}".format(chunksize)
-                )
+                raise ValueError(f"Unexpected value for chunksize: {chunksize}")
 
         except MemoryError as err:
             raise MemoryError(
-                "Too many lines*wavepoints (see details above). Try to use or reduce the "
-                + "chunksize parameter (current={0}{1})".format(
-                    chunksize,
-                    " so chunksize={0:.3e} lines*wavepoints was used. ".format(
-                        len(df) * len(wavenumber)
-                    )
-                    if chunksize is None
-                    else "",
-                )
+                f"Too many lines*wavepoints (see details above). Try to use or reduce the "
+                f"chunksize parameter (current={chunksize}"
+                f"{f' so chunksize={len(df) * len(wavenumber):.3e} lines*wavepoints was used. ' if chunksize is None else ''})"
             ) from err
 
         return wavenumber, abscoeff
 
     def _broaden_lines_noneq(self, df):
-        """Divide over chuncks not to process to many lines in memory at the
+        """Divide over chunks not to process to many lines in memory at the
         same time (note that this is not where the parallelisation is done: all
         lines are processed on the same core)
 
@@ -2599,11 +2837,9 @@ class BroadenFactory(BaseFactory):
                 if self.verbose >= 2:
                     estimated_time = self.predict_time()
                     print(
-                        "Estimated time for calculating broadening: {0:.2f}s on 1 CPU".format(
-                            estimated_time
-                        )
+                        f"Estimated time for calculating broadening: {estimated_time:.2f}s on 1 CPU"
                     )
-                (wavenumber, abscoeff) = self._apply_lineshape_LDM(
+                wavenumber, abscoeff = self._apply_lineshape_LDM(
                     df.S.values,
                     line_profile_LDM,
                     df.shiftwav.values,
@@ -2613,7 +2849,7 @@ class BroadenFactory(BaseFactory):
                     wG_dat,
                     optimization,
                 )
-                (_, emisscoeff) = self._apply_lineshape_LDM(
+                _, emisscoeff = self._apply_lineshape_LDM(
                     df.Ei.values,
                     line_profile_LDM,
                     df.shiftwav.values,
@@ -2636,7 +2872,7 @@ class BroadenFactory(BaseFactory):
                 # ... Distribute lines over LDM 2.1s
                 # ... Convolve and sum on spectral range 0.3s
                 # @EP: #performance.
-                # unlike in the non LDM case, the nonequilibruum case here is ~2x
+                # unlike in the non LDM case, the nonequilibrium case here is ~2x
                 # the equilibrium case: only the closest matching line is common to the
                 # absorption & emission steps. The bottleneck is the distribution
                 # of the line over the LDM, which has to be done for both abscoeff & emisscoeff.
@@ -2646,17 +2882,15 @@ class BroadenFactory(BaseFactory):
                 if self.verbose >= 2:
                     estimated_time = self.predict_time()
                     print(
-                        "Estimated time for calculating broadening: {0:.2f}s on 1 CPU".format(
-                            estimated_time
-                        )
+                        f"Estimated time for calculating broadening: {estimated_time:.2f}s on 1 CPU"
                     )
                 if chunksize is None:
                     # Deal with all lines directly (usually faster)
                     line_profile = self._calc_lineshape(df)  # usually the bottleneck
-                    (wavenumber, abscoeff) = self._apply_lineshape(
+                    wavenumber, abscoeff = self._apply_lineshape(
                         df.S.values, line_profile, df.shiftwav.values
                     )
-                    (_, emisscoeff) = self._apply_lineshape(
+                    _, emisscoeff = self._apply_lineshape(
                         df.Ei.values, line_profile, df.shiftwav.values
                     )
 
@@ -2674,10 +2908,10 @@ class BroadenFactory(BaseFactory):
                     pb = ProgressBar(N, active=self.verbose)
                     for i, (_, dg) in enumerate(df.groupby(arange(len(df)) % N)):
                         line_profile = self._calc_lineshape(dg)
-                        (wavenumber, absorption) = self._apply_lineshape(
+                        wavenumber, absorption = self._apply_lineshape(
                             dg.S.values, line_profile, dg.shiftwav.values
                         )
-                        (_, emission) = self._apply_lineshape(
+                        _, emission = self._apply_lineshape(
                             dg.Ei.values, line_profile, dg.shiftwav.values
                         )
                         abscoeff += absorption  #
@@ -2686,26 +2920,16 @@ class BroadenFactory(BaseFactory):
                     pb.done()
 
                 else:
-                    raise ValueError(
-                        "Unexpected value for chunksize: {0}".format(chunksize)
-                    )
+                    raise ValueError(f"Unexpected value for chunksize: {chunksize}")
 
             else:
-                raise ValueError(
-                    "Unexpected value for optimization: {0}".format(optimization)
-                )
+                raise ValueError(f"Unexpected value for optimization: {optimization}")
 
         except MemoryError as err:
             raise MemoryError(
-                "Too many lines*wavepoints (see details above). Try to use or reduce the "
-                + "chunksize parameter (current={0}{1})".format(
-                    chunksize,
-                    " so {0:.3e} lines*wavepoints was used".format(
-                        len(df) * len(wavenumber)
-                    )
-                    if chunksize is None
-                    else "",
-                )
+                f"Too many lines*wavepoints (see details above). Try to use or reduce the "
+                f"chunksize parameter (current={chunksize}"
+                f"{f' so {len(df) * len(wavenumber):.3e} lines*wavepoints was used' if chunksize is None else ''})"
             ) from err
 
         return wavenumber, abscoeff, emisscoeff
@@ -2740,9 +2964,7 @@ class BroadenFactory(BaseFactory):
         self.profiler.start(
             "calc_line_broadening",
             2,
-            "... Calculating line broadening ({0} lines)".format(
-                len(df),
-            ),
+            f"... Calculating line broadening ({len(df)} lines)",
         )
 
         # Just some tests
@@ -2755,7 +2977,7 @@ class BroadenFactory(BaseFactory):
                 + " may be inverted"
             )
 
-        (wavenumber, abscoeff) = self._broaden_lines(df)
+        wavenumber, abscoeff = self._broaden_lines(df)
         self.profiler.stop("calc_line_broadening", "Calculated line broadening")
 
         return wavenumber, abscoeff
@@ -2790,9 +3012,7 @@ class BroadenFactory(BaseFactory):
         self.profiler.start(
             "calc_line_broadening",
             2,
-            "... Calculating line broadening ({0} lines)".format(
-                len(df),
-            ),
+            f"... Calculating line broadening ({len(df)} lines)",
         )
 
         # Just some tests
@@ -2805,7 +3025,7 @@ class BroadenFactory(BaseFactory):
                 + " may be inverted"
             )
 
-        (wavenumber, abscoeff, emisscoeff) = self._broaden_lines_noneq(df)
+        wavenumber, abscoeff, emisscoeff = self._broaden_lines_noneq(df)
 
         self.profiler.stop("calc_line_broadening", "Calculated line broadening")
         return wavenumber, abscoeff, emisscoeff
@@ -2849,7 +3069,7 @@ class BroadenFactory(BaseFactory):
         self.profiler.start("weak_lines", 2, "... classifying lines as weak or strong")
         # Get approximate spectral absorption coefficient
         rough_spectrum, S_density_on_grid, line2grid_proj_left = project_lines_on_grid(
-            df, wavenumber_calc, wstep
+            df, wavenumber_calc, wstep, self.dataframe_type
         )
 
         #     :
@@ -2878,9 +3098,7 @@ class BroadenFactory(BaseFactory):
 
         self.profiler.stop(
             "weak_lines",
-            "{0:,d} lines classified as weak lines ({1:.2f}%)".format(
-                line_is_weak.sum(), line_is_weak.sum() / len(line_is_weak) * 100
-            ),
+            f"{line_is_weak.sum():,d} lines classified as weak lines ({line_is_weak.sum() / len(line_is_weak) * 100:.2f}%)",
         )
 
         return
@@ -2916,8 +3134,8 @@ class BroadenFactory(BaseFactory):
         in the Factory.
 
         The Weak line characterization [1]_ is only based on abscoeff. For strong
-        nonequilibrium cases there may be lines consired as weak in terms
-        of absorption but not weaks in emission, or the other way around. It should
+        nonequilibrium cases there may be lines considered as weak in terms
+        of absorption but not weak in emission, or the other way around. It should
         be negligible, though, so a dual conditioning (looking at both abscoeff
         and emisscoeff) was not implemented.
         See :func:`radis.lbl.broadening._find_weak_lines` if you want to change that
@@ -2931,11 +3149,18 @@ class BroadenFactory(BaseFactory):
 
         if self.params.pseudo_continuum_threshold > 0:
 
+            warn(
+                "Pseudo_continuum not needed anymore as RADIS is getting so fast🔥🔥🔥. This feature will be removed in future versions. This feature is not tested since 0.16.4.",
+                DeprecationWarning,
+            )
+
             self.profiler.start(
                 "calc_pseudo_continuum", 2, "... Calculating pseudo continuum"
             )
 
             # Check inputs
+            from scipy.integrate import trapezoid
+
             wavenumber_calc = self.wavenumber_calc
             pseudo_continuum_threshold = self.params.pseudo_continuum_threshold
             wstep = self.params.wstep
@@ -2949,7 +3174,7 @@ class BroadenFactory(BaseFactory):
             # ... only guess based on abscoeff. See Notes for noneq case.
             self._find_weak_lines(pseudo_continuum_threshold)
 
-            # Retrieve lines, separate weaks from strong
+            # Retrieve lines, separate weak from strong
             df = self.df1
             df_weak_lines = df[df.weak_line]
             df_strong_lines = df[~df.weak_line]
@@ -2962,40 +3187,28 @@ class BroadenFactory(BaseFactory):
             # Calculate continuum
             if noneq:
                 k_continuum, j_continuum, _, _, _ = project_lines_on_grid_noneq(
-                    df_weak_lines, wavenumber_calc, wstep
+                    df_weak_lines, wavenumber_calc, wstep, self.dataframe_type
                 )
 
                 if __debug__:
                     printdbg(
-                        "Intensity of k continuum: {0}\n".format(
-                            np.trapz(k_continuum, wavenumber_calc)
-                        )
-                        + "Intensity of lines removed: {0}".format(
-                            df_weak_lines.S.sum()
-                        )
+                        f"Intensity of k continuum: {trapezoid(k_continuum, wavenumber_calc)}\n"
+                        + f"Intensity of lines removed: {df_weak_lines.S.sum()}"
                     )
                     printdbg(
-                        "Intensity of j continuum: {0}\n".format(
-                            np.trapz(j_continuum, wavenumber_calc)
-                        )
-                        + "Intensity of lines removed: {0}".format(
-                            df_weak_lines.Ei.sum()
-                        )
+                        f"Intensity of j continuum: {trapezoid(j_continuum, wavenumber_calc)}\n"
+                        + f"Intensity of lines removed: {df_weak_lines.Ei.sum()}"
                     )
 
             else:
                 k_continuum, _, _ = project_lines_on_grid(
-                    df_weak_lines, wavenumber_calc, wstep
+                    df_weak_lines, wavenumber_calc, wstep, self.dataframe_type
                 )
 
                 if __debug__:
                     printdbg(
-                        "Intensity of continuum: {0}\n".format(
-                            np.trapz(k_continuum, wavenumber_calc)
-                        )
-                        + "Intensity of lines removed: {0}".format(
-                            df_weak_lines.S.sum()
-                        )
+                        f"Intensity of continuum: {trapezoid(k_continuum, wavenumber_calc)}\n"
+                        + f"Intensity of lines removed: {df_weak_lines.S.sum()}"
                     )
 
             # Get valid range (discard wings)
@@ -3028,9 +3241,7 @@ class BroadenFactory(BaseFactory):
 
             if self.verbose >= 2:
                 print(
-                    "... expected time saved: {0:.1f}s".format(
-                        expected_broadening_time_gain
-                    ),
+                    f"... expected time saved: {expected_broadening_time_gain:.1f}s",
                 )
 
             time_spent = self.profiler.final[list(self.profiler.final)[-1]][
@@ -3041,9 +3252,7 @@ class BroadenFactory(BaseFactory):
                 self.warn(
                     "Pseudo-continuum may not be adapted to this kind "
                     + "of spectrum. Time spent on continuum calculation "
-                    + "({0:.1f}s) is much longer than expected gain ({1:.1f}s). ".format(
-                        time_spent, expected_broadening_time_gain
-                    )
+                    + f"({time_spent:.1f}s) is much longer than expected gain ({expected_broadening_time_gain:.1f}s). "
                     + "If the calculation takes a lot of time, consider "
                     + "setting pseudo_continuum_threshold=0. If it is fast "
                     + "enough already, you can decrease the linestrength cutoff= "
@@ -3078,47 +3287,33 @@ class BroadenFactory(BaseFactory):
             abscoeff_v += k_continuum
         return abscoeff_v
 
-
     def _add_CO2_chiCorrection(self, molecule, w_centered, gamma_v):
-                
-        """ chi-correction for high-pressure CO2 broadening at 4.3 micron band based on Westlye et al. (2022)
-        
-        Reference:
-        ----------
-        Westlye et al. (2022), "Evaluation of spectral radiative properties of gases in high-pressure combustion"
-        Journal of Quantitative Spectroscopy & Radiative Transfer, vol. 280, 108089.
-                
-        input: molecule, wavenumber array, voigt width
-        gamma_v = gamma_lb for Lorentzian profile
-        gamma_v = wv/2 for Voigt pofile, Voigt half-width """
-        
-         
-        if molecule == 'CO2':
-            pressure_bar = self.input.pressure_mbar*1e-3
-            mole_fraction = self.input.mole_fraction  # note, might be a dictionary if mulitple molecules ? check later
-            Tgas = self.input.Tgas
-            Tref = self.input.Tref
-            
-            if self.params.xi_factor == None:
-                xi_factor = get_xiFactor(pressure_bar, mole_fraction, Tgas, Tref)
-                self.params.xi_factor = xi_factor
-                
-            else:
-                xi_factor = self.params.xi_factor 
-                        
-            alpha_xi = xi_factor*np.sin(np.pi/xi_factor)/(2*np.pi*gamma_v) # see see Westlye et al. (2022); Eqn(6)
-            pseudoLorentzian_lineshape = alpha_xi / (1 + abs(w_centered/gamma_v)**xi_factor) # see see Westlye et al. (2022); Eqn(5)
-            
-            Lorentzian_lineshape = lorentzian_lineshape(w_centered, gamma_v)
-            
-            lineshape_correction =  pseudoLorentzian_lineshape/Lorentzian_lineshape
-            
-            return lineshape_correction
-        else:
-            raise NotImplementedError
+        """Return the high-pressure CO2 line-shape correction for the 4.3 µm band.
+
+        The ratio of the pseudo-Lorentzian profile (Westlye et al., 2022,
+        equations (5) and (6)) to the Lorentzian profile is applied to the
+        standard RADIS line shape. ``gamma_v`` is the appropriate Voigt or
+        Lorentzian half-width.
+        """
+        if molecule != "CO2":
+            raise NotImplementedError("Chi correction is only implemented for CO2.")
+
+        xi_factor = self.params.xi_factor
+        if xi_factor is None:
+            # Recalculate when a factory is reused at different gas conditions.
+            xi_factor = get_xiFactor(
+                self.input.pressure,
+                self.input.mole_fraction,
+                self.input.Tgas,
+                self.input.Tref,
+            )
+
+        alpha_xi = xi_factor * np.sin(np.pi / xi_factor) / (2 * np.pi * gamma_v)
+        pseudo_lorentzian = alpha_xi / (1 + np.abs(w_centered / gamma_v) ** xi_factor)
+        return pseudo_lorentzian / lorentzian_lineshape(w_centered, gamma_v)
 
 
-def project_lines_on_grid(df, wavenumber, wstep):
+def project_lines_on_grid(df, wavenumber, wstep, dataframe_type="pandas"):
     """Quickly sums all lines on wavespace grid as rectangles of HWHM
     corresponding to ``hwhm_voigt`` and a spectral absorption coefficient value so
     that linestrength is conserved.
@@ -3149,9 +3344,15 @@ def project_lines_on_grid(df, wavenumber, wstep):
         ``wavenumber``. Size ``N``
     """
 
-    shiftwav = df.shiftwav.values  # cm-1  ,   size N (number of lines)
-    S = df.S.values  # cm/#  ~   cm-1/(#.cm-2)  ,   size N
-    wv = df.hwhm_voigt.values * 2  # HWHM > FWHM
+    if dataframe_type == "pandas":
+        shiftwav = df.shiftwav.values  # cm-1  ,   size N (number of lines)
+        S = df.S.values  # cm/#  ~   cm-1/(#.cm-2)  ,   size N
+        wv = df.hwhm_voigt.values * 2  # HWHM > FWHM
+    elif dataframe_type == "vaex":
+        # TODO : check memory usage & if there is no other implementation without numpy conversion
+        shiftwav = df.shiftwav.to_numpy()  # cm-1  ,   size N (number of lines)
+        S = df.S.to_numpy()  # cm/#  ~   cm-1/(#.cm-2)  ,   size N
+        wv = df.hwhm_voigt.to_numpy() * 2  # HWHM > FWHM
 
     # ... First get closest matching line (left, and right):
     iwav_on_grid_left = np.searchsorted(wavenumber, shiftwav.T, side="left").ravel() - 1
@@ -3191,9 +3392,9 @@ def project_lines_on_grid(df, wavenumber, wstep):
     imin_broadened_wav_offset_left[imin_broadened_wav_offset_left < 0] = -1
     imin_broadened_wav_offset_right[imin_broadened_wav_offset_right < 0] = -1
     imax_broadened_wav_offset_left[imax_broadened_wav_offset_left > len_grid] = len_grid
-    imax_broadened_wav_offset_right[
-        imax_broadened_wav_offset_right > len_grid
-    ] = len_grid
+    imax_broadened_wav_offset_right[imax_broadened_wav_offset_right > len_grid] = (
+        len_grid
+    )
     imin_broadened_wav_offset_left += 1
     imax_broadened_wav_offset_left += 1
     imin_broadened_wav_offset_right += 1
@@ -3252,7 +3453,7 @@ def project_lines_on_grid(df, wavenumber, wstep):
     return k_rough_spectrum, S_density_on_grid, line2grid_projection_left
 
 
-def project_lines_on_grid_noneq(df, wavenumber, wstep):
+def project_lines_on_grid_noneq(df, wavenumber, wstep, dataframe_type="pandas"):
     """Quickly sums all lines on wavespace grid as rectangles of HWHM
     corresponding to ``hwhm_voigt`` and a spectral absorption coefficient value so
     that linestrength is conserved.
@@ -3298,10 +3499,17 @@ def project_lines_on_grid_noneq(df, wavenumber, wstep):
     be recomputed from the linestrength).
     """
 
-    shiftwav = df.shiftwav.values  # cm-1  ,   size N (number of lines)
-    S = df.S.values  # cm/#  ~   cm-1/(#.cm-2)  ,   size N
-    Ei = df.Ei.values  # mW/cm3/sr
-    wv = df.hwhm_voigt.values * 2  # HWHM > FWHM
+    if dataframe_type == "pandas":
+        shiftwav = df.shiftwav.values  # cm-1  ,   size N (number of lines)
+        S = df.S.values  # cm/#  ~   cm-1/(#.cm-2)  ,   size N
+        Ei = df.Ei.values  # mW/cm3/sr
+        wv = df.hwhm_voigt.values * 2  # HWHM > FWHM
+    elif dataframe_type == "vaex":
+        # TODO : check memory usage & if there is no other implementation without numpy conversion
+        shiftwav = df.shiftwav.to_numpy()  # cm-1  ,   size N (number of lines)
+        S = df.S.to_numpy()  # cm/#  ~   cm-1/(#.cm-2)  ,   size N
+        Ei = df.Ei.to_numpy()  # mW/cm3/sr
+        wv = df.hwhm_voigt.to_numpy() * 2  # HWHM > FWHM
 
     # ... First get closest matching line (left, and right):
     iwav_on_grid_left = np.searchsorted(wavenumber, shiftwav.T, side="left").ravel() - 1
@@ -3342,9 +3550,9 @@ def project_lines_on_grid_noneq(df, wavenumber, wstep):
     imin_broadened_wav_offset_left[imin_broadened_wav_offset_left < 0] = -1
     imin_broadened_wav_offset_right[imin_broadened_wav_offset_right < 0] = -1
     imax_broadened_wav_offset_left[imax_broadened_wav_offset_left > len_grid] = len_grid
-    imax_broadened_wav_offset_right[
-        imax_broadened_wav_offset_right > len_grid
-    ] = len_grid
+    imax_broadened_wav_offset_right[imax_broadened_wav_offset_right > len_grid] = (
+        len_grid
+    )
     imin_broadened_wav_offset_left += 1
     imax_broadened_wav_offset_left += 1
     imin_broadened_wav_offset_right += 1

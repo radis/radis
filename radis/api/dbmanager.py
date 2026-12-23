@@ -1,51 +1,105 @@
 # -*- coding: utf-8 -*-
-"""
+"""Database manager for RADIS line databases."""
 
-"""
 import os
 import shutil
-from io import BytesIO
 from os.path import abspath, dirname, exists, expanduser, join, split, splitext
-from zipfile import ZipFile
-
-from radis.misc.config import addDatabankEntries, getDatabankEntries, getDatabankList
-from radis.misc.printer import printr
-from radis.misc.warning import DatabaseAlreadyExists, DeprecatedFileWarning
 
 try:
+    from ..misc.config import addDatabankEntries, getDatabankEntries, getDatabankList
+    from ..misc.database_progress import DatabaseProgressPrinter
+    from ..misc.printer import printr
+    from ..misc.utils import NotInstalled, not_installed_vaex_args
+    from ..misc.warning import DatabaseAlreadyExists, DeprecatedFileWarning
     from .cache_files import check_not_deprecated
     from .hdf5 import DataFileManager
 except ImportError:
     if __name__ == "__main__":  # running from this file, as a script
         from radis.api.cache_files import check_not_deprecated
         from radis.api.hdf5 import DataFileManager
+        from radis.misc.config import (
+            addDatabankEntries,
+            getDatabankEntries,
+            getDatabankList,
+        )
+        from radis.misc.database_progress import DatabaseProgressPrinter
+        from radis.misc.printer import printr
+        from radis.misc.utils import NotInstalled, not_installed_vaex_args
+        from radis.misc.warning import DatabaseAlreadyExists, DeprecatedFileWarning
     else:
         raise
 
+try:
+    import vaex
+except ImportError:
+    vaex = NotInstalled(*not_installed_vaex_args)
+
+import re
 from datetime import date
 
-import numpy as np
 import pandas as pd
 from dateutil.parser import parse as parse_date
 from joblib import Parallel, delayed
-from numpy import DataSource
 
 LAST_VALID_DATE = (
     "01 Jan 2010"  # set to a later date to force re-download of all databases
 )
 
-# Add a zip opener to the datasource _file_openers
-def open_zip(zipname, mode="r", encoding=None, newline=None):
-    output = BytesIO()
-    with ZipFile(zipname, mode[0]) as myzip:
-        fnames = myzip.namelist()
-        for fname in fnames:
-            output.write(myzip.read(fname))
-    output.seek(0)
-    return output
+
+def get_auto_MEMORY_MAPPING_ENGINE():
+    """see https://github.com/radis/radis/issues/653
+
+    Use Vaex by default if it is installed (RADIS installs it automatically
+    on Python < 3.15), else use PyTables"""
+    # Check if vaex is available
+    if isinstance(vaex, NotInstalled):
+        return "pytables"
+    else:
+        return "vaex"
 
 
-np.lib._datasource._file_openers._file_openers[".zip"] = open_zip
+# Class to mimic numpy.DataSource behavior
+class RequestsFileOpener:
+    """Simple file opener class that mimics the behavior of numpy.DataSource
+    using the requests pip package.
+    """
+
+    def __init__(self, file_path):
+        self.file_path = file_path
+
+    def open(self, url_or_path=None):
+        """Open the file for reading"""
+        if self.file_path.endswith(".zip"):
+            from io import BytesIO
+            from zipfile import ZipFile
+
+            output = BytesIO()
+            with ZipFile(self.file_path, "r") as myzip:
+                fnames = myzip.namelist()
+                for fname in fnames:
+                    output.write(myzip.read(fname))
+            output.seek(0)
+            return output
+        elif self.file_path.endswith(".bz2"):
+            import bz2
+            from io import BytesIO
+
+            # Read compressed file
+            with open(self.file_path, "rb") as f:
+                compressed_data = f.read()
+
+            # Decompress the data
+            decompressed_data = bz2.decompress(compressed_data)
+
+            # Create BytesIO object with decompressed data
+            output = BytesIO(decompressed_data)
+            return output
+        else:
+            return open(self.file_path, "rb")
+
+    def abspath(self, url_or_path=None):
+        """Return the absolute path of the file"""
+        return self.file_path
 
 
 class DatabaseManager(object):
@@ -64,7 +118,8 @@ class DatabaseManager(object):
 
     Other Parameters
     ----------------
-    *input for :class:`~joblib.parallel.Parallel` loading of database*
+    Input for :class:`~joblib.parallel.Parallel` loading of database:
+
     parallel: bool
         if ``True``, use parallel loading.
         Default ``True``.
@@ -103,7 +158,7 @@ class DatabaseManager(object):
 
             engine = config["MEMORY_MAPPING_ENGINE"]  # 'pytables', 'vaex', 'feather'
             if engine == "auto":
-                engine = "vaex"
+                engine = get_auto_MEMORY_MAPPING_ENGINE()
 
         self.name = name
         self.molecule = molecule
@@ -133,7 +188,9 @@ class DatabaseManager(object):
         self.engine = engine
 
         self.tempdir = join(self.local_databases, "downloads__can_be_deleted")
-        self.ds = DataSource(self.tempdir)
+        # Create the temp directory if it doesn't exist
+        if not exists(self.tempdir):
+            os.makedirs(self.tempdir, exist_ok=True)
 
         self.verbose = verbose
 
@@ -144,15 +201,18 @@ class DatabaseManager(object):
             4  #: type: int. If there are less files, don't use parallel mode.
         )
 
-    def get_filenames(self):
+    def get_filenames(self, return_reg_urls=False):
         """Get names of all files in the database (even if not downloaded yet)
+
+        Parameters
+        ----------
+        return_reg_urls: (boolean)
+            When the database is registered, whether to return the registered urls (``True``) or ``None`` (``False``)
 
         See Also
         --------
         :py:meth:`~radis.api.dbmanager.DatabaseManager.get_files_to_download`"""
-        verbose = self.verbose
         local_databases = self.local_databases
-        engine = self.engine
 
         # First; checking if the database is registered in radis.json
         if self.is_registered():
@@ -169,53 +229,25 @@ class DatabaseManager(object):
                 ) from err
             else:
                 local_files = entries["path"]
-            urlnames = None
+            if return_reg_urls:
+                urlnames = entries["download_url"]
+            else:
+                urlnames = []
 
             # Check that local files are the one we expect :
             for f in local_files:
                 local_file_abspath = abspath(expanduser(f)).lower()
-                local_databaes_abspath = abspath(expanduser(local_databases)).lower()
-                if not local_file_abspath.startswith(local_databaes_abspath):
+                local_databases_abspath = abspath(expanduser(local_databases)).lower()
+                if not local_file_abspath.startswith(local_databases_abspath):
                     raise ValueError(
-                        f"Database {self.name} is inconsistent : it should be stored in {local_databaes_abspath} but files registered in ~/radis.json contains {local_file_abspath}. Please fix or delete the ~/radis.json entry."
+                        f"Database {self.name} is inconsistent : it should be stored in {local_databases_abspath} but files registered in ~/radis.json contains {local_file_abspath}. Please fix or delete the ~/radis.json entry."
                     )
 
         elif self.is_downloadable():
-            # local_files = self.fetch_filenames()
             urlnames = self.fetch_urlnames()
-            local_fnames = [
-                (
-                    splitext(splitext(url.split("/")[-1])[0])[
-                        0
-                    ]  # twice to remove .par.bz2
-                    + ".h5"
-                )
-                for url in urlnames
-            ]
-
-            try:
-                os.mkdir(local_databases)
-            except OSError:
-                pass
-            else:
-                if verbose:
-                    print("Created folder :", local_databases)
-
-            local_files = [
-                abspath(
-                    join(
-                        local_databases,
-                        self.molecule + "-" + local_fname,
-                    )
-                )
-                for local_fname in local_fnames
-            ]
-
+            local_files = self.fetch_filenames(urlnames, local_databases)
         else:
             raise NotImplementedError
-
-        if engine == "vaex":
-            local_files = [fname.replace(".h5", ".hdf5") for fname in local_files]
 
         local_files = [expanduser(f) for f in local_files]
 
@@ -254,9 +286,7 @@ class DatabaseManager(object):
                 else:  # delete file to regenerate it in the end of the script
                     if verbose:
                         printr(
-                            "File {0} deprecated:\n{1}\nDeleting it!".format(
-                                local_file, str(err)
-                            )
+                            f"File {local_file} deprecated:\n{str(err)}\nDeleting it!"
                         )
                     os.remove(local_file)
 
@@ -296,8 +326,42 @@ class DatabaseManager(object):
     def is_registered(self):
         return self.name in getDatabankList()
 
-    def fetch_filenames(self):
-        raise NotImplementedError
+    def fetch_filenames(self, urlnames, local_databases):
+        engine = self.engine
+        verbose = self.verbose
+
+        local_fnames = [
+            (
+                splitext(splitext(url.split("/")[-1])[0])[0]  # twice to remove .par.bz2
+                + ".h5"
+            )
+            for url in urlnames
+        ]
+
+        try:
+            os.mkdir(local_databases)
+        except OSError:
+            pass
+        else:
+            if verbose:
+                print("Created folder :", local_databases)
+
+        local_files = [
+            abspath(
+                join(
+                    local_databases,
+                    self.molecule + "-" + local_fname,
+                )
+            )
+            for local_fname in local_fnames
+        ]
+
+        if engine == "vaex":
+            local_files = [fname.replace(".h5", ".hdf5") for fname in local_files]
+
+        local_files = [expanduser(f) for f in local_files]
+
+        return local_files
 
     def get_today(self):
         return date.today().strftime(
@@ -318,69 +382,165 @@ class DatabaseManager(object):
             engine = self.engine
         return DataFileManager(engine=engine)
 
-    def download_and_parse(self, urlnames, local_files):
-        all_local_files, _ = self.get_filenames()
+    def download_and_parse(self, urlnames, local_files, N_files_total=None):
+        if N_files_total is None:
+            all_local_files, _ = self.get_filenames()
+            N_files_total = len(all_local_files)
 
         verbose = self.verbose
         molecule = self.molecule
         parallel = self.parallel
 
+        # Initialize progress printer for consistent output
+        printer = DatabaseProgressPrinter(
+            database_name=self.name.split("-")[0] if "-" in self.name else self.name,
+            molecule=molecule,
+            verbose=verbose,
+        )
+
         from time import time
 
         t0 = time()
         pbar_Ntot_estimate_factor = None
-        if len(urlnames) != len(all_local_files):
+        if len(urlnames) != N_files_total:
             # we're only downloading a part of the database
             # expected number of lines is approximately Ntot * N_files/N_files_total
             # (this is just to give the user an expected download & parse time)
-            pbar_Ntot_estimate_factor = len(urlnames) / len(all_local_files)
+            pbar_Ntot_estimate_factor = len(urlnames) / N_files_total
         else:
             pbar_Ntot_estimate_factor = None
         Nlines_total = 0
         Ntotal_downloads = len(local_files)
 
-        def download_and_parse_one_file(urlname, local_file, Ndownload):
-            if verbose:
-                inputf = urlname.split("/")[-1]
-                print(
-                    f"Downloading {inputf} for {molecule} ({Ndownload}/{Ntotal_downloads})."
+        def download_and_parse_one_file(urlname, local_file, Ndownload, printer):
+            inputf = urlname.split("/")[-1]
+            printer.info(
+                f"Downloading {inputf} ({Ndownload}/{Ntotal_downloads})", indent=1
+            )
+
+            # Download file with requests
+            import requests
+
+            if "hitemp" in urlname.lower():
+                # Get session from HITEMP API
+                from radis.api.hitempapi import login_to_hitran
+
+                session = login_to_hitran(verbose=verbose)
+            else:
+                session = requests.Session()
+
+            # Set headers to indicate we want the actual file
+            headers = {
+                "Accept": "application/zip, application/octet-stream",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
+            }
+
+            # First check if we can access the file
+            head_response = session.head(urlname, headers=headers, allow_redirects=True)
+            if head_response.status_code != 200:
+                raise requests.HTTPError(
+                    f"Unable to access the resource (HEAD request). Expected HTTP status code 200, got {head_response.status_code} for URL: {urlname}. "
+                    "Please verify the URL and your network access permissions."
                 )
 
-            # Check we can open the file, give the path if there is an error
-            try:
-                self.ds.open(urlname)
-            except Exception as err:
-                raise OSError(
-                    f"Problem opening : {self.ds._findfile(urlname)}. See above. You may want to delete the downloaded file."
-                ) from err
+            def _looks_like_html_payload(chunk):
+                snippet = chunk[:2048].lstrip().lower()
+                html_markers = (b"<!doctype html", b"<html", b"<head", b"<body")
+                return any(marker in snippet for marker in html_markers)
 
-            # try:
-            Nlines = self.parse_to_local_file(
-                self.ds,
-                urlname,
-                local_file,
-                pbar_active=(not parallel),
-                pbar_t0=time() - t0,
-                pbar_Ntot_estimate_factor=pbar_Ntot_estimate_factor,
-                pbar_Nlines_already=Nlines_total,
-                pbar_last=(Ndownload == Ntotal_downloads),
-            )
-            # except Exception as err:
-            #     raise IOError("Problem parsing `{0}`. Check the error above. It may arise if the file wasn't properly downloaded. Try to delete it".format(self.ds._findfile(urlname))) from err
+            try:
+                # Now download the file
+                response = session.get(
+                    urlname, headers=headers, stream=True, allow_redirects=True
+                )
+                response.raise_for_status()  # Raise an error if request fails
+                content_type = response.headers.get("content-type", "").lower()
+                chunks = response.iter_content(chunk_size=8192)
+
+                # Peek the first non-empty chunk to detect HTML/login pages.
+                first_chunk = b""
+                for chunk in chunks:
+                    if chunk:
+                        first_chunk = chunk
+                        break
+
+                # Reject HTML responses from GET directly. Keep payload sniffing as
+                # fallback when servers mislabel an HTML page as octet-stream.
+                if "text/html" in content_type or _looks_like_html_payload(first_chunk):
+                    raise requests.HTTPError(
+                        "Received HTML content from GET request instead of the expected file payload. "
+                        f"This may indicate authentication is required or access is restricted for URL: {urlname}."
+                    )
+
+                # Create a temporary file to store the downloaded content
+                temp_fname = urlname.split("/")[-1]
+                temp_fname = re.sub(
+                    r'[<>:"/\\|?*&=]', "_", temp_fname
+                )  # Sanitize the filename to remove invalid characters for Windows
+                temp_file_path = join(self.tempdir, temp_fname)
+
+                # Get total file size for progress bar
+                total_size = int(response.headers.get("content-length", 0))
+
+                # Download with progress bar
+                from tqdm import tqdm
+
+                with open(f"{temp_file_path}", "wb") as f:
+                    with tqdm(
+                        total=total_size,
+                        unit="B",
+                        unit_scale=True,
+                        unit_divisor=1024,
+                        desc="Downloading",
+                        disable=not verbose,
+                    ) as pbar:
+                        if first_chunk:
+                            f.write(first_chunk)
+                            pbar.update(len(first_chunk))
+
+                        for chunk in chunks:
+                            if chunk:  # filter out keep-alive new chunks
+                                f.write(chunk)
+                                pbar.update(len(chunk))
+
+                # Create an opener object using the global RequestsFileOpener class
+                opener = RequestsFileOpener(temp_file_path)
+
+                # Pass the opener to the parse function (maintaining backward compatibility)
+                Nlines = self.parse_to_local_file(
+                    opener,
+                    urlname,
+                    local_file,
+                    pbar_active=(not parallel),
+                    pbar_t0=time() - t0,
+                    pbar_Ntot_estimate_factor=pbar_Ntot_estimate_factor,
+                    pbar_Nlines_already=Nlines_total,
+                    pbar_last=(Ndownload == Ntotal_downloads),
+                )
+
+            except requests.RequestException as err:
+                raise type(err)(
+                    f"Problem downloading: {urlname}. Error: {str(err)}"
+                ).with_traceback(err.__traceback__)
+            except Exception as err:
+                raise type(err)(
+                    f"Problem parsing downloaded file from {urlname}. Check the error above. It may arise if the file wasn't properly downloaded. Try to delete it.\n\nError: {str(err)}"
+                ).with_traceback(err.__traceback__)
 
             return Nlines
 
         if parallel and len(local_files) > self.minimum_nfiles:
             nJobs = self.nJobs
             batch_size = self.batch_size
-            if self.verbose:
-                print(
-                    f"Downloading and parsing {urlnames} to {local_files} "
-                    + f"({len(local_files)}) files), in parallel ({nJobs} jobs)"
-                )
+            printer.info(
+                f"Downloading {len(local_files)} files in parallel ({nJobs} jobs)",
+                indent=1,
+            )
             Nlines_total = sum(
                 Parallel(n_jobs=nJobs, batch_size=batch_size, verbose=self.verbose)(
-                    delayed(download_and_parse_one_file)(urlname, local_file, Ndownload)
+                    delayed(download_and_parse_one_file)(
+                        urlname, local_file, Ndownload, printer
+                    )
                     for urlname, local_file, Ndownload in zip(
                         urlnames, local_files, range(1, len(local_files) + 1)
                     )
@@ -390,13 +550,36 @@ class DatabaseManager(object):
             for urlname, local_file, Ndownload in zip(
                 urlnames, local_files, range(1, len(local_files) + 1)
             ):
-                download_and_parse_one_file(urlname, local_file, Ndownload)
+                download_and_parse_one_file(urlname, local_file, Ndownload, printer)
+
+    def parse_to_local_file(
+        self,
+        opener,
+        urlname,
+        local_file,
+        pbar_active=True,
+        pbar_t0=0,
+        pbar_Ntot_estimate_factor=None,
+        pbar_Nlines_already=0,
+        pbar_last=True,
+    ) -> list:
+        """This function should be overwritten by the DatabaseManager subclass
+
+        Uncompress ``urlname`` into ``local_file``.
+        Also add metadata
+
+        Returns
+        -------
+        list: list of urlnames
+
+        See for instance :py:class:`radis.api.hitempapi.HITEMPDatabaseManager"""
+
+        raise NotImplementedError(
+            "This function should be overwritten by the DatabaseManager subclass"
+        )
 
     def clean_download_files(self):
-        """Fully unzipped (and working, as it was reloaded): clean files
-
-        Note : we do not let np.DataSource clean its own tempfiles; as
-        they may be downloaded but not fully parsed / registered."""
+        """Fully unzipped (and working, as it was reloaded): clean files"""
         if exists(self.tempdir):
             try:
                 shutil.rmtree(self.tempdir)
@@ -490,8 +673,6 @@ class DatabaseManager(object):
                 nrows = store.get_storer("df").nrows
 
         elif engine == "vaex":
-            import vaex
-
             # by default vaex does not load everything
             df = vaex.open(local_file)
             nrows = len(df)
@@ -512,11 +693,11 @@ class DatabaseManager(object):
         from radis.misc.basics import is_number
 
         if is_number(self.alpha_ref):
-            import vaex
-
-            if isinstance(df, vaex.dataframe.DataFrameLocal):
+            if not isinstance(vaex, NotInstalled) and isinstance(
+                df, vaex.dataframe.DataFrameLocal
+            ):
                 # see https://github.com/vaexio/vaex/pull/1570
-                df[key] = vaex.vconstant(float(value), length=len(df))
+                df[key] = vaex.vconstant(float(value), length=df.length_unfiltered())
             else:
                 df[key] = value
         else:
@@ -527,9 +708,9 @@ class DatabaseManager(object):
 
         mdb.rename_columns(df, {"nu_lines":"wav"})
         """
-        import vaex
-
-        if isinstance(df, vaex.dataframe.DataFrameLocal):
+        if not isinstance(vaex, NotInstalled) and isinstance(
+            df, vaex.dataframe.DataFrameLocal
+        ):
             for k, v in rename_dict.items():
                 df.rename(k, v)
         elif isinstance(df, pd.DataFrame):
@@ -560,7 +741,6 @@ def register_database(databank_name, dict_entries, verbose):
         parameters. Also adds ::
 
             format : "hitemp-radisdb"
-            parfuncfmt : "hapi"   # TIPS-2017 for equilibrium partition functions
 
         And if the molecule is in :py:attr:`~radis.db.MOLECULES_LIST_NONEQUILIBRIUM`::
 

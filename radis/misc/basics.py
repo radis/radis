@@ -3,9 +3,7 @@
 
 @author: Erwan
 Small functions used in other procedures
--------------------------------------------------------------------------------
 """
-
 
 import os
 import sys
@@ -14,7 +12,6 @@ from itertools import filterfalse, tee
 from os.path import abspath, join, normcase, normpath
 
 import numpy as np
-import pandas as pd
 
 verbose = True
 
@@ -184,60 +181,54 @@ def compare_dict(
     old_stdout = sys.stdout
     sys.stdout = newstdout = StringIO()  # capture all print
 
-    try:
-
-        print("{0:15}{1:17}\t{2}".format("Key", df1_str, df2_str))
-        print("-" * 40)
-        all_keys = set(list(d1.keys()) + list(d2.keys()))
-        all_keys = [k for k in all_keys if k not in ignore_keys]
-        s = 0  # counter of all matching keys
-        for k in all_keys:
-            if k in d1 and k in d2:  # key in both dicts. Let's compare values
-                # Deal with path case
-                if k in compare_as_paths:
-                    if not compare_paths(d1[k], d2[k]):
-                        print("{0:15}{1}\t{2}".format(k, d1[k], d2[k]))
-                    else:
-                        s += 1
-                # Deal with is close case
-                elif k in compare_as_close:
-                    if not np.isclose(d1[k], d2[k]):
-                        print("{0:15}{1}\t{2}".format(k, d1[k], d2[k]))
-                    else:
-                        s += 1
-                # Other cases
+    print(f"{'Key':15}{df1_str:17}\t{df2_str}")
+    print("-" * 40)
+    all_keys = set(list(d1.keys()) + list(d2.keys()))
+    all_keys = [k for k in all_keys if k not in ignore_keys]
+    s = 0  # counter of all matching keys
+    for k in all_keys:
+        if k in d1 and k in d2:  # key in both dicts. Let's compare values
+            # Deal with path case
+            if k in compare_as_paths:
+                if not compare_paths(d1[k], d2[k]):
+                    print(f"{k:15}{d1[k]}\t{d2[k]}")
                 else:
-                    if d1[k] != d2[k]:
-                        print("{0:15}{1}\t{2}".format(k, d1[k], d2[k]))
-                    else:
-                        s += 1
-            elif k in d1:
-                print("{0:15}{1}\tN/A".format(k, d1[k]))
+                    s += 1
+            # Deal with is close case
+            elif k in compare_as_close:
+                if not np.isclose(d1[k], d2[k]):
+                    print(f"{k:15}{d1[k]}\t{d2[k]}")
+                else:
+                    s += 1
+            # Other cases
             else:
-                print("{0:15}N/A\t{1}".format(k, d2[k]))
-        print("-" * 40)
-
-        if len(all_keys) == 0:
-            out = 1
+                if d1[k] != d2[k]:
+                    print(f"{k:15}{d1[k]}\t{d2[k]}")
+                else:
+                    s += 1
+        elif k in d1:
+            print(f"{k:15}{d1[k]}\tN/A")
         else:
-            out = s / len(all_keys)
+            print(f"{k:15}N/A\t{d2[k]}")
+    print("-" * 40)
 
-        # Get string output
-        string = newstdout.getvalue()
-        sys.stdout = old_stdout  # reset normal print
+    if len(all_keys) == 0:
+        out = 1
+    else:
+        out = s / len(all_keys)
 
-        # Output
-        if verbose == True or (verbose == "if_different" and out != 1):
-            print(string)
+    # Get string output
+    string = newstdout.getvalue()
+    sys.stdout = old_stdout  # reset normal print
 
-        if return_string:
-            out = out, string
+    # Output
+    if verbose == True or (verbose == "if_different" and out != 1):
+        print(string)
 
-        return out
-    except:
-        raise
-    finally:
-        sys.stdout = old_stdout
+    if return_string:
+        out = out, string
+
+    return out
 
 
 def compare_lists(
@@ -277,50 +268,42 @@ def compare_lists(
     old_stdout = sys.stdout
     sys.stdout = newstdout = StringIO()  # capture all print
 
-    try:
-        tab = "        " if print_index else ""
-        print(tab + "{0:20}\t\t{1}".format(l1_str, tab + l2_str))
-        print(tab + "-" * (44 + len(tab)))
-        all_keys = set(list(l1) + list(l2))
-        s = 0  # counter of all matching keys
-        for i, k in enumerate(all_keys):
-            if k in l1 and k in l2:  # key in both lists
-                s += 1
-            elif k in l1:
-                l1_index_str = f"|#{l1.index(k):3}|  " if print_index else ""
-                print(
-                    "{0:20}\t\t{1}".format(
-                        l1_index_str + "{0} ({1})".format(k, type(k)), tab + "N/A"
-                    )
-                )
-            else:
-                l2_index_str = f"|#{l2.index(k):3}|  " if print_index else ""
-                print(
-                    "{0:20}\t\t{1} ({2})".format(tab + "N/A", l2_index_str + k, type(k))
-                )
-        print(tab + "-" * (44 + len(tab)))
+    tab = "        " if print_index else ""
+    print(tab + f"{l1_str:20}\t\t{tab + l2_str}")
+    print(tab + "-" * (44 + len(tab)))
+    all_keys = set(list(l1) + list(l2))
+    s = 0  # counter of all matching keys
+    for i, k in enumerate(all_keys):
+        if k in l1 and k in l2:  # key in both lists
+            s += 1
+        elif k in l1:
+            l1_index_str = f"|#{l1.index(k):3}|  " if print_index else ""
+            left = f"{l1_index_str}{k} ({type(k)})"
+            right = f"{tab}N/A"
+            print(f"{left:20}\t\t{right}")
 
-        if len(all_keys) == 0:
-            out = 1
         else:
-            out = s / len(all_keys)
+            l2_index_str = f"|#{l2.index(k):3}|  " if print_index else ""
+            print(f"{tab + 'N/A':20}\t\t{l2_index_str + k} ({type(k)})")
+    print(tab + "-" * (44 + len(tab)))
 
-        # Get string output
-        string = newstdout.getvalue()
-        sys.stdout = old_stdout  # reset normal print
+    if len(all_keys) == 0:
+        out = 1
+    else:
+        out = s / len(all_keys)
 
-        # Output
-        if verbose == True or (verbose == "if_different" and out != 1):
-            print(string)
+    # Get string output
+    string = newstdout.getvalue()
+    sys.stdout = old_stdout  # reset normal print
 
-        if return_string:
-            out = out, string
+    # Output
+    if verbose == True or (verbose == "if_different" and out != 1):
+        print(string)
 
-        return out
-    except:
-        raise
-    finally:
-        sys.stdout = old_stdout
+    if return_string:
+        out = out, string
+
+    return out
 
 
 def stdpath(p):
@@ -365,6 +348,8 @@ def merge_rename_columns(df, columns1, columns2, merged_names):
                                    )
     """
 
+    import pandas as pd
+
     assert all_in(columns1, list(df.keys()))
     assert all_in(columns2, list(df.keys()))
 
@@ -384,7 +369,7 @@ def merge_rename_columns(df, columns1, columns2, merged_names):
 
 
 def print_series(a):
-    """Print a pandas series `a` , explicitely showing all rows."""
+    """Print a pandas series `a` , explicitly showing all rows."""
 
     for i, k in enumerate(a.keys()):
         print(k, "\t", a.values[0][i])
@@ -394,7 +379,7 @@ def transfer_metadata(df1, df2, metadata):
     """Transfer metadata between a DataFrame df1 and df2.
 
     For some reason metadata are sometimes not copied when a DataFrame is
-    sliced or copied, even if they explicitely appear in the ``df.attrs``
+    sliced or copied, even if they explicitly appear in the ``df.attrs``
     attribute. See https://github.com/pandas-dev/pandas/issues/28283
 
     Here we copy them back. Attributes can be :
@@ -426,7 +411,7 @@ def expand_metadata(df, metadata):
     """Turn metadata from a float to a column.
 
     For some reason metadata are sometimes not copied when a DataFrame is
-    sliced or copied, even if they explicitely figure in the df.attrs
+    sliced or copied, even if they explicitly figure in the df.attrs
     attribute. Here we add them as column before such operations.
 
     Parameters
@@ -446,7 +431,7 @@ def expand_metadata(df, metadata):
         if __debug__ and k not in df.attrs:
             from radis.misc.debug import printdbg
 
-            printdbg("WARNING. {0} not in metadata: {1}".format(k, df.attrs))
+            printdbg(f"WARNING. {k} not in metadata: {df.attrs}")
         df[k] = getattr(df, k)
 
 
@@ -514,7 +499,7 @@ def to_str(a):
 
 
 def round_off(n):
-    # Getting rounded off value (atleast order 3)
+    # Getting rounded off value (at least order 3)
     for i in range(0, 10):
         val = round(n, 3 + i)
         if val == 0:

@@ -36,20 +36,19 @@ PRIVATE METHODS
 - _calc_broadening_bands
 - _calc_broadening_noneq_bands
 
-----------
 
 
 """
+
 # TODO: merge common parts of BandList.eq_bands  and SpectrumFactory.eq_spectrum,
 # under a same function call
 
 from time import time
 from warnings import warn
 
-import astropy.units as u
 import numpy as np
 import pandas as pd
-from numpy import exp
+from numpy import exp, expm1
 
 from radis.api.hitranapi import HITRAN_CLASS1, get_molecule
 from radis.lbl.broadening import BroadenFactory
@@ -87,6 +86,8 @@ class BandFactory(BroadenFactory):
     :class:`~radis.lbl.factory.SpectrumFactory`
     """
 
+    __slots__ = BroadenFactory.__slots__
+
     def __init__(self):
 
         super(BandFactory, self).__init__()
@@ -99,7 +100,7 @@ class BandFactory(BroadenFactory):
     #
     # =========================================================================
 
-    # Vibrationaly specific calculations
+    # Vibrationally specific calculations
 
     def eq_bands(
         self,
@@ -155,11 +156,13 @@ class BandFactory(BroadenFactory):
 
         Process:
 
-        - Calculate line strenghts correcting the CDSD reference one.
+        - Calculate line strengths correcting the CDSD reference one.
         - Then call the main routine that sums over all lines
         """
 
         # Convert units
+        import astropy.units as u
+
         Tgas = convert_and_strip_units(Tgas, u.K)
         path_length = convert_and_strip_units(path_length, u.cm)
         pressure = convert_and_strip_units(pressure, u.bar)
@@ -170,7 +173,7 @@ class BandFactory(BroadenFactory):
         if mole_fraction is not None:
             self.input.mole_fraction = mole_fraction
         if pressure is not None:
-            self.input.pressure_mbar = pressure * 1e3
+            self.input.pressure = pressure
         if not is_float(Tgas):
             raise ValueError("Tgas should be a float or Astropy unit")
         assert type(levels) in [str, list, int]
@@ -186,7 +189,7 @@ class BandFactory(BroadenFactory):
         self.input.Trot = Tgas  # just for info
 
         # Init variables
-        pressure_mbar = self.input.pressure_mbar
+        pressure = self.input.pressure
         mole_fraction = self.input.mole_fraction
         path_length = self.input.path_length
         verbose = self.verbose
@@ -263,7 +266,7 @@ class BandFactory(BroadenFactory):
             # Filter levels that feature the given energy levels. The rest
             # is stored in 'others'
             lines = self.df1
-            # We need levels to be explicitely stated for given molecule
+            # We need levels to be explicitly stated for given molecule
             assert hasattr(lines, "viblvl_u")
             assert hasattr(lines, "viblvl_l")
             # Get bands to remove
@@ -283,7 +286,7 @@ class BandFactory(BroadenFactory):
                 abscoeff_others += abscoeff
             abscoeff_v_bands["others"] = abscoeff_others
             if verbose:
-                print("{0} bands grouped under `others`".format(len(merge_bands)))
+                print(f"{len(merge_bands)} bands grouped under `others`")
 
         # ----------------------------------------------------------------------
         # Generate spectra
@@ -291,7 +294,7 @@ class BandFactory(BroadenFactory):
         # Progress bar for spectra generation
         Nbands = len(abscoeff_v_bands)
         if self.verbose:
-            print("Generating bands ({0})".format(Nbands))
+            print(f"Generating bands ({Nbands})")
         pb = ProgressBar(Nbands, active=self.verbose)
         if Nbands < 100:
             pb.set_active(False)  # hide for low line number
@@ -301,7 +304,7 @@ class BandFactory(BroadenFactory):
         for i, (band, abscoeff_v) in enumerate(abscoeff_v_bands.items()):
 
             # incorporate density of molecules (see equation (A.16) )
-            density = mole_fraction * ((pressure_mbar * 100) / (k_b * Tgas)) * 1e-6
+            density = mole_fraction * ((pressure * 1e5) / (k_b * Tgas)) * 1e-6
             #  :
             # (#/cm3)
             abscoeff = abscoeff_v * density  # cm-1
@@ -318,8 +321,12 @@ class BandFactory(BroadenFactory):
             absorbance = abscoeff * path_length
 
             # Generate output quantities
-            transmittance_noslit = exp(-absorbance)
-            emissivity_noslit = 1 - transmittance_noslit
+            # transmittance_noslit = exp(-absorbance)
+            # emissivity_noslit = 1 - transmittance_noslit
+            emissivity_noslit = -expm1(
+                -absorbance
+            )  # to handle small values of absorbance
+            transmittance_noslit = 1 - emissivity_noslit
             radiance_noslit = calc_radiance(
                 wavenumber,
                 emissivity_noslit,
@@ -455,6 +462,8 @@ class BandFactory(BroadenFactory):
         """
 
         # Convert units
+        import astropy.units as u
+
         Tvib = convert_and_strip_units(Tvib, u.K)
         Trot = convert_and_strip_units(Trot, u.K)
         Ttrans = convert_and_strip_units(Ttrans, u.K)
@@ -467,13 +476,11 @@ class BandFactory(BroadenFactory):
         if mole_fraction is not None:
             self.input.mole_fraction = mole_fraction
         if pressure is not None:
-            self.input.pressure_mbar = pressure * 1e3
+            self.input.pressure = pressure
         if isinstance(Tvib, tuple):
             Tvib = tuple([convert_and_strip_units(T, u.K) for T in Tvib])
         elif not is_float(Tvib):
-            raise TypeError(
-                "Tvib should be float, or tuple (got {0})".format(type(Tvib))
-            )
+            raise TypeError(f"Tvib should be float, or tuple (got {type(Tvib)})")
         singleTvibmode = is_float(Tvib)
         if not is_float(Trot):
             raise ValueError("Trot should be float.")
@@ -507,7 +514,7 @@ class BandFactory(BroadenFactory):
         # Init variables
         path_length = self.input.path_length
         mole_fraction = self.input.mole_fraction
-        pressure_mbar = self.input.pressure_mbar
+        pressure = self.input.pressure
         verbose = self.verbose
 
         # New Profiler object
@@ -594,7 +601,7 @@ class BandFactory(BroadenFactory):
             # Filter levels that feature the given energy levels. The rest
             # is stored in 'others'
             lines = self.df1
-            # We need levels to be explicitely stated for given molecule
+            # We need levels to be explicitly stated for given molecule
             assert hasattr(lines, "viblvl_u")
             assert hasattr(lines, "viblvl_l")
             # Get bands to remove
@@ -618,7 +625,7 @@ class BandFactory(BroadenFactory):
             abscoeff_v_bands["others"] = abscoeff_others
             emisscoeff_v_bands["others"] = emisscoeff_others
             if verbose:
-                print("{0} bands grouped under `others`".format(len(merge_bands)))
+                print(f"{len(merge_bands)} bands grouped under `others`")
 
         # ----------------------------------------------------------------------
         # Generate spectra
@@ -626,7 +633,7 @@ class BandFactory(BroadenFactory):
         # Progress bar for spectra generation
         Nbands = len(abscoeff_v_bands)
         if self.verbose:
-            print("Generating bands ({0})".format(Nbands))
+            print(f"Generating bands ({Nbands})")
         pb = ProgressBar(Nbands, active=self.verbose)
         if Nbands < 100:
             pb.set_active(False)  # hide for low line number
@@ -638,7 +645,7 @@ class BandFactory(BroadenFactory):
             emisscoeff_v = emisscoeff_v_bands[band]
 
             # incorporate density of molecules (see equation (A.16) )
-            density = mole_fraction * ((pressure_mbar * 100) / (k_b * Tgas)) * 1e-6
+            density = mole_fraction * ((pressure * 1e5) / (k_b * Tgas)) * 1e-6
             #  :
             # (#/cm3)
 
@@ -665,7 +672,9 @@ class BandFactory(BroadenFactory):
                 b = abscoeff == 0  # optically thin mask
                 radiance_noslit = np.zeros_like(emisscoeff)
                 radiance_noslit[~b] = (
-                    emisscoeff[~b] / abscoeff[~b] * (1 - transmittance_noslit[~b])
+                    emisscoeff[~b]
+                    / abscoeff[~b]
+                    * -expm1(-absorbance[~b])  # (1 - transmittance_noslit[~b])
                 )
                 radiance_noslit[b] = emisscoeff[b] * path_length
             else:
@@ -860,17 +869,17 @@ class BandFactory(BroadenFactory):
     # Broadening functions: band specific
 
     def _broaden_lines_bands(self, df):
-        """Divide over chuncks not to process to many lines in memory at the
+        """Divide over chunks not to process to many lines in memory at the
         same time (note that this is not where the parallelisation is done: all
         lines are processed on the same core) Band specific version: returns a
         list of all broadened vibrational bands :
 
         Notes
         -----
-        Implementation: there is no more splitting over line chuncks of given different
+        Implementation: there is no more splitting over line chunks of given different
         (NotImplemented). This may result in large arrays and MemoryErrors for
         extreme spectral ranges. If that ever happens we may have to insert
-        a chunck splitting loop in the band groupby loop
+        a chunk splitting loop in the band groupby loop
 
         See _calc_lineshape for more information
         """
@@ -888,7 +897,7 @@ class BandFactory(BroadenFactory):
         for i, (band, dg) in enumerate(gb):
             if optimization in ("simple", "min-RMS"):
                 line_profile_LDM, wL, wG, wL_dat, wG_dat = self._calc_lineshape_LDM(dg)
-                (wavenumber, absorption) = self._apply_lineshape_LDM(
+                wavenumber, absorption = self._apply_lineshape_LDM(
                     dg.S.values,
                     line_profile_LDM,
                     dg.shiftwav.values,
@@ -900,7 +909,7 @@ class BandFactory(BroadenFactory):
                 )
             else:
                 line_profile = self._calc_lineshape(dg)
-                (wavenumber, absorption) = self._apply_lineshape(
+                wavenumber, absorption = self._apply_lineshape(
                     dg.S.values, line_profile, dg.shiftwav.values
                 )
             abscoeff_bands[band] = absorption
@@ -910,17 +919,17 @@ class BandFactory(BroadenFactory):
         return wavenumber, abscoeff_bands
 
     def _broaden_lines_noneq_bands(self, df):
-        """Divide over chuncks not to process to many lines in memory at the
+        """Divide over chunks not to process to many lines in memory at the
         same time (note that this is not where the parallelisation is done: all
         lines are processed on the same core) Band specific version: returns a
         list of all broadened vibrational bands.
 
         Notes
         -----
-        Implementation: there is no more splitting over line chuncks of given different
+        Implementation: there is no more splitting over line chunks of given different
         (NotImplemented). This may result in large arrays and MemoryErrors for
         extreme spectral ranges. If that ever happens we may have to insert
-        a chunck splitting loop in the band groupby loop
+        a chunk splitting loop in the band groupby loop
 
         See _calc_lineshape for more information
         """
@@ -939,7 +948,7 @@ class BandFactory(BroadenFactory):
         for i, (band, dg) in enumerate(gb):
             if optimization in ("simple", "min-RMS"):
                 line_profile_LDM, wL, wG, wL_dat, wG_dat = self._calc_lineshape_LDM(dg)
-                (wavenumber, absorption) = self._apply_lineshape_LDM(
+                wavenumber, absorption = self._apply_lineshape_LDM(
                     dg.S.values,
                     line_profile_LDM,
                     dg.shiftwav.values,
@@ -949,7 +958,7 @@ class BandFactory(BroadenFactory):
                     wG_dat,
                     optimization,
                 )
-                (_, emission) = self._apply_lineshape_LDM(
+                _, emission = self._apply_lineshape_LDM(
                     dg.Ei.values,
                     line_profile_LDM,
                     dg.shiftwav.values,
@@ -962,10 +971,10 @@ class BandFactory(BroadenFactory):
 
             else:
                 line_profile = self._calc_lineshape(dg)
-                (wavenumber, absorption) = self._apply_lineshape(
+                wavenumber, absorption = self._apply_lineshape(
                     dg.S.values, line_profile, dg.shiftwav.values
                 )
-                (_, emission) = self._apply_lineshape(
+                _, emission = self._apply_lineshape(
                     dg.Ei.values, line_profile, dg.shiftwav.values
                 )
             abscoeff_bands[band] = absorption  #
@@ -1005,20 +1014,18 @@ class BandFactory(BroadenFactory):
         df = self.df1
 
         if self.verbose:
-            print(("Now processing lines ({0})".format(len(df))))
+            print(f"Now processing lines ({len(df)})")
 
         self.profiler.start("calc_broadening_eq_bands", 2)
         # Just some tests
-        try:
-            assert len(df.shape) == 2
-        except AssertionError:
+        if len(df.shape) == 2:
             warn(
                 "Dataframe has only one line. Unexpected behaviour could occur"
                 + " because Dataframes will be handled as Series and row/columns"
                 + " may be inverted"
             )
 
-        (wavenumber, abscoeff_bands) = self._broaden_lines_bands(df)
+        wavenumber, abscoeff_bands = self._broaden_lines_bands(df)
 
         self.profiler.stop("calc_broadening_eq_bands", "Calc Broadening Eq Bands")
 
@@ -1053,13 +1060,11 @@ class BandFactory(BroadenFactory):
         df = self.df1
 
         if self.verbose:
-            print(("Now processing lines ({0})".format(len(df))))
+            print(f"Now processing lines ({len(df)})")
 
         self.profiler.start("calc_broadening_noneq_bands", 2)
         # Just some tests
-        try:
-            assert len(df.shape) == 2
-        except:
+        if len(df.shape) == 2:
             warn(
                 "Dataframe has only one line. Unexpected behaviour could occur"
                 + " because Dataframes will be handled as Series and row/columns"
@@ -1100,7 +1105,7 @@ def docstring_parameter(*sub):
     return dec
 
 
-def add_bands(df, dbformat, lvlformat, verbose=True):
+def add_bands(df, dbformat, lvlformat, dataframe_type="pandas", verbose=True):
     """Assign all transitions to a vibrational band:
 
     Add 'band', 'viblvl_l' and 'viblvl_u' attributes for each line to allow
@@ -1143,13 +1148,9 @@ def add_bands(df, dbformat, lvlformat, verbose=True):
 
     # Check inputs
     if not dbformat in KNOWN_DBFORMAT:
-        raise ValueError(
-            "dbformat ({0}) should be one of: {1}".format(dbformat, KNOWN_DBFORMAT)
-        )
+        raise ValueError(f"dbformat ({dbformat}) should be one of: {KNOWN_DBFORMAT}")
     if not lvlformat in KNOWN_LVLFORMAT:
-        raise ValueError(
-            "lvlformat ({0}) should be one of: {1}".format(lvlformat, KNOWN_LVLFORMAT)
-        )
+        raise ValueError(f"lvlformat ({lvlformat}) should be one of: {KNOWN_LVLFORMAT}")
 
     if verbose:
         t0 = time()
@@ -1184,9 +1185,7 @@ def add_bands(df, dbformat, lvlformat, verbose=True):
                 "hitemp-radisdb",
             ]:
                 raise NotImplementedError(
-                    "lvlformat {0} not supported with dbformat {1}".format(
-                        lvlformat, dbformat
-                    )
+                    f"lvlformat {lvlformat} not supported with dbformat {dbformat}"
                 )
 
             # Use vibrational nomenclature of CDSD (p,c,j,n) or HITRAN (v1v2l2v3J)
@@ -1213,7 +1212,7 @@ def add_bands(df, dbformat, lvlformat, verbose=True):
                     df.polyu, df.wangu, df.ju, df.ranku
                 )
             else:
-                raise ValueError("Unexpected level format: {0}".format(lvlformat))
+                raise ValueError(f"Unexpected level format: {lvlformat}")
 
             band_cdsd = viblvl_l_cdsd + "->" + viblvl_u_cdsd
 
@@ -1242,9 +1241,7 @@ def add_bands(df, dbformat, lvlformat, verbose=True):
                 "hitemp-radisdb",
             ]:
                 raise NotImplementedError(
-                    "lvlformat `{0}` not supported with dbformat `{1}`".format(
-                        lvlformat, dbformat
-                    )
+                    f"lvlformat `{lvlformat}` not supported with dbformat `{dbformat}`"
                 )
 
             # Calculate bands with HITRAN convention
@@ -1258,43 +1255,66 @@ def add_bands(df, dbformat, lvlformat, verbose=True):
 
         else:
             raise NotImplementedError(
-                "Cant deal with lvlformat={0} for {1}".format(lvlformat, molecule)
+                f"Cant deal with lvlformat={lvlformat} for {molecule}"
             )
 
-    elif molecule in HITRAN_CLASS1:  # includes 'CO'
+    elif molecule in HITRAN_CLASS1:  # includes 'CO', 'OH', 'NO', 'ClO'
         # Note. TODO. Move that in loader.py (or somewhere consistent with
         # classes defined in cdsd.py / hitran.py)
 
         if lvlformat in ["radis"]:
 
             # ensures that vib_lvl_name functions wont crash
-            if dbformat not in ["hitran", "hitemp", "hitemp-radisdb"]:
+            if dbformat not in ["hitran", "hitemp", "hitemp-radisdb", "exomol-radisdb"]:
                 raise NotImplementedError(
-                    "lvlformat {0} not supported with dbformat {1}".format(
-                        lvlformat, dbformat
-                    )
+                    f"lvlformat {lvlformat} not supported with dbformat {dbformat}"
                 )
 
             vib_lvl_name = vib_lvl_name_hitran_class1
 
-            df.loc[:, "viblvl_l"] = vib_lvl_name(df["vl"])
-            df.loc[:, "viblvl_u"] = vib_lvl_name(df["vu"])
-            df.loc[:, "band"] = df["viblvl_l"] + "->" + df["viblvl_u"]
+            # Check if vibrational quantum numbers are available
+            if "vl" in df and "vu" in df:
+                if dataframe_type == "pandas":
+                    df.loc[:, "viblvl_l"] = vib_lvl_name(df["vl"])
+                    df.loc[:, "viblvl_u"] = vib_lvl_name(df["vu"])
+                    df.loc[:, "band"] = df["viblvl_l"] + "->" + df["viblvl_u"]
+                elif dataframe_type == "vaex":
+                    df["viblvl_l"] = df.vl.apply(vib_lvl_name)
+                    df["viblvl_u"] = df.vu.apply(vib_lvl_name)
+                    df["band"] = df["viblvl_l"] + "->" + df["viblvl_u"]
+            else:
+                # For databases without vibrational quantum numbers (e.g., ExoMol)
+                # Use energy-based identification for electronic states
+                if verbose >= 2:
+                    print(
+                        f"No vibrational quantum numbers (vl, vu) found for {molecule}"
+                    )
+                    print("Using generic band assignments based on energy ranges")
+
+                # Assign generic band name based on energy
+                if dataframe_type == "pandas":
+                    df.loc[:, "viblvl_l"] = "v?"
+                    df.loc[:, "viblvl_u"] = "v?"
+                    df.loc[:, "band"] = "v?->v?"
+                elif dataframe_type == "vaex":
+                    df["viblvl_l"] = "v?"
+                    df["viblvl_u"] = "v?"
+                    df["band"] = "v?->v?"
 
         else:
             raise NotImplementedError(
-                "Lvlformat not defined for {0}: {1}".format(molecule, lvlformat)
+                f"Lvlformat not defined for {molecule}: {lvlformat}"
             )
 
     else:
         raise NotImplementedError(
             "Vibrational bands not yet defined for molecule: "
-            + "{0} with database format: {1}. ".format(molecule, dbformat)
+            + f"{molecule} with database format: {dbformat}. "
             + "Update add_bands()"
         )
 
     if verbose:
-        print(("... lines sorted in {0:.1f}s".format(time() - t0)))
+        print(f"... lines sorted in {time() - t0:.1f}s")
 
     return
 

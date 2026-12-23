@@ -8,7 +8,7 @@ Dunham development for diatomic molecules energies
 Warning
 -------
 
-Although by convention prefactors share the same name throughout most of the litterature,
+Although by convention prefactors share the same name throughout most of the literature,
 signs can be different depending on the article. Make sure your Dunham expansion
 has the same signs as the one we use here!
 
@@ -17,7 +17,6 @@ Reference
 "Optical Diagnostics and Radiative Emission of Air Plasmas", C. Laux, 1993, p93
 Mantz et al 1975, "Ground state molecular constants of 12C16O"
 """
-
 
 # %% Dunham development
 
@@ -72,7 +71,7 @@ def Gv(v, we=0, wexe=0, weye=0, weze=0, weae=0, webe=0, gv=1):
 
     .. warning::
 
-        Although by convention prefactors share the same name throughout most of the litterature,
+        Although by convention prefactors share the same name throughout most of the literature,
         signs can be different depending on the article. Make sure your Dunham expansion
         has the same signs as the one we use here! In particular, this function
         uses a ``-wexe`` sign as in the usual Herzberg notation. Ex:
@@ -190,7 +189,7 @@ def Fv(
 
     .. warning::
 
-        Although by convention prefactors share the same name throughout most of the litterature,
+        Although by convention prefactors share the same name throughout most of the literature,
         signs can be different depending on the article. Make sure your Dunham expansion
         has the same signs as the one we use here! Ex:
 
@@ -281,14 +280,14 @@ def Fv(
 #    for ykl_name, Ykl in Ykl_dict.items():
 #        match = reg.search(ykl_name)
 #        if match is None:
-#            raise ValueError('Key {0} does not have the expected format {1}'.format(
-#                    ykl_name, Ykl_format))
+#            raise ValueError(f'Key {ykl_name} does not have the expected format {Ykl_format}')
 #        res = match.groupdict()
 #        k = int(res['k'])
 #        l = int(res['l'])
 #        E += Ykl * (v+0.5)**k * (J*(J+1))**l
 #
 #    return E
+
 
 # New version (less versatile, but less Python and faster)
 # only allowed formats: Y01

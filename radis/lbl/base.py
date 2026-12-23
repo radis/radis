@@ -54,50 +54,56 @@ Most methods are written in inherited class with the following inheritance schem
 :py:class:`~radis.lbl.broadening.BroadenFactory` > :py:class:`~radis.lbl.bands.BandFactory` >
 :py:class:`~radis.lbl.factory.SpectrumFactory`
 
+
 .. inheritance-diagram:: radis.lbl.factory.SpectrumFactory
    :parts: 1
 
 
-----------
-
 
 """
+
 # TODO: move all CDSD dependant functions _add_Evib123Erot to a specific file for CO2.
 
 import numpy as np
 import pandas as pd
-from astropy import units as u
 from numpy import exp, pi
 from psutil import virtual_memory
 
 import radis
 
 # TODO: rename in get_molecule_name
-from radis.db.classes import get_molecule, get_molecule_identifier
+from radis.db.classes import get_element_symbol, get_molecule, get_molecule_identifier
 
 try:  # Proper import
     from .loader import KNOWN_LVLFORMAT, DatabankLoader, df_metadata
 except ImportError:  # if ran from here
     from radis.lbl.loader import KNOWN_LVLFORMAT, DatabankLoader, df_metadata
 
-from radis.misc.arrays import anynan
+from radis.misc.arrays import anynan, anynan_vaex
 from radis.misc.basics import all_in, is_float, transfer_metadata
 from radis.misc.debug import printdbg
 from radis.misc.log import printwarn
 from radis.misc.plot import fix_style, set_style
 from radis.misc.printer import printg
-from radis.misc.utils import Default
+from radis.misc.utils import Default, NotInstalled, not_installed_vaex_args
 from radis.misc.warning import OutOfBoundError
 from radis.phys.constants import c_CGS, h_CGS, hc_k
-from radis.phys.convert import cm2J, nm2cm, nm_air2cm
+from radis.phys.convert import cm2J, cm2J_vaex, nm2cm, nm_air2cm
 from radis.phys.units_astropy import convert_and_strip_units
 from radis.spectrum.utils import print_conditions
+
+try:
+    import vaex
+except ImportError:
+    vaex = NotInstalled(*not_installed_vaex_args)
 
 
 class BaseFactory(DatabankLoader):
 
-    units = {
-        "waverange": "cm-1",  # should be "cm-1", "nm" [assumes in air], "nm_vac" [in vacuum]. Note that Radis caluclations will still happen in cm-1, units are converted at the export only.
+    __slots__ = DatabankLoader.__slots__
+
+    units0 = {
+        "waverange": "cm-1",  # should be "cm-1", "nm" [assumes in air], "nm_vac" [in vacuum]. Note that Radis calculations will still happen in cm-1, units are converted at the export only.
         "absorbance": "",
         "abscoeff": "cm-1",
         "abscoeff_continuum": "cm-1",
@@ -119,7 +125,7 @@ class BaseFactory(DatabankLoader):
     ... "mW/cm2/sr/nm" units for consistency
     """
 
-    cond_units = {
+    cond_units0 = {
         "wavenum_min": "cm-1",
         "wavenum_max": "cm-1",
         "wavenum_min_calc": "cm-1",
@@ -132,7 +138,7 @@ class BaseFactory(DatabankLoader):
         "Tgas": "K",
         "Tvib": "K",
         "Trot": "K",
-        "pressure_mbar": "mbar",
+        "pressure": "bar",
         "path_length": "cm",
         #        'slit_function_FWHM':   'nm',
         "cutoff": "cm-1/(#.cm-2)",
@@ -156,8 +162,8 @@ class BaseFactory(DatabankLoader):
         super(BaseFactory, self).__init__()  # initialize parent class
 
         # Make units specific to this BaseFactory instance :
-        self.units = BaseFactory.units.copy()
-        self.cond_units = BaseFactory.cond_units.copy()
+        self.units = BaseFactory.units0.copy()
+        self.cond_units = BaseFactory.cond_units0.copy()
 
         # Define variable names
         # ... Note: defaults values are overwritten by SpectrumFactory input
@@ -188,18 +194,18 @@ class BaseFactory(DatabankLoader):
     #
     # =========================================================================
 
-    def print_conditions(self, preprend=None):
+    def print_conditions(self, prepend=None):
         """Prints all physical / computational parameters. These are also
         stored in each result Spectrum.
 
         Parameters
         ----------
-        preprend: str
+        prepend: str
             just to text to display before printing conditions
         """
 
-        if preprend:
-            print(preprend)
+        if prepend:
+            print(prepend)
 
         conditions = self.get_conditions()
 
@@ -279,12 +285,18 @@ class BaseFactory(DatabankLoader):
         plt.figure()
         df = getattr(self, dataframe)
         a = np.log10(np.array(df[what]))
-        if np.isnan(a).any():
-            printwarn("Nan values in log10(lines)")
-        plt.hist(np.round(a[~np.isnan(a)]))
+        if self.dataframe_type == "vaex":
+            checknan = a.countnan()
+            withoutnan = a.dropnan()
+        else:
+            checknan = np.isnan(a).any()
+            withoutnan = a[~np.isnan(a)]
+        if checknan:
+            printwarn("NaN values in log10(lines)")
+        plt.hist(np.round(withoutnan))
         if axvline is not None:
             plt.axvline(axvline, color="r")
-        plt.xlabel("log10({0})".format(what))
+        plt.xlabel(f"log10({what})")
         plt.ylabel("Count")
         plt.show()
 
@@ -310,23 +322,35 @@ class BaseFactory(DatabankLoader):
         Crash with a nice explanation if one is found"""
         from radis.misc.printer import get_print_full
 
-        try:
-            assert not anynan(df[column])
-        except AssertionError as err:
-            index = np.isnan(df[column]).idxmax()
-            if self.input.molecule == "CO2":
-                fix_idea = (
-                    "If using HITEMP2010 for CO2, some lines are unlabelled and therefore cannot be used at "
-                    "equilibrium. This is a known issue of the HITEMP database and will soon be fixed in the "
-                    "edition. In the meantime you can use:\n 'sf.df0.drop(sf.df0.index[sf.df0['v1u']==-1], inplace=True)' "
-                    "where 'sf' is SpectrumFactory object"
+        fix_idea = ""
+        if self.input.species == "CO2":
+            fix_idea = (
+                "\n*** Known Issue with HITEMP for CO2 ***\n"
+                "Some lines of HITEMP CO2 may be unlabeled and cannot be used in non-equilibrium "
+                "calculations.\n"
+                "This usually happens during the computation of Evib and Erot. "
+                "To solve this issue, you can perform a dry run in a try block. "
+                "Then, drop incomplete rows in the line dataframe and run again. "
+                "See also https://github.com/radis/radis/pull/942."
+                "Example:\n"
+                "\n"
+                "try:\n"
+                "    s1 = sf.non_eq_spectrum(Tvib=9800, Trot=8500) #dry run to compute all energy columns\n"
+                "except AssertionError:\n"
+                '    bad_cols = [c for c in sf.df0.columns if "Evib" in c or "Erot" in c]\n'
+                "    sf.df0.dropna(subset=bad_cols, inplace=True)"
+            )
+
+        if self.dataframe_type == "pandas":
+            if anynan(df[column]):
+                index = pd.isna(df[column]).idxmax()
+                raise AssertionError(
+                    f"{column}=NaN in line database at index {index} corresponding to line:\n"
+                    f"{get_print_full(df.loc[index])}{fix_idea}"
                 )
-            raise AssertionError(
-                "{0}=NaN in line database at index {1}".format(column, index)
-                + " corresponding to Line:\n {0}".format(
-                    get_print_full(df.loc[index]) + fix_idea
-                )
-            ) from err
+        elif self.dataframe_type == "vaex":
+            if anynan_vaex(df[column]):
+                raise AssertionError(f"{column}=NaN in line database{fix_idea}")
 
     def _add_EvibErot(self, df, calc_Evib_harmonic_anharmonic=False):
         """Calculate Evib & Erot in Line dataframe.
@@ -353,7 +377,7 @@ class BaseFactory(DatabankLoader):
                     + " directly. See functions in factory.py "
                 )
 
-        from radis.db.classes import HITRAN_CLASS1, HITRAN_CLASS5
+        from radis.db.classes import HITRAN_CLASS1, HITRAN_CLASS2
 
         # Different methods to get Evib and Erot:
         # fetch energies from precomputed CDSD levels: one Evib per (p, c) group
@@ -378,15 +402,77 @@ class BaseFactory(DatabankLoader):
                 df, calc_Evib_harmonic_anharmonic=calc_Evib_harmonic_anharmonic
             )
 
+        # Special case for ExoMol data
+        # For proper Telec support, we need to separate E into Evib, Erot, Te
+        elif (
+            self.params.dbformat == "exomol-radisdb"
+            and self.params.levelsfmt == "radis"
+        ):
+            if self.verbose >= 2:
+                print("ExoMol format detected: separating energies into Evib/Erot/Te")
+
+            # Get states data from partition function calculator (already loaded by fetch_databank)
+            # This avoids re-reading files and uses RADIS's existing infrastructure
+            molecule = self.input.species
+            state = self.input.state
+            isotope_list = self._get_isotope_list()
+
+            df_states = None
+            for iso in isotope_list:
+                try:
+                    parsum = self.parsum_calc.get(molecule, {}).get(iso, {}).get(state)
+                    if parsum is not None and hasattr(parsum, "df"):
+                        df_states = parsum.df
+                        if self.verbose >= 2:
+                            print(
+                                f"  Using states data from parsum_calc[{molecule}][{iso}][{state}]"
+                            )
+                        break
+                except (KeyError, AttributeError):
+                    continue
+
+            if df_states is not None and "Evib" in df_states.columns:
+                # Use the already-processed states data from PartFuncExoMolStates
+                df = self._calculate_exomol_energies(df, df_states)
+
+                # Set Erovibu and Erovibl for compatibility with other code
+                # Erovib = Evib + Erot (excludes electronic Te)
+                df["Erovibu"] = df["Evibu"] + df["Erotu"]
+                df["Erovibl"] = df["Evibl"] + df["Erotl"]
+            else:
+                # Fallback to simplified approach if states data not available
+                if self.verbose >= 1:
+                    print(
+                        "Warning: States data not available in parsum_calc, "
+                        "falling back to simplified energy calculation"
+                    )
+
+                df["Erovibu"] = df.Eu
+                df["Erovibl"] = df.El
+                df["Evibu"] = 0.0
+                df["Erotu"] = df.Eu
+                df["Evibl"] = 0.0
+                df["Erotl"] = df.El
+
+            # For diatomic molecules, we need gvibu, grotu, etc.
+            if "gup" in df and "gvibu" not in df:
+                df["gvibu"] = 1
+                df["grotu"] = df.gup
+                df["gvibl"] = 1
+                # For lower state degeneracy: gl = 2*Jl + 1 (for diatomic)
+                df["grotl"] = 2 * df.jl + 1
+
+            return
+
         # calculate directly with Dunham expansions, whose terms are included in
         # the radis.db database
         elif self.params.levelsfmt == "radis":
-            molecule = self.input.molecule
+            molecule = self.input.species
             if molecule in HITRAN_CLASS1:  # class 1
                 return self._add_EvibErot_RADIS_cls1(
                     df, calc_Evib_harmonic_anharmonic=calc_Evib_harmonic_anharmonic
                 )
-            elif molecule in HITRAN_CLASS5:
+            elif molecule in HITRAN_CLASS2:
                 if __debug__:
                     printdbg(
                         "placeholder: using getEvib123 while getEvib would be enough"
@@ -399,13 +485,13 @@ class BaseFactory(DatabankLoader):
                     return self._add_Evib123Erot_RADIS_cls5(df)
             else:
                 raise NotImplementedError(
-                    "Molecules not implemented: {0}".format(molecule.name)
+                    f"Molecules not implemented: {molecule}"
                 )  # TODO
 
         else:
             raise NotImplementedError(
                 "Impossible to calculate Evib Erot with given energy "
-                + "format: {0}".format(self.params.levelsfmt)
+                + f"format: {self.params.levelsfmt}"
             )
 
     def _add_Evib123Erot(self, df, calc_Evib_harmonic_anharmonic=False):
@@ -423,8 +509,6 @@ class BaseFactory(DatabankLoader):
                 + " directly. See functions in factory.py "
             )
 
-        from radis.db.classes import HITRAN_CLASS5
-
         if self.params.levelsfmt == "cdsd-pc":  # calculate from precomputed CDSD levels
             return self._add_Evib123Erot_CDSD_pc(df)
 
@@ -434,20 +518,20 @@ class BaseFactory(DatabankLoader):
             raise NotImplementedError("3 Tvib mode for CDSD in pcN convention")  # TODO
 
         elif self.params.levelsfmt == "radis":  # calculate with Dunham expansions
-            if self.input.molecule in HITRAN_CLASS5:  # class 5
+            if self.input.species == "CO2":
                 if calc_Evib_harmonic_anharmonic:
                     return self._add_Evib123Erot_RADIS_cls5_harmonicanharmonic(df)
                 else:
                     return self._add_Evib123Erot_RADIS_cls5(df)
             else:
                 raise NotImplementedError(
-                    "Molecules other than HITRAN class 5 (CO2) not implemented"
+                    "Molecules other than CO2 not implemented"
                 )  # TODO
 
         else:
             raise NotImplementedError(
                 "Impossible to calculate Evib Erot with given energy "
-                + "format: {0}".format(self.params.levelsfmt)
+                + f"format: {self.params.levelsfmt}"
             )
 
     def _add_EvibErot_CDSD_pc(self, df, calc_Evib_harmonic_anharmonic=False):
@@ -477,7 +561,7 @@ class BaseFactory(DatabankLoader):
         if calc_Evib_harmonic_anharmonic:
             raise NotImplementedError
 
-        molecule = self.input.molecule
+        molecule = self.input.species
         state = self.input.state  # electronic state
         # TODO: for multi-molecule mode: add loops on molecules and states too
         assert molecule == "CO2"
@@ -486,12 +570,10 @@ class BaseFactory(DatabankLoader):
         for iso in self._get_isotope_list(molecule):
             if not iso in self.get_partition_function_molecule(molecule):
                 raise AttributeError(
-                    "No Partition function calculator defined for isotope {0}".format(
-                        iso
-                    )
+                    f"No Partition function calculator defined for isotope {iso}"
                     + ". You need energies to calculate a non-equilibrium spectrum!"
                     + " Fill the levels parameter in your database definition, "
-                    + " with energies of known format: {0}".format(KNOWN_LVLFORMAT)
+                    + f" with energies of known format: {KNOWN_LVLFORMAT}"
                     + ". See SpectrumFactory.load_databank() help for more details"
                 )
 
@@ -523,7 +605,7 @@ class BaseFactory(DatabankLoader):
                 ------
                 r.polyu.iloc[0],r.wangu.iloc[0],r.ranku.iloc[0]  : [0] because they're
                             all the same
-                r.ju.iloc[0]  not necessary (same Tvib) but explicitely mentionning it
+                r.ju.iloc[0]  not necessary (same Tvib) but explicitly mentioning it
                          yields a x20 on performances (60s -> 3s)
                 """
                 r["Evibu"] = energies.at[(r.polyu.iloc[0], r.wangu.iloc[0]), "Evib"]
@@ -539,48 +621,70 @@ class BaseFactory(DatabankLoader):
             #        df['Evibl'] = df.groupby('polyl','wangl','rankl').apply(Evibl, axis=1)
             #        %timeit: 43.4s per loop
 
-            # total:  ~ 15s on 460k lines   (probably faster since neq==0.9.20)
-            #            try:
-            # ~ 6.6 s (probably faster since neq==0.9.20 (radis<1.0)
-            df = df.groupby(by=["polyu", "wangu"]).apply(fillEvibu)
-            # ~ 6.6 s (probably faster since neq==0.9.20 (radis<1.0)
-            df = df.groupby(by=["polyl", "wangl"]).apply(fillEvibl)
-            # TODO : use map(dict) version (see _add_EvibErot_CDSD_pcN)
+            if self.dataframe_type == "pandas":
+                # total:  ~ 15s on 460k lines   (probably faster since neq==0.9.20)
+                #            try:
+                # ~ 6.6 s (probably faster since neq==0.9.20 (radis<1.0)
+                df = df.groupby(by=["polyu", "wangu"]).apply(fillEvibu)
+                # ~ 6.6 s (probably faster since neq==0.9.20 (radis<1.0)
+                df = df.groupby(by=["polyl", "wangl"]).apply(fillEvibl)
 
-            #            except KeyError:
-            #                import traceback
-            #                traceback.print_exc()
-            #                raise KeyError("{0} -> An error (see above) occured that usually ".format(sys.exc_info()[1]) +
-            #                               "happens when the energy level is not referenced in the database. " +
-            #                               "Check your partition function calculator, and energies " +
-            #                               "for isotope {0} (Factory.parsum_calc['CO2'][{0}]['X'].df)".format(iso))
+                # TODO : use map(dict) version (see _add_EvibErot_CDSD_pcN)
 
-            # Another version that failed because twice slower than apply() in that case
-            # ~ keep it for information
-            #        Evibdict = energies.set_index(['p','c','N'])['Evib']
-            #        Evibdict = Evibdict.drop_duplicates()
-            #        try:
-            #            dgb = df.groupby(by=['polyu', 'wangu', 'ranku'])
-            #            for (poly, wang, rank), idx in dgb.indices.items(): # ~ 3600 items for 460k lines -> total 15s
-            #                Evib = Evibdict[(poly, wang, rank)]             # ~ 7.15 µs
-            #                df.loc[idx, 'Evibu'] = Evib                     # ~ 4.38ms
-            #
-            #            dgb = df.groupby(by=['polyl', 'wangl', 'rankl'])
-            #            for (poly, wang, rank), idx in dgb.indices.items(): # ~ 3600 items for 460k lines -> total 15s
-            #                Evib = Evibdict[(poly, wang, rank)]             # ~ 7.15 µs
-            #                df.loc[idx, 'Evibl'] = Evib                     # ~ 4.38ms
+                #            except KeyError:
+                #                import traceback
+                #                traceback.print_exc()
+                #                raise KeyError(f"{sys.exc_info()[1]} -> An error (see above) occured that usually " +
+                #                               "happens when the energy level is not referenced in the database. " +
+                #                               "Check your partition function calculator, and energies " +
+                #                               f"for isotope {iso} (Factory.parsum_calc['CO2'][{iso}]['X'].df)")
 
-            return df.loc[idx, ["Evibl", "Evibu"]]
+                # Another version that failed because twice slower than apply() in that case
+                # ~ keep it for information
+                #        Evibdict = energies.set_index(['p','c','N'])['Evib']
+                #        Evibdict = Evibdict.drop_duplicates()
+                #        try:
+                #            dgb = df.groupby(by=['polyu', 'wangu', 'ranku'])
+                #            for (poly, wang, rank), idx in dgb.indices.items(): # ~ 3600 items for 460k lines -> total 15s
+                #                Evib = Evibdict[(poly, wang, rank)]             # ~ 7.15 µs
+                #                df.loc[idx, 'Evibu'] = Evib                     # ~ 4.38ms
+                #
+                #            dgb = df.groupby(by=['polyl', 'wangl', 'rankl'])
+                #            for (poly, wang, rank), idx in dgb.indices.items(): # ~ 3600 items for 460k lines -> total 15s
+                #                Evib = Evibdict[(poly, wang, rank)]             # ~ 7.15 µs
+                #                df.loc[idx, 'Evibl'] = Evib                     # ~ 4.38ms
+
+                return df.loc[idx, ["Evibl", "Evibu"]]
+
+            elif self.dataframe_type == "vaex":
+
+                def get_evib(poly, wang, evib, df_iso):
+                    if df_iso == iso:
+                        return energies.at((poly, wang), "Evib")
+                    else:
+                        return evib
+
+                df["Evibu"] = df.apply(get_evib, [df.polyu, df.wangu, df.Evibu, df.iso])
+                df["Evibl"] = df.apply(get_evib, [df.polyl, df.wangl, df.Evibl, df.iso])
 
         #        df = df.groupby('iso').apply(lambda x: add_Evib_CDSD_pc_1iso(x, x.name))
 
-        df["Evibl"] = np.nan
-        df["Evibu"] = np.nan
-        for iso, idx in df.groupby("iso").indices.items():
-            df.loc[idx, ["Evibl", "Evibu"]] = get_Evib_CDSD_pc_1iso(df.loc[idx], iso)
+        if self.dataframe_type == "pandas":
+            df["Evibl"] = np.nan
+            df["Evibu"] = np.nan
+            for iso, idx in df.groupby("iso").indices.items():
+                df.loc[idx, ["Evibl", "Evibu"]] = get_Evib_CDSD_pc_1iso(
+                    df.loc[idx], iso
+                )
 
-            if radis.config["DEBUG_MODE"]:
-                assert (df.loc[idx, "iso"] == iso).all()
+                if radis.config["DEBUG_MODE"]:
+                    assert (df.loc[idx, "iso"] == iso).all()
+        elif self.dataframe_type == "vaex":
+            df["Evibl"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evibu"] = vaex.vconstant(np.nan, df.length_unfiltered())
+
+            for iso in list(df.iso.unique()):
+                get_Evib_CDSD_pc_1iso(df, iso)
 
         # Get rotational energy: better recalculate than look up the database
         # (much faster!: perf ~25s -> 765µs)
@@ -621,15 +725,13 @@ class BaseFactory(DatabankLoader):
         """
         if __debug__:
             printdbg(
-                "called _add_EvibErot_CDSD(calc_Evib_harmonic_anharmonic={0})".format(
-                    calc_Evib_harmonic_anharmonic
-                )
+                f"called _add_EvibErot_CDSD(calc_Evib_harmonic_anharmonic={calc_Evib_harmonic_anharmonic})"
             )
 
         if calc_Evib_harmonic_anharmonic:
             raise NotImplementedError
 
-        molecule = self.input.molecule
+        molecule = self.input.species
         state = self.input.state  # electronic state
         # TODO: for multi-molecule mode: add loops on molecules and states too
         assert molecule == "CO2"
@@ -640,12 +742,10 @@ class BaseFactory(DatabankLoader):
         for iso in self._get_isotope_list():
             if not iso in self.get_partition_function_molecule(molecule):
                 raise AttributeError(
-                    "No Partition function calculator defined for isotope {0}".format(
-                        iso
-                    )
+                    f"No Partition function calculator defined for isotope {iso}"
                     + ". You need energies to calculate a non-equilibrium spectrum!"
                     + " Fill the levels parameter in your database definition, "
-                    + " with energies of known format: {0}".format(KNOWN_LVLFORMAT)
+                    + f" with energies of known format: {KNOWN_LVLFORMAT}"
                     + ". See SpectrumFactory.load_databank() help for more details"
                 )
 
@@ -659,38 +759,62 @@ class BaseFactory(DatabankLoader):
             # only keep vibrational energies
             # see text for how we define vibrational energy
             index = ["p", "c", "N"]
-            energies = energies.drop_duplicates(index, inplace=False)
-            # (work on a copy)
+
+            energies = energies.reset_index().drop_duplicates(
+                subset=index, inplace=False
+            )
 
             # reindexing to get a direct access to level database (instead of using df.v1==v1 syntax)
             energies.set_index(index, inplace=True)
             Evib_dict = dict(list(zip(energies.index, energies.Evib)))
 
-            # Add lower state energy
-            df_pcN = df.set_index(["polyl", "wangl", "rankl"])
-            df["Evibl"] = df_pcN.index.map(Evib_dict.get).values
-            # Add upper state energy
-            df_pcN = df.set_index(["polyu", "wangu", "ranku"])
-            df["Evibu"] = df_pcN.index.map(Evib_dict.get).values
+            if self.dataframe_type == "pandas":
+                # Add lower state energy
+                df_pcN = df.set_index(["polyl", "wangl", "rankl"])
+                df["Evibl"] = df_pcN.index.map(Evib_dict.get).values
+                # Add upper state energy
+                df_pcN = df.set_index(["polyu", "wangu", "ranku"])
+                df["Evibu"] = df_pcN.index.map(Evib_dict.get).values
 
-            return df.loc[:, ["Evibl", "Evibu"]]
+                return df.loc[:, ["Evibl", "Evibu"]]
+            elif self.dataframe_type == "vaex":
 
-        df["Evibl"] = np.nan
-        df["Evibu"] = np.nan
+                def get_evib(poly, wang, rank, evib, iso_df):
+                    if iso_df == iso:
+                        return Evib_dict.get(poly, wang, rank)
+                    else:
+                        return evib
 
-        # multiple-isotopes in database
-        if "iso" in df:
-            for iso, idx in df.groupby("iso").indices.items():
-                df.loc[idx, ["Evibl", "Evibu"]] = get_Evib_CDSD_pcN_1iso(
-                    df.loc[idx], iso
+                df["Evibl"] = df.apply(
+                    get_evib, [df.polyl, df.wangl, df.rankl, df.Evibl, df.iso]
+                )
+                df["Evibu"] = df.apply(
+                    get_evib, [df.polyu, df.wangu, df.ranku, df.Evibu, df.iso]
                 )
 
-                if radis.config["DEBUG_MODE"]:
-                    assert (df.loc[idx, "iso"] == iso).all()
+        if self.dataframe_type == "pandas":
+            df["Evibl"] = np.nan
+            df["Evibu"] = np.nan
 
-        else:
-            iso = df.attrs["iso"]
-            df.loc[:, ["Evibl", "Evibu"]] = get_Evib_CDSD_pcN_1iso(df, iso)
+            # multiple-isotopes in database
+            if "iso" in df:
+                for iso, idx in df.groupby("iso").indices.items():
+                    df.loc[idx, ["Evibl", "Evibu"]] = get_Evib_CDSD_pcN_1iso(
+                        df.loc[idx], iso
+                    )
+
+                    if radis.config["DEBUG_MODE"]:
+                        assert (df.loc[idx, "iso"] == iso).all()
+
+            else:
+                iso = df.attrs["iso"]
+                df.loc[:, ["Evibl", "Evibu"]] = get_Evib_CDSD_pcN_1iso(df, iso)
+        elif self.dataframe_type == "vaex":
+            df["Evibl"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evibu"] = vaex.vconstant(np.nan, df.length_unfiltered())
+
+            for iso in list(df.iso.unique()):
+                get_Evib_CDSD_pcN_1iso(df, iso)
 
         # Get rotational energy: better recalculate than look up the database
         # (much faster!: perf ~25s -> 765µs)
@@ -726,15 +850,13 @@ class BaseFactory(DatabankLoader):
         """
         if __debug__:
             printdbg(
-                "called _add_EvibErot_CDSD_pcJN(calc_Evib_harmonic_anharmonic={0})".format(
-                    calc_Evib_harmonic_anharmonic
-                )
+                f"called _add_EvibErot_CDSD_pcJN(calc_Evib_harmonic_anharmonic={calc_Evib_harmonic_anharmonic})"
             )
 
         if calc_Evib_harmonic_anharmonic:
             raise NotImplementedError
 
-        molecule = self.input.molecule
+        molecule = self.input.species
         state = self.input.state  # electronic state
         # TODO: for multi-molecule mode: add loops on molecules and states too
         assert molecule == "CO2"
@@ -745,12 +867,10 @@ class BaseFactory(DatabankLoader):
         for iso in self._get_isotope_list(molecule):
             if not iso in self.get_partition_function_molecule(molecule):
                 raise AttributeError(
-                    "No Partition function calculator defined for isotope {0}".format(
-                        iso
-                    )
+                    f"No Partition function calculator defined for isotope {iso}"
                     + ". You need energies to calculate a non-equilibrium spectrum!"
                     + " Fill the levels parameter in your database definition, "
-                    + " with energies of known format: {0}".format(KNOWN_LVLFORMAT)
+                    + f" with energies of known format: {KNOWN_LVLFORMAT}"
                     + ". See SpectrumFactory.load_databank() help for more details"
                 )
 
@@ -778,40 +898,62 @@ class BaseFactory(DatabankLoader):
             energies = energies.set_index(index, inplace=False)
             Evib_dict = dict(list(zip(energies.index, energies.Evib)))
 
-            # Add lower state energy
-            df_pcJN = df.set_index(["polyl", "wangl", "jl", "rankl"])
-            #            for i in df.index:
-            #                df.loc[i, 'Evibl'] = energies.at[i, 'Evib']
-            # the map below is crazy fast compared to above loop
-            df.loc[:, "Evibl"] = df_pcJN.index.map(Evib_dict.get).values
-            # Add upper state energy
-            df_pcJN = df.set_index(["polyu", "wangu", "ju", "ranku"])
-            #            for i in df.index:
-            #                df.loc[i, 'Evibu'] = energies.at[i, 'Evib']
-            # the map below is crazy fast compared to above loop
-            df.loc[:, "Evibu"] = df_pcJN.index.map(Evib_dict.get).values
+            if self.dataframe_type == "pandas":
+                # Add lower state energy
+                df_pcJN = df.set_index(["polyl", "wangl", "jl", "rankl"])
+                #            for i in df.index:
+                #                df.loc[i, 'Evibl'] = energies.at[i, 'Evib']
+                # the map below is crazy fast compared to above loop
+                df.loc[:, "Evibl"] = df_pcJN.index.map(Evib_dict.get).values
+                # Add upper state energy
+                df_pcJN = df.set_index(["polyu", "wangu", "ju", "ranku"])
+                #            for i in df.index:
+                #                df.loc[i, 'Evibu'] = energies.at[i, 'Evib']
+                # the map below is crazy fast compared to above loop
+                df.loc[:, "Evibu"] = df_pcJN.index.map(Evib_dict.get).values
 
-            return df.loc[:, ["Evibl", "Evibu"]]
+                return df.loc[:, ["Evibl", "Evibu"]]
+            elif self.dataframe_type == "vaex":
+
+                def get_evib(poly, wang, j, rank, evib, iso_df):
+                    if iso_df == iso:
+                        return Evib_dict.get(poly, wang, j, rank)
+                    else:
+                        return evib
+
+                df["Evibl"] = df.apply(
+                    get_evib, [df.polyl, df.wangl, df.jl, df.rankl, df.Evibl, df.iso]
+                )
+                df["Evibu"] = df.apply(
+                    get_evib, [df.polyu, df.wangu, df.ju, df.ranku, df.Evibu, df.iso]
+                )
 
         #        df = df.groupby('iso').apply(lambda x: get_Evib_CDSD_pcJN_1iso(x, x.name))
 
-        # slower than the following:
-        df["Evibl"] = np.nan
-        df["Evibu"] = np.nan
+        if self.dataframe_type == "pandas":
+            # slower than the following:
+            df["Evibl"] = np.nan
+            df["Evibu"] = np.nan
 
-        # multiple-isotopes in database
-        if "iso" in df:
-            for iso, idx in df.groupby("iso").indices.items():
-                df.loc[idx, ["Evibl", "Evibu"]] = get_Evib_CDSD_pcJN_1iso(
-                    df.loc[idx], iso
-                )
+            # multiple-isotopes in database
+            if "iso" in df:
+                for iso, idx in df.groupby("iso").indices.items():
+                    df.loc[idx, ["Evibl", "Evibu"]] = get_Evib_CDSD_pcJN_1iso(
+                        df.loc[idx], iso
+                    )
 
-                if radis.config["DEBUG_MODE"]:
-                    assert (df.loc[idx, "iso"] == iso).all()
+                    if radis.config["DEBUG_MODE"]:
+                        assert (df.loc[idx, "iso"] == iso).all()
 
-        else:
-            iso = df.attrs["iso"]
-            df.loc[:, ["Evibl", "Evibu"]] = get_Evib_CDSD_pcJN_1iso(df, iso)
+            else:
+                iso = df.attrs["iso"]
+                df.loc[:, ["Evibl", "Evibu"]] = get_Evib_CDSD_pcJN_1iso(df, iso)
+        elif self.dataframe_type == "vaex":
+            df["Evibl"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evibu"] = vaex.vconstant(np.nan, df.length_unfiltered())
+
+            for iso in list(df.iso.unique()):
+                get_Evib_CDSD_pcJN_1iso(df, iso)
 
         # Get rotational energy: better recalculate than look up the database
         # (much faster!: perf ~25s -> 765µs)
@@ -847,15 +989,13 @@ class BaseFactory(DatabankLoader):
         """
         if __debug__:
             printdbg(
-                "called _add_Evib123Erot_CDSD_pc(calc_Evib_harmonic_anharmonic={0})".format(
-                    calc_Evib_harmonic_anharmonic
-                )
+                f"called _add_Evib123Erot_CDSD_pc(calc_Evib_harmonic_anharmonic={calc_Evib_harmonic_anharmonic})"
             )
 
         if calc_Evib_harmonic_anharmonic:
             raise NotImplementedError
 
-        molecule = self.input.molecule
+        molecule = self.input.species
         state = self.input.state  # electronic state
         # TODO: for multi-molecule mode: add loops on molecules and states too
         assert molecule == "CO2"
@@ -863,9 +1003,7 @@ class BaseFactory(DatabankLoader):
         self.profiler.start(
             "fetch_energy_4",
             2,
-            "... Fetching vib123 / rot energies for all {0} transitions".format(
-                len(df)
-            ),
+            f"... Fetching vib123 / rot energies for all {len(df)} transitions",
         )
 
         # Get Energy database
@@ -874,7 +1012,7 @@ class BaseFactory(DatabankLoader):
                 "No Partition function calculator defined in this database"
                 + ". You need energies to calculate a non-equilibrium spectrum!"
                 + " Fill the levels parameter in your database definition, "
-                + " with energies of known format: {0}".format(KNOWN_LVLFORMAT)
+                + f" with energies of known format: {KNOWN_LVLFORMAT}"
                 + ". See SpectrumFactory.load_databank() help for more details"
             )
 
@@ -905,7 +1043,7 @@ class BaseFactory(DatabankLoader):
                 ------
                 r.polyu.iloc[0],r.wangu.iloc[0],r.ranku.iloc[0]  : [0] because they're
                             all the same
-                r.ju.iloc[0]  not necessary (same Tvib) but explicitely mentionning it
+                r.ju.iloc[0]  not necessary (same Tvib) but explicitly mentioning it
                          yields a x20 on performances (60s -> 3s)
                 (probably faster since neq==0.9.20) (radis<1.0)
                 """
@@ -926,35 +1064,85 @@ class BaseFactory(DatabankLoader):
             #        df['Evibl'] = df.groupby('polyl','wangl','rankl').apply(Evibl, axis=1)
             #        %timeit: 43.4s per loop
 
-            #            try:  # total:  ~ 15s on 460k lines
-            # ~ 6.6 s   (probably faster since neq==0.9.20) (radis<1.0)
-            df = df.groupby(by=["polyu", "wangu"]).apply(fillEvib123u)
-            # ~ 6.6 s   (probably faster since neq==0.9.20) (radis<1.0)
-            df = df.groupby(by=["polyl", "wangl"]).apply(fillEvib123l)
-            #            except KeyError:
-            #                printr("{0} -> An error (see above) occured that usually ".format(sys.exc_info()[1]) +
-            #                       "happens when the energy level is not referenced in the database. " +
-            #                       "Check your partition function calculator, and energies " +
-            #                       "for isotope {0} (Factory.parsum_calc['CO2'][{0}]['X'].df)".format(iso))
-            #                raise
+            if self.dataframe_type == "pandas":
+                #            try:  # total:  ~ 15s on 460k lines
+                # ~ 6.6 s   (probably faster since neq==0.9.20) (radis<1.0)
+                df = df.groupby(by=["polyu", "wangu"]).apply(fillEvib123u)
+                # ~ 6.6 s   (probably faster since neq==0.9.20) (radis<1.0)
+                df = df.groupby(by=["polyl", "wangl"]).apply(fillEvib123l)
+                #            except KeyError:
+                #                printr(f"{sys.exc_info()[1]} -> An error (see above) occured that usually " +
+                #                       "happens when the energy level is not referenced in the database. " +
+                #                       "Check your partition function calculator, and energies " +
+                #                       f"for isotope {iso} (Factory.parsum_calc['CO2'][{iso}]['X'].df)")
+                #                raise
 
-            return df.loc[
-                :, ["Evib1l", "Evib2l", "Evib3l", "Evib1u", "Evib2u", "Evib3u"]
-            ]
+                return df.loc[
+                    :, ["Evib1l", "Evib2l", "Evib3l", "Evib1u", "Evib2u", "Evib3u"]
+                ]
+            elif self.dataframe_type == "vaex":
+
+                def get_evib1(poly, wang, evib, df_iso):
+                    if df_iso == iso:
+                        return energies.at((poly, wang), "Evib1")
+                    else:
+                        return evib
+
+                def get_evib2(poly, wang, evib, df_iso):
+                    if df_iso == iso:
+                        return energies.at((poly, wang), "Evib2")
+                    else:
+                        return evib
+
+                def get_evib3(poly, wang, evib, df_iso):
+                    if df_iso == iso:
+                        return energies.at((poly, wang), "Evib3")
+                    else:
+                        return evib
+
+                df["Evib1u"] = df.apply(
+                    get_evib1, [df.polyl, df.wangl, df.Evib1u, df.iso]
+                )
+                df["Evib2u"] = df.apply(
+                    get_evib2, [df.polyl, df.wangl, df.Evib2u, df.iso]
+                )
+                df["Evib3u"] = df.apply(
+                    get_evib3, [df.polyl, df.wangl, df.Evib3u, df.iso]
+                )
+                df["Evib1l"] = df.apply(
+                    get_evib1, [df.polyl, df.wangl, df.Evib1l, df.iso]
+                )
+                df["Evib2l"] = df.apply(
+                    get_evib2, [df.polyl, df.wangl, df.Evib2l, df.iso]
+                )
+                df["Evib3l"] = df.apply(
+                    get_evib3, [df.polyl, df.wangl, df.Evib3l, df.iso]
+                )
 
         #        df = df.groupby('iso').apply(lambda x: get_Evib123_CDSD_pc_1iso(x, x.name))
 
-        # Slower than the version below:
-        df["Evib1l"] = np.nan
-        df["Evib2l"] = np.nan
-        df["Evib3l"] = np.nan
-        df["Evib1u"] = np.nan
-        df["Evib2u"] = np.nan
-        df["Evib3u"] = np.nan
-        for iso, idx in df.groupby("iso").indices.items():
-            df.loc[
-                idx, ["Evib1l", "Evib2l", "Evib3l", "Evib1u", "Evib2u", "Evib3u"]
-            ] = get_Evib123_CDSD_pc_1iso(df.loc[idx], iso)
+        if self.dataframe_type == "pandas":
+            # Slower than the version below:
+            df["Evib1l"] = np.nan
+            df["Evib2l"] = np.nan
+            df["Evib3l"] = np.nan
+            df["Evib1u"] = np.nan
+            df["Evib2u"] = np.nan
+            df["Evib3u"] = np.nan
+            for iso, idx in df.groupby("iso").indices.items():
+                df.loc[
+                    idx, ["Evib1l", "Evib2l", "Evib3l", "Evib1u", "Evib2u", "Evib3u"]
+                ] = get_Evib123_CDSD_pc_1iso(df.loc[idx], iso)
+        elif self.dataframe_type == "vaex":
+            df["Evib1l"] = vaex.vconstant(np.nan, df.length_unfiltered)
+            df["Evib2l"] = vaex.vconstant(np.nan, df.length_unfiltered)
+            df["Evib3l"] = vaex.vconstant(np.nan, df.length_unfiltered)
+            df["Evib1u"] = vaex.vconstant(np.nan, df.length_unfiltered)
+            df["Evib2u"] = vaex.vconstant(np.nan, df.length_unfiltered)
+            df["Evib3u"] = vaex.vconstant(np.nan, df.length_unfiltered)
+
+            for iso in list(df.iso.unique()):
+                get_Evib123_CDSD_pc_1iso(df, iso)
 
         # Add total vibrational energy too (doesnt cost much, and can plot populations in spectrum)
         df["Evibu"] = df.Evib1u + df.Evib2u + df.Evib3u
@@ -993,15 +1181,13 @@ class BaseFactory(DatabankLoader):
         """
         if __debug__:
             printdbg(
-                "called _add_EvibErot_RADIS_cls1(calc_Evib_harmonic_anharmonic={0})".format(
-                    calc_Evib_harmonic_anharmonic
-                )
+                f"called _add_EvibErot_RADIS_cls1(calc_Evib_harmonic_anharmonic={calc_Evib_harmonic_anharmonic})"
             )
 
         if calc_Evib_harmonic_anharmonic:
             raise NotImplementedError
 
-        molecule = self.input.molecule
+        molecule = self.input.species
         state = self.input.state  # electronic state
         # TODO: for multi-molecule mode: add loops on molecules and states too
 
@@ -1011,12 +1197,10 @@ class BaseFactory(DatabankLoader):
         for iso in self._get_isotope_list():
             if not iso in self.get_partition_function_molecule(molecule):
                 raise AttributeError(
-                    "No Partition function calculator defined for isotope {0}".format(
-                        iso
-                    )
+                    f"No Partition function calculator defined for isotope {iso}"
                     + ". You need energies to calculate a non-equilibrium spectrum!"
                     + " Fill the levels parameter in your database definition, "
-                    + " with energies of known format: {0}".format(KNOWN_LVLFORMAT)
+                    + f" with energies of known format: {KNOWN_LVLFORMAT}"
                     + ". See SpectrumFactory.load_databank() help for more details"
                 )
 
@@ -1037,39 +1221,88 @@ class BaseFactory(DatabankLoader):
             energies.set_index(index, inplace=True)
             Evib_dict = dict(list(zip(energies.index, energies.Evib)))
 
-            # Add lower state energy
-            df_v = df.set_index(["vl"])
-            df["Evibl"] = df_v.index.map(Evib_dict.get).values
+            if self.dataframe_type == "pandas":
+                # Add lower state energy
+                df_v = df.set_index(["vl"])
+                df["Evibl"] = df_v.index.map(Evib_dict.get).values
 
-            # Add upper state energy
-            df_v = df.set_index(["vu"])
-            df["Evibu"] = df_v.index.map(Evib_dict.get).values
+                # Add upper state energy
+                df_v = df.set_index(["vu"])
+                df["Evibu"] = df_v.index.map(Evib_dict.get).values
 
-            return df.loc[:, ["Evibl", "Evibu"]]
+                return df.loc[:, ["Evibl", "Evibu"]]
+            elif self.dataframe_type == "vaex":
 
-        df["Evibl"] = np.nan
-        df["Evibu"] = np.nan
+                def get_evib(iso_df, v, Evib):
+                    if iso_df == iso:
+                        return Evib_dict.get(v)
+                    else:
+                        return Evib
 
-        # multiple-isotopes in database
-        if "iso" in df:
-            for iso, idx in df.groupby("iso").indices.items():
-                df.loc[idx, ["Evibl", "Evibu"]] = get_Evib_RADIS_cls1_1iso(
-                    df.loc[idx], iso
-                )
+                if "iso" in df:
+                    df["Evibl"] = df.apply(
+                        get_evib, arguments=[df.iso, df.vl, df.Evibl]
+                    )
+                    df["Evibu"] = df.apply(
+                        get_evib, arguments=[df.iso, df.vu, df.Evibu]
+                    )
+                else:
+                    df["Evibl"] = df["vl"].apply(lambda x: Evib_dict.get(x))
+                    df["Evibu"] = df["vu"].apply(lambda x: Evib_dict.get(x))
 
-        else:
-            iso = df.attrs["iso"]
-            df.loc[:, ["Evibl", "Evibu"]] = get_Evib_RADIS_cls1_1iso(df, iso)
+                return df["Evibl"], df["Evibu"]
 
-        # Get rotational energy: better recalculate than look up the database (much faster!)
-        df["Erotu"] = df.Eu - df.Evibu
-        df["Erotl"] = df.El - df.Evibl
+        if self.dataframe_type == "pandas":
+            df["Evibl"] = np.nan
+            df["Evibu"] = np.nan
+            # multiple-isotopes in database
+            if "iso" in df:
+                for iso, idx in df.groupby("iso").indices.items():
+                    df.loc[idx, ["Evibl", "Evibu"]] = get_Evib_RADIS_cls1_1iso(
+                        df.loc[idx], iso
+                    )
+            else:
+                iso = df.attrs["iso"]
+                df.loc[:, ["Evibl", "Evibu"]] = get_Evib_RADIS_cls1_1iso(df, iso)
 
-        assert np.isnan(df.Evibu).sum() == 0
-        assert np.isnan(df.Evibl).sum() == 0
+            # Get rotational energy: better recalculate than look up the database (much faster!)
+            df["Erotu"] = df.Eu - df.Evibu
+            df["Erotl"] = df.El - df.Evibl
+
+            assert np.isnan(df.Evibu).sum() == 0
+            assert np.isnan(df.Evibl).sum() == 0
+
+        elif self.dataframe_type == "vaex":
+            df["Evibl"] = vaex.vconstant(np.nan, length=df.length_unfiltered())
+            df["Evibu"] = vaex.vconstant(np.nan, length=df.length_unfiltered())
+
+            # multiple-isotopes in database
+            if "iso" in df:
+                for iso in list(df.iso.unique()):
+                    # df["Evibl"], df["Evibu"] = get_Evib_RADIS_cls1_1iso(df, iso)
+                    get_Evib_RADIS_cls1_1iso(df, iso)
+            else:
+                iso = int(self.input.isotope)
+                get_Evib_RADIS_cls1_1iso(df, iso)
+            # if "iso" in df:
+            #     for iso, idx in df.groupby("iso").indices.items():
+            #         df.loc[idx, ["Evibl", "Evibu"]] = get_Evib_RADIS_cls1_1iso(
+            #             df.loc[idx], iso
+            #         )
+
+            # else:
+            #     iso = df.attrs["iso"]
+            #     df.loc[:, ["Evibl", "Evibu"]] = get_Evib_RADIS_cls1_1iso(df, iso)
+
+            # Get rotational energy: better recalculate than look up the database (much faster!)
+            df["Erotu"] = df.Eu - df.Evibu
+            df["Erotl"] = df.El - df.Evibl
+
+            assert df.Evibu.isna().sum() == 0
+            assert df.Evibl.isna().sum() == 0
 
         self.profiler.stop(
-            "fetch_energy_5", "Fetched energies for all {0} transitions".format(len(df))
+            "fetch_energy_5", f"Fetched energies for all {len(df)} transitions"
         )
 
         return  # None: Dataframe updated
@@ -1093,7 +1326,7 @@ class BaseFactory(DatabankLoader):
         if __debug__:
             printdbg("called _add_Evib123Erot_RADIS_cls5()")
 
-        molecule = self.input.molecule
+        molecule = self.input.species
         state = self.input.state  # electronic state
         # TODO: for multi-molecule mode: add loops on molecules and states too
 
@@ -1103,12 +1336,10 @@ class BaseFactory(DatabankLoader):
         for iso in self._get_isotope_list(molecule):
             if not iso in self.get_partition_function_molecule(molecule):
                 raise AttributeError(
-                    "No Partition function calculator defined for isotope {0}".format(
-                        iso
-                    )
+                    f"No Partition function calculator defined for isotope {iso}"
                     + ". You need energies to calculate a non-equilibrium spectrum!"
                     + " Fill the levels parameter in your database definition, "
-                    + " with energies of known format: {0}".format(KNOWN_LVLFORMAT)
+                    + f" with energies of known format: {KNOWN_LVLFORMAT}"
                     + ". See SpectrumFactory.load_databank() help for more details"
                 )
 
@@ -1139,50 +1370,103 @@ class BaseFactory(DatabankLoader):
             Evib2_dict = dict(list(zip(energies.index, energies.Evib2)))
             Evib3_dict = dict(list(zip(energies.index, energies.Evib3)))
 
-            # Add lower state energy
-            df_v1v2l2v3 = df.set_index(["v1l", "v2l", "l2l", "v3l"])
-            #            for i in df.index:
-            #                df.loc[i, 'Evib1l'] = energies.at[i, 'Evib1']
-            # the map below is crazy fast compared to above loop
-            df["Evib1l"] = df_v1v2l2v3.index.map(Evib1_dict.get).values
-            df["Evib2l"] = df_v1v2l2v3.index.map(Evib2_dict.get).values
-            df["Evib3l"] = df_v1v2l2v3.index.map(Evib3_dict.get).values
-            # TODO @dev # performance: try getting all 3 values at the same time?
-            # with:  Evib123_dict = dict(list(zip(energies.index, (energies.Evib1, energies.Evib2, energies.Evib3))))
+            if self.dataframe_type == "pandas":
+                # Add lower state energy
+                df_v1v2l2v3 = df.set_index(["v1l", "v2l", "l2l", "v3l"])
+                #            for i in df.index:
+                #                df.loc[i, 'Evib1l'] = energies.at[i, 'Evib1']
+                # the map below is crazy fast compared to above loop
+                df["Evib1l"] = df_v1v2l2v3.index.map(Evib1_dict.get).values
+                df["Evib2l"] = df_v1v2l2v3.index.map(Evib2_dict.get).values
+                df["Evib3l"] = df_v1v2l2v3.index.map(Evib3_dict.get).values
+                # TODO @dev # performance: try getting all 3 values at the same time?
+                # with:  Evib123_dict = dict(list(zip(energies.index, (energies.Evib1, energies.Evib2, energies.Evib3))))
 
-            # Add upper state energy
-            df_v1v2l2v3 = df.set_index(["v1u", "v2u", "l2u", "v3u"])
-            df["Evib1u"] = df_v1v2l2v3.index.map(Evib1_dict.get).values
-            df["Evib2u"] = df_v1v2l2v3.index.map(Evib2_dict.get).values
-            df["Evib3u"] = df_v1v2l2v3.index.map(Evib3_dict.get).values
+                # Add upper state energy
+                df_v1v2l2v3 = df.set_index(["v1u", "v2u", "l2u", "v3u"])
+                df["Evib1u"] = df_v1v2l2v3.index.map(Evib1_dict.get).values
+                df["Evib2u"] = df_v1v2l2v3.index.map(Evib2_dict.get).values
+                df["Evib3u"] = df_v1v2l2v3.index.map(Evib3_dict.get).values
 
-            return df.loc[
-                :, ["Evib1l", "Evib2l", "Evib3l", "Evib1u", "Evib2u", "Evib3u"]
-            ]
+                return df.loc[
+                    :, ["Evib1l", "Evib2l", "Evib3l", "Evib1u", "Evib2u", "Evib3u"]
+                ]
+            elif self.dataframe_type == "vaex":
+
+                def get_evib1(v1, v2, l2, v3, evib1, iso_df):
+                    if iso_df == iso:
+                        return Evib1_dict.get(v1, v2, l2, v3)
+                    else:
+                        return evib1
+
+                def get_evib2(v1, v2, l2, v3, evib2, iso_df):
+                    if iso_df == iso:
+                        return Evib2_dict.get(v1, v2, l2, v3)
+                    else:
+                        return evib2
+
+                def get_evib3(v1, v2, l2, v3, evib3, iso_df):
+                    if iso_df == iso:
+                        return Evib3_dict.get(v1, v2, l2, v3)
+                    else:
+                        return evib3
+
+                # Add lower state energy
+                df["Evib1l"] = df.apply(
+                    get_evib1, [df.v1, df.v2, df.l2, df.v3, df.Evib1l, df.iso]
+                )
+                df["Evib2l"] = df.apply(
+                    get_evib2, [df.v1, df.v2, df.l2, df.v3, df.Evib2l, df.iso]
+                )
+                df["Evib3l"] = df.apply(
+                    get_evib3, [df.v1, df.v2, df.l2, df.v3, df.Evib3l, df.iso]
+                )
+
+                # Add upper state energy
+                df["Evib1u"] = df.apply(
+                    get_evib1, [df.v1, df.v2, df.l2, df.v3, df.Evib1l, df.iso]
+                )
+                df["Evib2u"] = df.apply(
+                    get_evib2, [df.v1, df.v2, df.l2, df.v3, df.Evib2l, df.iso]
+                )
+                df["Evib3u"] = df.apply(
+                    get_evib3, [df.v1, df.v2, df.l2, df.v3, df.Evib3l, df.iso]
+                )
 
         #        df = df.groupby('iso').apply(lambda x: get_Evib123_RADIS_cls5_1iso(x, x.name))
 
-        # Slower than the version below:
-        df["Evib1l"] = np.nan
-        df["Evib2l"] = np.nan
-        df["Evib3l"] = np.nan
-        df["Evib1u"] = np.nan
-        df["Evib2u"] = np.nan
-        df["Evib3u"] = np.nan
+        if self.dataframe_type == "pandas":
+            # Slower than the version below:
+            df["Evib1l"] = np.nan
+            df["Evib2l"] = np.nan
+            df["Evib3l"] = np.nan
+            df["Evib1u"] = np.nan
+            df["Evib2u"] = np.nan
+            df["Evib3u"] = np.nan
+            # multiple-isotopes in database
+            if "iso" in df:
+                for iso, idx in df.groupby("iso").indices.items():
+                    df.loc[
+                        idx,
+                        ["Evib1l", "Evib2l", "Evib3l", "Evib1u", "Evib2u", "Evib3u"],
+                    ] = get_Evib123_RADIS_cls5_1iso(df.loc[idx], iso)
 
-        # multiple-isotopes in database
-        if "iso" in df:
-            for iso, idx in df.groupby("iso").indices.items():
+            else:
+                iso = df.attrs["iso"]
                 df.loc[
-                    idx, ["Evib1l", "Evib2l", "Evib3l", "Evib1u", "Evib2u", "Evib3u"]
-                ] = get_Evib123_RADIS_cls5_1iso(df.loc[idx], iso)
+                    :,
+                    ["Evib1l", "Evib2l", "Evib3l", "Evib1u", "Evib2u", "Evib3u"],
+                ] = get_Evib123_RADIS_cls5_1iso(df, iso)
+        elif self.dataframe_type == "vaex":
+            df["Evib1l"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib2l"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib3l"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib1u"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib2u"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib3u"] = vaex.vconstant(np.nan, df.length_unfiltered())
 
-        else:
-            iso = df.attrs["iso"]
-            df.loc[
-                :,
-                ["Evib1l", "Evib2l", "Evib3l", "Evib1u", "Evib2u", "Evib3u"],
-            ] = get_Evib123_RADIS_cls5_1iso(df, iso)
+            for iso in list(df.iso.unique()):
+                get_Evib123_RADIS_cls5_1iso(df, iso)
 
         # Add total vibrational energy too (doesnt cost much, and can plot populations in spectrum)
         df["Evibu"] = df.Evib1u + df.Evib2u + df.Evib3u
@@ -1201,7 +1485,7 @@ class BaseFactory(DatabankLoader):
             self.assert_no_nan(df, "Evib3l")
 
         self.profiler.stop(
-            "fetch_energy_6", "Fetched energies for all {0} transitions".format(len(df))
+            "fetch_energy_6", f"Fetched energies for all {len(df)} transitions"
         )
 
         return  # None: Dataframe updated
@@ -1218,7 +1502,7 @@ class BaseFactory(DatabankLoader):
         if __debug__:
             printdbg("called _add_Evib123Erot_RADIS_cls5_harmonicanharmonic()")
 
-        molecule = self.input.molecule
+        molecule = self.input.species
         state = self.input.state  # electronic state
         # TODO: for multi-molecule mode: add loops on molecules and states too
 
@@ -1228,12 +1512,10 @@ class BaseFactory(DatabankLoader):
         for iso in self._get_isotope_list(molecule):
             if not iso in self.get_partition_function_molecule(molecule):
                 raise AttributeError(
-                    "No Partition function calculator defined for isotope {0}".format(
-                        iso
-                    )
+                    f"No Partition function calculator defined for isotope {iso}"
                     + ". You need energies to calculate a non-equilibrium spectrum!"
                     + " Fill the levels parameter in your database definition, "
-                    + " with energies of known format: {0}".format(KNOWN_LVLFORMAT)
+                    + f" with energies of known format: {KNOWN_LVLFORMAT}"
                     + ". See SpectrumFactory.load_databank() help for more details"
                 )
 
@@ -1267,26 +1549,84 @@ class BaseFactory(DatabankLoader):
             Evib3_h_dict = dict(list(zip(energies.index, energies.Evib3_h)))
             Evib3_a_dict = dict(list(zip(energies.index, energies.Evib3_a)))
 
-            # Add lower state energy
-            df_v1v2l2v3 = df.set_index(["v1l", "v2l", "l2l", "v3l"])
-            # the map below is crazy fast compared to above loop
-            df["Evib1l_h"] = df_v1v2l2v3.index.map(Evib1_h_dict.get).values
-            df["Evib1l_a"] = df_v1v2l2v3.index.map(Evib1_a_dict.get).values
-            df["Evib2l_h"] = df_v1v2l2v3.index.map(Evib2_h_dict.get).values
-            df["Evib2l_a"] = df_v1v2l2v3.index.map(Evib2_a_dict.get).values
-            df["Evib3l_h"] = df_v1v2l2v3.index.map(Evib3_h_dict.get).values
-            df["Evib3l_a"] = df_v1v2l2v3.index.map(Evib3_a_dict.get).values
-            # TODO @dev # performance: try getting all 3 values at the same time?
-            # with:  Evib123_dict = dict(list(zip(energies.index, (energies.Evib1, energies.Evib2, energies.Evib3))))
+            if self.dataframe_type == "pandas":
+                # Add lower state energy
+                df_v1v2l2v3 = df.set_index(["v1l", "v2l", "l2l", "v3l"])
+                # the map below is crazy fast compared to above loop
+                df["Evib1l_h"] = df_v1v2l2v3.index.map(Evib1_h_dict.get).values
+                df["Evib1l_a"] = df_v1v2l2v3.index.map(Evib1_a_dict.get).values
+                df["Evib2l_h"] = df_v1v2l2v3.index.map(Evib2_h_dict.get).values
+                df["Evib2l_a"] = df_v1v2l2v3.index.map(Evib2_a_dict.get).values
+                df["Evib3l_h"] = df_v1v2l2v3.index.map(Evib3_h_dict.get).values
+                df["Evib3l_a"] = df_v1v2l2v3.index.map(Evib3_a_dict.get).values
+                # TODO @dev # performance: try getting all 3 values at the same time?
+                # with:  Evib123_dict = dict(list(zip(energies.index, (energies.Evib1, energies.Evib2, energies.Evib3))))
 
-            # Add upper state energy
-            df_v1v2l2v3 = df.set_index(["v1u", "v2u", "l2u", "v3u"])
-            df["Evib1u_h"] = df_v1v2l2v3.index.map(Evib1_h_dict.get).values
-            df["Evib1u_a"] = df_v1v2l2v3.index.map(Evib1_a_dict.get).values
-            df["Evib2u_h"] = df_v1v2l2v3.index.map(Evib2_h_dict.get).values
-            df["Evib2u_a"] = df_v1v2l2v3.index.map(Evib2_a_dict.get).values
-            df["Evib3u_h"] = df_v1v2l2v3.index.map(Evib3_h_dict.get).values
-            df["Evib3u_a"] = df_v1v2l2v3.index.map(Evib3_a_dict.get).values
+                # Add upper state energy
+                df_v1v2l2v3 = df.set_index(["v1u", "v2u", "l2u", "v3u"])
+                df["Evib1u_h"] = df_v1v2l2v3.index.map(Evib1_h_dict.get).values
+                df["Evib1u_a"] = df_v1v2l2v3.index.map(Evib1_a_dict.get).values
+                df["Evib2u_h"] = df_v1v2l2v3.index.map(Evib2_h_dict.get).values
+                df["Evib2u_a"] = df_v1v2l2v3.index.map(Evib2_a_dict.get).values
+                df["Evib3u_h"] = df_v1v2l2v3.index.map(Evib3_h_dict.get).values
+                df["Evib3u_a"] = df_v1v2l2v3.index.map(Evib3_a_dict.get).values
+            elif self.dataframe_type == "vaex":
+
+                def get_Evib1_h(v1, v2, l2, v3, evib1_h, iso_df):
+                    if iso_df == iso:
+                        return Evib1_h_dict.get(v1, v2, l2, v3)
+                    else:
+                        return evib1_h
+
+                def get_Evib1_a(v1, v2, l2, v3, evib1_a, iso_df):
+                    if iso_df == iso:
+                        return Evib1_a_dict.get(v1, v2, l2, v3)
+                    else:
+                        return evib1_a
+
+                def get_Evib2_h(v1, v2, l2, v3, evib2_h, iso_df):
+                    if iso_df == iso:
+                        return Evib2_h_dict.get(v1, v2, l2, v3)
+                    else:
+                        return evib2_h
+
+                def get_Evib2_a(v1, v2, l2, v3, evib2_a, iso_df):
+                    if iso_df == iso:
+                        return Evib2_a_dict.get(v1, v2, l2, v3)
+                    else:
+                        return evib2_a
+
+                def get_Evib3_h(v1, v2, l2, v3, evib3_h, iso_df):
+                    if iso_df == iso:
+                        return Evib3_h_dict.get(v1, v2, l2, v3)
+                    else:
+                        return evib3_h
+
+                def get_Evib3_a(v1, v2, l2, v3, evib3_a, iso_df):
+                    if iso_df == iso:
+                        return Evib3_a_dict.get(v1, v2, l2, v3)
+                    else:
+                        return evib3_a
+
+                # Add lower state energy
+                df["Evib1l_h"] = df.apply(
+                    get_Evib1_h, [df.v1, df.v2, df.l2, df.v3, df.Evib1l_h]
+                )
+                df["Evib1l_a"] = df.apply(
+                    get_Evib1_a, [df.v1, df.v2, df.l2, df.v3, df.Evib1l_a]
+                )
+                df["Evib2l_h"] = df.apply(
+                    get_Evib2_h, [df.v1, df.v2, df.l2, df.v3, df.Evib2l_h]
+                )
+                df["Evib2l_a"] = df.apply(
+                    get_Evib2_a, [df.v1, df.v2, df.l2, df.v3, df.Evib2l_a]
+                )
+                df["Evib3l_h"] = df.apply(
+                    get_Evib3_h, [df.v1, df.v2, df.l2, df.v3, df.Evib3l_h]
+                )
+                df["Evib3l_a"] = df.apply(
+                    get_Evib3_a, [df.v1, df.v2, df.l2, df.v3, df.Evib3l_a]
+                )
 
             return df.loc[
                 :,
@@ -1306,37 +1646,54 @@ class BaseFactory(DatabankLoader):
                 ],
             ]
 
-        # Slower than the version below:
-        df["Evib1l_h"] = np.nan
-        df["Evib1l_a"] = np.nan
-        df["Evib2l_h"] = np.nan
-        df["Evib2l_a"] = np.nan
-        df["Evib3l_h"] = np.nan
-        df["Evib3l_a"] = np.nan
-        df["Evib1u_h"] = np.nan
-        df["Evib1u_a"] = np.nan
-        df["Evib2u_h"] = np.nan
-        df["Evib2u_a"] = np.nan
-        df["Evib3u_h"] = np.nan
-        df["Evib3u_a"] = np.nan
-        for iso, idx in df.groupby("iso").indices.items():
-            df.loc[
-                idx,
-                [
-                    "Evib1l_h",
-                    "Evib1l_a",
-                    "Evib2l_h",
-                    "Evib2l_a",
-                    "Evib3l_h",
-                    "Evib3l_a",
-                    "Evib1u_h",
-                    "Evib1u_a",
-                    "Evib2u_h",
-                    "Evib2u_a",
-                    "Evib3u_h",
-                    "Evib3u_a",
-                ],
-            ] = get_Evib123_RADIS_cls5_1iso_ah(df.loc[idx], iso)
+        if self.dataframe_type == "pandas":
+            # Slower than the version below:
+            df["Evib1l_h"] = np.nan
+            df["Evib1l_a"] = np.nan
+            df["Evib2l_h"] = np.nan
+            df["Evib2l_a"] = np.nan
+            df["Evib3l_h"] = np.nan
+            df["Evib3l_a"] = np.nan
+            df["Evib1u_h"] = np.nan
+            df["Evib1u_a"] = np.nan
+            df["Evib2u_h"] = np.nan
+            df["Evib2u_a"] = np.nan
+            df["Evib3u_h"] = np.nan
+            df["Evib3u_a"] = np.nan
+            for iso, idx in df.groupby("iso").indices.items():
+                df.loc[
+                    idx,
+                    [
+                        "Evib1l_h",
+                        "Evib1l_a",
+                        "Evib2l_h",
+                        "Evib2l_a",
+                        "Evib3l_h",
+                        "Evib3l_a",
+                        "Evib1u_h",
+                        "Evib1u_a",
+                        "Evib2u_h",
+                        "Evib2u_a",
+                        "Evib3u_h",
+                        "Evib3u_a",
+                    ],
+                ] = get_Evib123_RADIS_cls5_1iso_ah(df.loc[idx], iso)
+        elif self.dataframe_type == "vaex":
+            df["Evib1l_h"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib1l_a"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib2l_h"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib2l_a"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib3l_h"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib3l_a"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib1u_h"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib1u_a"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib2u_h"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib2u_a"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib2u_h"] = vaex.vconstant(np.nan, df.length_unfiltered())
+            df["Evib2u_a"] = vaex.vconstant(np.nan, df.length_unfiltered())
+
+            for iso in list(df.iso.unique()):
+                get_Evib123_RADIS_cls5_1iso_ah(df, iso)
 
         # Add total vibrational energy too (doesnt cost much, and can plot populations in spectrum)
         df["Evibu_a"] = df.Evib1u_a + df.Evib2u_a + df.Evib3u_a
@@ -1365,7 +1722,7 @@ class BaseFactory(DatabankLoader):
             self.assert_no_nan(df, "Evib3l")
 
         self.profiler.stop(
-            "fetch_energy_7", "Fetched energies for all {0} transitions".format(len(df))
+            "fetch_energy_7", f"Fetched energies for all {len(df)} transitions"
         )
 
         return df
@@ -1390,13 +1747,19 @@ class BaseFactory(DatabankLoader):
         terms are numeric (improves performances)
         """
         if "branch" not in df:
-            raise KeyError(
-                f"`branch` not defined in database columns: ({list(df.columns)}). "
-                + "You can add it with `load_columns=['branch', ...]` or simply `load_columns='noneq'` / `load_columns='all'` in fetch_databank / load_databank()"
-            )
+            # If branch not defined but ju and jl are available, compute it
+            if "ju" in df and "jl" in df:
+                if self.verbose >= 2:
+                    print("Computing 'branch' column from ju and jl (ju - jl)")
+                df["branch"] = df.ju - df.jl
+            else:
+                raise KeyError(
+                    f"`branch` not defined in database columns: ({list(df.columns)}). "
+                    + "You can add it with `load_columns=['branch', ...]` or simply `load_columns='noneq'` / `load_columns='all'` in fetch_databank / load_databank()"
+                )
 
-        if df.dtypes["branch"] != np.int64:
-            raise DeprecationWarning(
+        if not np.issubdtype(df.dtypes["branch"], np.number):  # any type, float or int
+            raise ValueError(
                 "For performance purpose, numeric (-1, 0, 1) "
                 + "format for (P, Q, R) branch is now required. "
                 + "If using cache files, regenerate them?"
@@ -1408,13 +1771,21 @@ class BaseFactory(DatabankLoader):
         #        df.loc[df.branch==1,'ju'] += 1     # branch R
 
         #        # slightly less readable but ~ 20% faster than above:
-        dgb = df.groupby("branch")
-        df["ju"] = df.jl
-        for branch, idx in dgb.indices.items():
-            if branch == -1:  # 'P':
-                df.loc[idx, "ju"] -= 1
-            if branch == 1:  #'R':
-                df.loc[idx, "ju"] += 1
+
+        if self.dataframe_type == "pandas":
+            dgb = df.groupby("branch")
+            df["ju"] = df.jl
+            for branch, idx in dgb.indices.items():
+                if branch == -1:  # 'P':
+                    df.loc[idx, "ju"] -= 1
+                if branch == 1:  #'R':
+                    df.loc[idx, "ju"] += 1
+        elif self.dataframe_type == "vaex":
+
+            def fun(branch, j):
+                return j + branch
+
+            df["ju"] = df.apply(f=fun, arguments=[df.branch, df.jl])
 
         return None
 
@@ -1443,7 +1814,7 @@ class BaseFactory(DatabankLoader):
         """
 
         # Checks and loads Energy level database
-        if self.misc.load_energies == False:
+        if not self.input.isatom and self.misc.load_energies == False:
             self._init_rovibrational_energies(self.levels, self.params.levelsfmt)
             self.misc.load_energies = True
 
@@ -1453,88 +1824,117 @@ class BaseFactory(DatabankLoader):
         if len(df) == 0:
             return  # no lines
 
-        # Check spectroscopic parameters required for non-equilibrium (to identify lines)
-        for k in ["branch"]:
-            if k not in df:
-                error_details = ""
-                if "globu" in df:
-                    error_details = ". However, it looks like `globu` is defined. Maybe HITRAN-like database wasn't fully parsed? See radis.api.hitranapi.hit2df"
-                raise KeyError(
-                    f"`{k}` not defined in database ({list(df.columns)}). "
-                    + error_details
-                    + f"Make sure you properly load parameters required for non-LTE calculations by adding `load_columns=['{k}', ...]` or simply `load_columns='noneq'` in fetch_databank / load_databank()"
-                )
-
-        # Make sure database has pre-computed non equilibrium quantities
-
         # ... Make sure upper J' is calculated  (needed to compute populations)
         if not "ju" in df:
-            self._add_ju(df)
+            self._add_ju(
+                df
+            )  # doesn't actually work for Kurucz as no 'branch' column; not needed for now as 'ju' is already present
 
         # ... Make sure upper energy level is calculated (needed to compute populations)
         if not "Eu" in df:
             self._add_Eu(df)
 
-        # (Evib, Erot, etc.)
-        # This may be a bottleneck for a first calculation (has to calculate
-        # the nonequilibrium energies)
-        calc_Evib_harmonic_anharmonic = vib_distribution in ["treanor"]
-        if calc_Evib_harmonic_anharmonic:
-            if singleTvibmode:
-                required_columns = ["Evibl_a", "Evibl_h"]
-            else:
-                required_columns = [
-                    "Evib1l_a",
-                    "Evib1l_h",
-                    "Evib2l_a",
-                    "Evib2l_h",
-                    "Evib3l_a",
-                    "Evib3l_h",
-                ]
+        if self.input.isatom:
+            degeneracy_cols = ["gu", "gl"]
         else:
-            if singleTvibmode:
-                required_columns = ["Evibl"]
-            else:
-                required_columns = ["Evib1l", "Evib2l", "Evib3l"]
+            # Check spectroscopic parameters required for non-equilibrium (to identify lines)
+            for k in ["branch"]:
+                if k not in df:
+                    # If branch not defined but ju and jl are available, compute it
+                    if k == "branch" and "ju" in df and "jl" in df:
+                        if self.verbose >= 2:
+                            print("Computing 'branch' column from ju and jl (ju - jl)")
+                        df["branch"] = df.ju - df.jl
+                    else:
+                        error_details = ""
+                        if "globu" in df:
+                            error_details = ". However, it looks like `globu` is defined. Maybe HITRAN-like database wasn't fully parsed? See radis.api.hitranapi.hit2df"
+                        raise KeyError(
+                            f"`{k}` not defined in database ({list(df.columns)}). "
+                            + error_details
+                            + f"Make sure you properly load parameters required for non-LTE calculations by adding `load_columns=['{k}', ...]` or simply `load_columns='noneq'` in fetch_databank / load_databank()"
+                        )
 
-        if not all_in(required_columns, df):
-            if singleTvibmode:
-                self._add_EvibErot(
-                    df,
-                    calc_Evib_harmonic_anharmonic=calc_Evib_harmonic_anharmonic,
-                )
-            else:
-                self._add_Evib123Erot(
-                    df,
-                    calc_Evib_harmonic_anharmonic=calc_Evib_harmonic_anharmonic,
-                )
-            assert all_in(required_columns, df)
+            # Make sure database has pre-computed non equilibrium quantities
 
-        # ... Check no negative energies
-        tol = -1e-4  # tolerance for negative energies (in cm-1)
-        if not ((df.Erotu > tol).all() and (df.Erotl > tol).all()):
-            self.warn(
-                "There are negative rotational energies in the database",
-                "NegativeEnergiesWarning",
-            )
+            # (Evib, Erot, etc.)
+            # This may be a bottleneck for a first calculation (has to calculate
+            # the nonequilibrium energies)
+            calc_Evib_harmonic_anharmonic = vib_distribution in ["treanor"]
+            if calc_Evib_harmonic_anharmonic:
+                if singleTvibmode:
+                    required_columns = ["Evibl_a", "Evibl_h"]
+                else:
+                    required_columns = [
+                        "Evib1l_a",
+                        "Evib1l_h",
+                        "Evib2l_a",
+                        "Evib2l_h",
+                        "Evib3l_a",
+                        "Evib3l_h",
+                    ]
+            else:
+                if singleTvibmode:
+                    required_columns = ["Evibl"]
+                else:
+                    required_columns = ["Evib1l", "Evib2l", "Evib3l"]
+
+            if not all_in(required_columns, df):
+                if singleTvibmode:
+                    self._add_EvibErot(
+                        df,
+                        calc_Evib_harmonic_anharmonic=calc_Evib_harmonic_anharmonic,
+                    )
+                else:
+                    self._add_Evib123Erot(
+                        df,
+                        calc_Evib_harmonic_anharmonic=calc_Evib_harmonic_anharmonic,
+                    )
+                assert all_in(required_columns, df)
+
+            # ... Check no negative energies
+            tol = -1e-4  # tolerance for negative energies (in cm-1)
+            if self.dataframe_type == "pandas":
+                if not ((df.Erotu > tol).all() and (df.Erotl > tol).all()):
+                    self.warn(
+                        "There are negative rotational energies in the database",
+                        "NegativeEnergiesWarning",
+                    )
+            elif self.dataframe_type == "vaex":
+                if not (
+                    (df.Erotu > tol).sum() == len(df)
+                    and (df.Erotl > tol).sum() == len(df)
+                ):
+                    self.warn(
+                        "There are negative rotational energies in the database",
+                        "NegativeEnergiesWarning",
+                    )
+            degeneracy_cols = ["gju", "gjl", "gvibu", "gvibl", "gu", "gl"]
 
         # ... Make sure degeneracies are calculated
-        if not all_in(["gju", "gjl", "gvibu", "gvibl", "gu", "gl"], df):
+        if not all_in(degeneracy_cols, df):
             self._calc_degeneracies(df)
 
-        if not "Aul" in df:
+        if not "A" in df:
             self.calc_weighted_trans_moment()
             self.calc_einstein_coefficients()
 
         self.profiler.stop("check_non_eq_param", "Checked nonequilibrium parameters")
 
     def _calc_degeneracies(self, df):
-        """Calculate vibrational and rotational degeneracies.
+        """Calculate upper and lower state degeneracies; includes calculating vibrational and rotational degeneracies for molecules
 
         See Also
         --------
         :func:`~radis.db.degeneracies.gs`, :func:`~radis.db.degeneracies.gi`
         """
+        if self.input.isatom:
+            if not "gu" in df.columns:
+                df["gu"] = 2 * df.ju + 1
+            if not "gl" in df.columns:
+                df["gl"] = 2 * df.jl + 1
+            return
+
         from radis.db.degeneracies import gi, gs
 
         dbformat = self.params.dbformat
@@ -1559,29 +1959,54 @@ class BaseFactory(DatabankLoader):
         if "iso" in df:  # multiple isotopes in database
             id = df.attrs["id"]
             dgb = df.groupby(by=["iso"])
-            for (iso), idx in dgb.indices.items():
-                _gs = gs(id, iso)
-                if isinstance(_gs, tuple):
-                    # Molecules that have alternating degeneracy.
-                    if id not in [2]:  # CO2
-                        raise NotImplementedError
-                    # normally we should find whether the rovibrational level is symmetric
-                    # or asymmetric. Here we just assume it's symmetric, because for
-                    # symmetric isotopes such as CO2(626), CO2 asymmetric levels
-                    # dont exist (gs=0) and they should not be in the line database.
-                    _gs = _gs[0]
+            if self.dataframe_type == "pandas":
+                for (iso), idx in dgb.indices.items():
+                    _gs = gs(id, iso)
+                    if isinstance(_gs, tuple):
+                        # Molecules that have alternating degeneracy.
+                        if id not in [2]:  # CO2
+                            raise NotImplementedError
+                        # normally we should find whether the rovibrational level is symmetric
+                        # or asymmetric. Here we just assume it's symmetric, because for
+                        # symmetric isotopes such as CO2(626), CO2 asymmetric levels
+                        # dont exist (gs=0) and they should not be in the line database.
+                        _gs = _gs[0]
 
-                dg = df.loc[idx]
-                _gi = gi(id, iso)
-                df.loc[idx, "grotu"] = dg.gju * _gs * _gi
-                df.loc[idx, "grotl"] = dg.gjl * _gs * _gi
+                    dg = df.loc[idx]
+                    _gi = gi(id, iso)
+                    df.loc[idx, "grotu"] = dg.gju * _gs * _gi
+                    df.loc[idx, "grotl"] = dg.gjl * _gs * _gi
 
-                if radis.config["DEBUG_MODE"]:
-                    assert (df.loc[idx, "iso"] == iso).all()
+                    if radis.config["DEBUG_MODE"]:
+                        assert (df.loc[idx, "iso"] == iso).all()
+            elif self.dataframe_type == "vaex":
+
+                _gs_dic = {}
+                _gi_dic = {}
+
+                for iso in list(df.iso.unique()):
+                    _gs = gs(id, iso)
+                    if isinstance(_gs, tuple):
+                        # Molecules that have alternating degeneracy.
+                        if id not in [2]:  # CO2
+                            raise NotImplementedError
+                        # normally we should find whether the rovibrational level is symmetric
+                        # or asymmetric. Here we just assume it's symmetric, because for
+                        # symmetric isotopes such as CO2(626), CO2 asymmetric levels
+                        # dont exist (gs=0) and they should not be in the line database.
+                        _gs = _gs[0]
+                    _gs_dic[iso] = _gs
+                    _gi_dic[iso] = _gi = gi(id, iso)
+
+                def grot(gj, iso):
+                    return gj * _gs_dic[iso] * _gi_dic[iso]
+
+                df["grotu"] = df.apply(f=grot, arguments=[df.gju, df.iso])
+                df["grotl"] = df.apply(f=grot, arguments=[df.gjl, df.iso])
 
         else:
             id = df.attrs["id"]
-            isotope = df.attrs["iso"]
+            isotope = int(self.input.isotope)
             _gs = gs(id, isotope)
             if isinstance(_gs, tuple):
                 # Molecules that have alternating degeneracy.
@@ -1595,17 +2020,23 @@ class BaseFactory(DatabankLoader):
 
             dg = df
             _gi = gi(id, isotope)
-            df.loc[:, "grotu"] = dg.gju * _gs * _gi
-            df.loc[:, "grotl"] = dg.gjl * _gs * _gi
+            if self.dataframe_type == "pandas":
+                df.loc[:, "grotu"] = dg.gju * _gs * _gi
+                df.loc[:, "grotl"] = dg.gjl * _gs * _gi
+            elif self.dataframe_type == "vaex":
+                df["grotu"] = dg.gju * _gs * _gi
+                df["grotl"] = dg.gjl * _gs * _gi
 
         # %%
 
         if dbformat in [
             "hitran",
             "hitemp",
+            "geisa",
             "hitemp-radisdb",
             "cdsd-hitemp",
             "cdsd-4000",
+            "exomol-radisdb",  # Add ExoMol format
         ]:
             # In HITRAN, AFAIK all molecules have a complete assignment of rovibrational
             # levels hence gvib=1 for all vibrational levels.
@@ -1613,11 +2044,18 @@ class BaseFactory(DatabankLoader):
             # Complete rovibrational assignment would not be True, for instance, for
             # bending levels of CO2 if all levels are considered degenerated
             # (with a v2+1 degeneracy)
-            df["gvibu"] = 1
-            df["gvibl"] = 1
+            #
+            # For ExoMol: gvibu and gvibl may already be set by _add_EvibErot
+            if "gvibu" not in df or "gvibl" not in df:
+                if self.dataframe_type == "pandas":
+                    df["gvibu"] = 1
+                    df["gvibl"] = 1
+                elif self.dataframe_type == "vaex":
+                    df["gvibu"] = vaex.vconstant(1, length=df.length_unfiltered())
+                    df["gvibl"] = vaex.vconstant(1, length=df.length_unfiltered())
         else:
             raise NotImplementedError(
-                "vibrational degeneracy assignation for dbformat={0}".format(dbformat)
+                f"vibrational degeneracy assignation for dbformat={dbformat}"
             )
 
         # Total
@@ -1627,15 +2065,26 @@ class BaseFactory(DatabankLoader):
         # Check consistency if "gp" already existed
         # https://github.com/radis/radis/pull/514#issuecomment-1229463074
         if "gp" in df:
-            if (df["gp"] == df["gu"]).all():
-                self.warn(
-                    "'gu' was recomputed although 'gp' already in DataFrame. All values are equal",
-                    "PerformanceWarning",
-                )
-            else:
-                raise ValueError(
-                    "'gu' was recomputed although 'gp' already in DataFrame. Values are not equal ! Check calculations"
-                )
+            if self.dataframe_type == "pandas":
+                if (df["gp"] == df["gu"]).all():
+                    self.warn(
+                        "'gu' was recomputed although 'gp' already in DataFrame. All values are equal",
+                        "PerformanceWarning",
+                    )
+                else:
+                    raise ValueError(
+                        "'gu' was recomputed although 'gp' already in DataFrame. Values are not equal ! Check calculations"
+                    )
+            elif self.dataframe_type == "vaex":
+                print("hello")
+                # if (df["gp"] == df["gu"]).sum() == len(df):
+                #     self.warn(
+                #         "'gu' was recomputed although 'gp' already in DataFrame. All values are equal",
+                #     )
+                # else:
+                #     raise ValueError(
+                #         "'gu' was recomputed although 'gp' already in DataFrame. Values are not equal ! Check calculations"
+                #     )
 
         return None  # dataframe updated directly
 
@@ -1698,7 +2147,7 @@ class BaseFactory(DatabankLoader):
 
         if "id" in df.columns:
             raise NotImplementedError(
-                "'id' still in DataFrame columsn. Is there more than 1 molecule ?"
+                "'id' still in DataFrame columns. Is there more than 1 molecule ?"
             )
         if "id" in df.attrs:
             molecule = df.attrs["id"]
@@ -1709,11 +2158,19 @@ class BaseFactory(DatabankLoader):
             iso_set = df.iso.unique()
             molar_mass_dict = {}
             for iso in iso_set:
-                molar_mass_dict[iso] = molpar.get(molecule, iso, "mol_mass")
+                if self.input.isatom:
+                    molar_mass_dict[iso] = (
+                        iso or get_element_symbol(molecule).mass
+                    )  # if isotope number is given then use it, otherwise resort to standard atomic weight
+                else:
+                    molar_mass_dict[iso] = molpar.get(molecule, iso, "mol_mass")
             molar_mass = df["iso"].map(molar_mass_dict)
         else:
             iso = df.attrs["iso"]
-            molar_mass = molpar.get(molecule, iso, "mol_mass")
+            if self.input.isatom:
+                molar_mass = iso or get_element_symbol(molecule).mass
+            else:
+                molar_mass = molpar.get(molecule, iso, "mol_mass")
 
         return molar_mass
 
@@ -1731,7 +2188,7 @@ class BaseFactory(DatabankLoader):
         References
         ----------
         Weighted transition-moment squared :math:`R_s^2` from linestrength :math:`S_0`
-        at temperature :math:`T_ref`, derived from Eq.(A5) in [Rothman-1998]_
+        at temperature :math:`T_{ref}`, derived from Eq.(A5) in [Rothman-1998]_
 
         .. math:
             R_s^2=10^{+36}\\frac{3h c}{8{\\pi}^3} \\frac{1}{n_u} \\frac{1}{\\frac{I_a g_l}{Q_{ref}} \\operatorname{exp}\\left(\\frac{-E_l}{T_{ref}}\\right)} \\frac{1}{1-\\operatorname{exp}\\left(\\frac{-n_u}{T_{ref}}\\right)} S_0
@@ -1743,7 +2200,10 @@ class BaseFactory(DatabankLoader):
         self.profiler.start("calc_weight_trans", 2)
 
         # get abundance
-        abundance = self.get_lines_abundance(df)
+        if self.input.isatom:
+            abundance = 1
+        else:
+            abundance = self.get_lines_abundance(df)
         if not self.molparam.terrestrial_abundances:
             raise NotImplementedError(
                 "Formula not corrected for non-terrestrial isotopic abundances"
@@ -1773,99 +2233,20 @@ class BaseFactory(DatabankLoader):
 
         return
 
-    def calc_reference_linestrength(self):
-        """Calculate reference linestrength from Einstein coefficients"""
-
-        df = self.df0
-        Tref = self.input.Tref
-
-        if self.profiler:
-            self.profiler.start("calc_ref_linestrength", 2)
-
-        if "id" in df:
-            id_set = df.id.unique()
-            if len(id_set) > 1:
-                raise NotImplementedError("> 1 molecules in same DataFrame")
-            else:
-                self.warn(
-                    "There shouldn't be a Column 'id' with a unique value",
-                    "PerformanceWarning",
-                )
-            df.attrs["id"] = int(id_set)
-        molecule = get_molecule(df.attrs["id"])
-
-        if not "iso" in df:
-
-            # Shortcut if only 1 isotope. We attribute molar_mass & abundance
-            # as attributes of the line database, instead of columns. Much
-            # faster!
-
-            state = self.input.state
-            parsum = self.get_partition_function_calculator(
-                molecule, df.attrs["iso"], state
-            )  # partition function
-            df.attrs["Qref"] = parsum.at(
-                Tref, update_populations=False
-            )  # stored as attribute, not column
-            assert "Qref" not in df.columns
-            Qref = df.attrs["Qref"]
-
-        else:
-            iso_set = df.iso.unique()
-            if len(iso_set) == 1:
-                self.warn(
-                    "There shouldn't be a Column 'iso' with a unique value",
-                    "PerformanceWarning",
-                )
-
-            # normal method
-            # still much faster than the groupby().apply() method (see radis<=0.9.19)
-            # (tested + see https://stackoverflow.com/questions/44954514/efficient-way-to-conditionally-populate-elements-in-a-pandas-groupby-object-pos)
-
-            Qref_dict = {}
-
-            dgb = df.groupby(by=["iso"])
-            for (iso), idx in dgb.indices.items():
-                state = self.input.state
-                parsum = self.get_partition_function_calculator(
-                    molecule, iso, state
-                )  # partition function
-                Qref_dict[iso] = parsum.at(Tref, update_populations=False)
-                # ... note: do not update the populations here, so populations in the
-                # ... energy level list correspond to the one calculated for T and not Tref
-
-                if radis.config["DEBUG_MODE"]:
-                    if "id" in df:
-                        assert (df.loc[idx, "id"] == id).all()
-                    assert (df.loc[idx, "iso"] == iso).all()
-
-            Qref = df["iso"].map(Qref_dict)
-        # NOTE: This S0 is not the same as the one calculated by calc_S0()!!!
-        # The difference is that this one is multiplied by the fractional population of transition's levels
-        # TO-DO: Resolve this ambiguity
-        S0 = linestrength_from_Einstein(
-            A=df.A, gu=df.gu, El=df.El, Ia=df.Ia, nu=df.wav, Q=Qref, T=Tref
-        )
-
-        if self.profiler:
-            self.profiler.stop(
-                "calc_ref_linestrength", "Calculated reference linestrength"
-            )
-
-        return S0
-
     def calc_einstein_coefficients(self):
-        """Calculate :math:`A_{ul}`, :math:`B_{lu}`, :math:`B_{ul}` Einstein coefficients from weighted
+        """Calculate :math:`A (= A_{ul})`, :math:`B_{lu}`, :math:`B_{ul}` Einstein coefficients from weighted
         transition moments squared :math:`R_s^2`.
 
         Returns
         -------
-        None: ``self.df0`` is updated directly with new columns ``Aul``, ``Blu``, ``Bul``
+        None: ``self.df0`` is updated directly with new columns ``A``, ``Blu``, ``Bul``
 
-        Notes
-        -----
-        Einstein A coefficient already in database under df0.A
-        Difference between df0.A and df0.Aul < 0.5%
+
+        .. note::
+            Einstein A coefficient already in the HITRAN database.
+            In the HITRAN database, the maximum difference betweeen the tabulated
+            and the recalculated values of A was 0.053% for CO2 and 0.099%, see
+            https://github.com/radis/radis/issues/665
 
         References
         ----------
@@ -1882,7 +2263,7 @@ class BaseFactory(DatabankLoader):
         Einstein spontaneous emission coefficient (in :math:`s^{-1}`)
 
         .. math::
-            A_{ul}=10^{-36}\\cdot\\frac{\\frac{64{\\pi}^4}{3h} {\\nu}^3 gl}{gu} R_s^2
+            A = A_{ul}=10^{-36}\\cdot\\frac{\\frac{64{\\pi}^4}{3h} {\\nu}^3 gl}{gu} R_s^2
 
         See (Eqs.(A7), (A8), (A9) in [Rothman-1998]_)
 
@@ -1901,12 +2282,15 @@ class BaseFactory(DatabankLoader):
         nu = df.wav
         h = h_CGS  # erg.s
 
-        # Calculate coefficients
+        #### Calculate coefficients ####
+        # As of July 2024, the second Einstein coefficients are not used elsewhere
         df["Blu"] = 8 * pi**3 / (3 * h**2) * Rs2 * 1e-36 * 1e7  # cm3/(J.s^2)
         df["Bul"] = (
             8 * pi**3 / (3 * h**2) * (gl / gu) * Rs2 * 1e-36 * 1e7
         )  # cm3/(J.s^2)
-        df["Aul"] = 64 * pi**4 / (3 * h) * nu**3 * gl / gu * Rs2 * 1e-36  # s-1
+
+        # Up to version 0.15, df['A'] was called df['Aul']
+        df["A"] = 64 * pi**4 / (3 * h) * nu**3 * gl / gu * Rs2 * 1e-36  # s-1
 
         return None  # dataframe updated directly
 
@@ -1949,9 +2333,15 @@ class BaseFactory(DatabankLoader):
         df = self.df1
 
         # Calculate
-        air_pressure = self.input.pressure_mbar / 1013.25  # convert from mbar to atm
+        air_pressure = self.input.pressure / 1.01325  # convert from bar to atm
 
-        if "Pshft" in df.columns:
+        if self.input.isatom:
+            if "shft" in df.columns:
+                df["shiftwav"] = df.wav - df["shft"]
+            else:
+                self.warn("wavenumber shift not given in database: assumed 0 shift")
+                df["shiftwav"] = df.wav
+        elif "Pshft" in df.columns:
             df["shiftwav"] = df.wav + (df.Pshft * air_pressure)
         else:
             self.warn(
@@ -1961,22 +2351,28 @@ class BaseFactory(DatabankLoader):
             df["shiftwav"] = df.wav
 
         # Sorted lines is needed for sparse wavenumber range algorithm.
-        df.sort_values("shiftwav", inplace=True)
+        if self.dataframe_type == "pandas":
+            df.sort_values("shiftwav", kind="mergesort", inplace=True)
+        elif self.dataframe_type == "vaex":
+            attrs = df.attrs
+            self.df1 = df.sort("shiftwav")
+            self.df1.attrs = attrs
 
         self.profiler.stop("calc_lineshift", "Calculated lineshift")
 
         return
 
-    def calc_S0(self):
+    def calc_S0(self, df):
         """Calculate the unscaled intensity from the tabulated Einstein coefficient.
 
         Parameters
         ----------
-        None
+        df: DataFrame
+            The DataFrame to which the ``S0`` column is to be added
 
         Returns
         -------
-        None: ``self.df0`` is updated directly with new column ``S0``
+        None: ``df`` is updated directly with new column ``S0``
 
         References
         ----------
@@ -1986,10 +2382,10 @@ class BaseFactory(DatabankLoader):
 
         Notes
         -----
-        Currently this value is only used in GPU calculations.
+        Currently this value is used in GPU calculations.
         It is one of the columns that is transferred to the GPU
         memory. The idea behind S0 is that it is scaled with all
-        variabled that do not change during iterations as to
+        variables that do not change during iterations as to
         minimize calculations.
 
         Units: cm-1/(molecules/cm-2
@@ -1999,11 +2395,7 @@ class BaseFactory(DatabankLoader):
 
         """
 
-        from radis.phys.constants import c  # m.s-1
-
-        c_cm = c * 100  # cm.s-1
-
-        df0 = self.df0
+        df0 = df
 
         if len(df0) == 0:
             return  # no lines
@@ -2012,7 +2404,7 @@ class BaseFactory(DatabankLoader):
 
         try:
             gp = df0["gp"]
-        except (KeyError):
+        except KeyError:
 
             if not "gu" in df0:
                 if not "ju" in df0:
@@ -2022,13 +2414,18 @@ class BaseFactory(DatabankLoader):
 
         A = df0["A"]
         wav = df0["wav"]
-        Ia = self.get_lines_abundance(df0)
+        if self.input.isatom:
+            Ia = 1
+        else:
+            Ia = self.get_lines_abundance(df0)
 
-        S0 = Ia * gp * A / (8 * pi * c_cm * wav**2)
+        S0 = (
+            Ia * gp * A / (8 * pi * c_CGS * wav**2)
+        )  # without the temperature-dependent term (the fractional population of transition's levels)
 
         df0["S0"] = S0  # [cm-1/(molecules/cm-2)]
 
-        assert "S0" in self.df0
+        assert "S0" in df0
 
         self.profiler.stop("scaled_S0", "Scaled equilibrium linestrength")
 
@@ -2056,7 +2453,7 @@ class BaseFactory(DatabankLoader):
             else:
                 self.warn(
                     "Error with tabulated partition function"
-                    + "({0}). Using calculated one instead".format(err.args[0]),
+                    + f"({err.args[0]}). Using calculated one instead",
                     "OutOfBoundWarning",
                 )
             Q = parsum.at(T)
@@ -2081,46 +2478,54 @@ class BaseFactory(DatabankLoader):
         --------
         :py:meth:`~radis.lbl.base.BaseFactory.Qgas_Qref_ratio`
         """
-
-        if "id" in df1.columns:
-            id_set = df1.id.unique()
-            if len(id_set) > 1:
-                raise NotImplementedError(">1 molecule.")
+        if self.input.isatom:
+            if self.input.pfsource.casefold() == "kurucz":
+                Q = self.parsum.at(Tgas, self.input.potential_lowering)
             else:
-                self.warn(
-                    "There shouldn't be a Column 'id' with a unique value",
-                    "PerformanceWarning",
-                )
-                df1.attrs["id"] = int(id_set)
-
-        if "molecule" in df1.attrs:
-            molecule = df1.attrs["molecule"]  # used for ExoMol, which has no HITRAN-id
+                Q = self.parsum.at(Tgas)
+            return Q
         else:
-            molecule = get_molecule(df1.attrs["id"])
-        state = self.input.state
+            if "id" in df1.columns:
+                id_set = df1.id.unique()
+                if len(id_set) > 1:
+                    raise NotImplementedError(">1 molecule.")
+                else:
+                    self.warn(
+                        "There shouldn't be a Column 'id' with a unique value",
+                        "PerformanceWarning",
+                    )
+                    df1.attrs["id"] = int(id_set)
 
-        if "iso" in df1:
-            iso_set = df1.iso.unique()
-            if len(iso_set) == 1:
-                self.warn(
-                    "There shouldn't be a Column 'iso' with a unique value",
-                    "PerformanceWarning",
-                )
-                iso = int(iso_set)
+            if "molecule" in df1.attrs:
+                molecule = df1.attrs[
+                    "molecule"
+                ]  # used for ExoMol and others, which have no HITRAN-id
+            else:
+                molecule = get_molecule(df1.attrs["id"])
+            state = self.input.state
+
+            if "iso" in df1:
+                iso_set = df1.iso.unique()
+                if len(iso_set) == 1:
+                    self.warn(
+                        "There shouldn't be a Column 'iso' with a unique value",
+                        "PerformanceWarning",
+                    )
+                    iso = int(iso_set)
+                    Q = self._calc_Q(molecule, iso, state, Tgas)
+                    df1.attrs["Q"] = Q
+                    return Q
+                else:
+                    Qgas_dict = {}
+                    for iso in iso_set:
+                        Qgas_dict[iso] = self._calc_Q(molecule, iso, state, Tgas)
+                    return df1["iso"].map(Qgas_dict)
+
+            else:  # "iso" not in df:
+                iso = df1.attrs["iso"]
                 Q = self._calc_Q(molecule, iso, state, Tgas)
                 df1.attrs["Q"] = Q
                 return Q
-            else:
-                Qgas_dict = {}
-                for iso in iso_set:
-                    Qgas_dict[iso] = self._calc_Q(molecule, iso, state, Tgas)
-                return df1["iso"].map(Qgas_dict)
-
-        else:  # "iso" not in df:
-            iso = df1.attrs["iso"]
-            Q = self._calc_Q(molecule, iso, state, Tgas)
-            df1.attrs["Q"] = Q
-            return Q
 
     def Qref_Qgas_ratio(self, df1, Tgas, Tref):
         """Calculate Qref/Qgas at temperature ``Tgas``, ``Tref``, for all lines
@@ -2144,7 +2549,9 @@ class BaseFactory(DatabankLoader):
                 df1.attrs["id"] = int(id_set)
 
         if "molecule" in df1.attrs:
-            molecule = df1.attrs["molecule"]  # used for ExoMol, which has no HITRAN-id
+            molecule = df1.attrs[
+                "molecule"
+            ]  # used for ExoMol and others, which has no HITRAN-id
         else:
             molecule = get_molecule(df1.attrs["id"])
         state = self.input.state
@@ -2221,6 +2628,7 @@ class BaseFactory(DatabankLoader):
 
         Tref = self.input.Tref
         df1 = self.df1
+        df1.attrs = self.df1.attrs
 
         if len(df1) == 0:
             return  # no lines
@@ -2232,7 +2640,7 @@ class BaseFactory(DatabankLoader):
         # %% Calculate line strength at desired temperature
         # -------------------------------------------------
 
-        if self.molparam.terrestrial_abundances:
+        if self.molparam.terrestrial_abundances and "int" in df1.columns:
 
             # This calculation is based on equation (A11) in Rothman 1998: "JQSRT, vol.
             # 60, No. 5, pp. 665-710"
@@ -2242,7 +2650,7 @@ class BaseFactory(DatabankLoader):
                 df1.int
                 * self.Qref_Qgas_ratio(df1, Tgas, Tref)
                 *
-                # ratio of Boltzman populations
+                # ratio of Boltzmann populations
                 exp(-hc_k * df1.El * (1 / Tgas - 1 / Tref))
                 *
                 # effect of stimulated emission
@@ -2259,7 +2667,10 @@ class BaseFactory(DatabankLoader):
                     self._add_ju(df1)
                 self._calc_degeneracies(df1)
 
-            Ia = self.get_lines_abundance(df1)
+            if self.input.isatom:
+                Ia = 1
+            else:
+                Ia = self.get_lines_abundance(df1)
             df1["S"] = linestrength_from_Einstein(
                 df1.A, df1.gu, df1.El, Ia, df1.wav, self.Qgas(df1, Tgas), Tgas
             )
@@ -2336,8 +2747,23 @@ class BaseFactory(DatabankLoader):
 
         return
 
-    def Qneq(self, df, Tvib, Trot, vib_distribution, rot_distribution, overpopulation):
+    def Qneq(
+        self,
+        df,
+        Tvib,
+        Trot,
+        vib_distribution,
+        rot_distribution,
+        overpopulation,
+        Telec=None,
+    ):
         """Nonequilibrium partition function
+
+        Parameters
+        ----------
+        Telec : float, optional
+            Electronic temperature (K). If provided and energy levels have Te,
+            includes exp(-Te/Telec) in the partition function calculation.
 
         Returns
         -------
@@ -2371,6 +2797,7 @@ class BaseFactory(DatabankLoader):
                     Q_dict[iso] = parsum.at_noneq(
                         Tvib,
                         Trot,
+                        Telec=Telec,
                         vib_distribution=vib_distribution,
                         rot_distribution=rot_distribution,
                         overpopulation=overpopulation,
@@ -2394,6 +2821,7 @@ class BaseFactory(DatabankLoader):
                 Q = parsum.at_noneq(
                     Tvib,
                     Trot,
+                    Telec=Telec,
                     vib_distribution=vib_distribution,
                     rot_distribution=rot_distribution,
                     overpopulation=overpopulation,
@@ -2442,54 +2870,116 @@ class BaseFactory(DatabankLoader):
                     "PerformanceWarning",
                 )
 
-            dgb = df.groupby(by=["iso"])
-            for (iso), idx in dgb.indices.items():
+            if self.dataframe_type == "pandas":
+                dgb = df.groupby(by=["iso"])
+                for (iso), idx in dgb.indices.items():
 
-                # Get partition function for all lines
-                parsum = self.get_partition_function_calculator(molecule, iso, state)
-
-                if is_float(Tvib):
-                    Q, Qvib, dfQrot = parsum.at_noneq(
-                        Tvib,
-                        Trot,
-                        vib_distribution=vib_distribution,
-                        rot_distribution=rot_distribution,
-                        overpopulation=overpopulation,
-                        returnQvibQrot=True,
-                        update_populations=self.misc.export_populations,
-                    )
-                else:
-                    raise NotImplementedError(
-                        "Cannot return detail of Qvib, Qrot for 3-Tvib mode"
+                    # Get partition function for all lines
+                    parsum = self.get_partition_function_calculator(
+                        molecule, iso, state
                     )
 
-                # ... make sure PartitionFunction above is calculated with the same
-                # ... temperatures, rovibrational distributions and overpopulations
-                # ... as the populations of active levels (somewhere below)
-                df.loc[idx, "Qvib"] = Qvib
-                df.loc[idx, "Q"] = Q
+                    if is_float(Tvib):
+                        Q, Qvib, dfQrot = parsum.at_noneq(
+                            Tvib,
+                            Trot,
+                            vib_distribution=vib_distribution,
+                            rot_distribution=rot_distribution,
+                            overpopulation=overpopulation,
+                            returnQvibQrot=True,
+                            update_populations=self.misc.export_populations,
+                        )
+                    else:
+                        raise NotImplementedError(
+                            "Cannot return detail of Qvib, Qrot for 3-Tvib mode"
+                        )
 
-                # reindexing to get a direct access to Qrot database
-                # create the lookup dictionary
-                # dfQrot index is already 'viblvl'
-                dfQrot_dict = dict(list(zip(dfQrot.index, dfQrot.Qrot)))
+                    # ... make sure PartitionFunction above is calculated with the same
+                    # ... temperatures, rovibrational distributions and overpopulations
+                    # ... as the populations of active levels (somewhere below)
+                    # print(df.columns)
+                    df.loc[idx, "Qvib"] = Qvib
+                    df.loc[idx, "Q"] = Q
 
-                dg = df.loc[idx]
+                    # reindexing to get a direct access to Qrot database
+                    # create the lookup dictionary
+                    # dfQrot index is already 'viblvl'
+                    dfQrot_dict = dict(list(zip(dfQrot.index, dfQrot.Qrot)))
+
+                    dg = df.loc[idx]
+
+                    # Add lower state Qrot
+                    dg_sorted = dg.set_index(["viblvl_l"], inplace=False)
+                    df.loc[idx, "Qrotl"] = dg_sorted.index.map(dfQrot_dict.get).values
+                    # Add upper state energy
+                    dg_sorted = dg.set_index(["viblvl_u"], inplace=False)
+                    df.loc[idx, "Qrotu"] = dg_sorted.index.map(dfQrot_dict.get).values
+
+                    if radis.config["DEBUG_MODE"]:
+                        assert (df.loc[idx, "iso"] == iso).all()
+            elif self.dataframe_type == "vaex":
+                df["Qvib"] = vaex.vconstant(np.nan, df.length_unfiltered())
+                df["Q"] = vaex.vconstant(np.nan, df.length_unfiltered())
+
+                Q_dict = {}
+                Qvib_dict = {}
+                dfQrot_dict = {}
+                for iso in iso_set:
+                    # Get partition function for all lines
+                    parsum = self.get_partition_function_calculator(
+                        molecule, iso, state
+                    )
+
+                    if is_float(Tvib):
+                        Q_dict[iso], Qvib_dict[iso], dfQrot = parsum.at_noneq(
+                            Tvib,
+                            Trot,
+                            vib_distribution=vib_distribution,
+                            rot_distribution=rot_distribution,
+                            overpopulation=overpopulation,
+                            returnQvibQrot=True,
+                            update_populations=self.misc.export_populations,
+                        )
+                    else:
+                        raise NotImplementedError(
+                            "Cannot return detail of Qvib, Qrot for 3-Tvib mode"
+                        )
+                    # reindexing to get a direct access to Qrot database
+                    # create the lookup dictionary
+                    # dfQrot index is already 'viblvl'
+                    dfQrot_dict[iso] = dict(list(zip(dfQrot.index, dfQrot.Qrot)))
+
+                def update_Qvib(iso):
+                    return Qvib_dict[iso]
+
+                def update_Q(iso):
+                    return Q_dict[iso]
+
+                df["Qvib"] = df.apply(update_Qvib, arguments=[df.iso])
+                df["Q"] = df.apply(update_Q, arguments=[df.iso])
+
+                # # Add lower state Qrot
+                # dg_sorted = dg.set_index(["viblvl_l"], inplace=False)
+                # df.loc[idx, "Qrotl"] = dg_sorted.index.map(dfQrot_dict.get).values
+                # # Add upper state energy
+                # dg_sorted = dg.set_index(["viblvl_u"], inplace=False)
+                # df.loc[idx, "Qrotu"] = dg_sorted.index.map(dfQrot_dict.get).values
+                def update_Qrot(viblvl, iso):
+                    return dfQrot_dict[iso].get(viblvl)
+                    # if iso_df == iso:
+                    #     return dfQrot_dict.get(val)
+                    # else:
+                    #     return val
 
                 # Add lower state Qrot
-                dg_sorted = dg.set_index(["viblvl_l"], inplace=False)
-                df.loc[idx, "Qrotl"] = dg_sorted.index.map(dfQrot_dict.get).values
+                df["Qrotl"] = df.apply(update_Qrot, arguments=[df.viblvl_l, df.iso])
                 # Add upper state energy
-                dg_sorted = dg.set_index(["viblvl_u"], inplace=False)
-                df.loc[idx, "Qrotu"] = dg_sorted.index.map(dfQrot_dict.get).values
-
-                if radis.config["DEBUG_MODE"]:
-                    assert (df.loc[idx, "iso"] == iso).all()
+                df["Qrotu"] = df.apply(update_Qrot, arguments=[df.viblvl_u, df.iso])
 
             Q, Qvib, Qrotu, Qrotl = df.Q, df.Qvib, df.Qrotu, df.Qrotl
 
         else:
-            iso = df.attrs["iso"]
+            iso = int(self.input.isotope)
 
             parsum = self.get_partition_function_calculator(molecule, iso, state)
 
@@ -2521,47 +3011,364 @@ class BaseFactory(DatabankLoader):
             # dfQrot index is already 'viblvl'
             dfQrot_dict = dict(list(zip(dfQrot.index, dfQrot.Qrot)))
 
-            dg = df.loc[:]
+            if self.dataframe_type == "pandas":
+                dg = df.loc[:]
 
-            # Add lower state Qrot
-            dg_sorted = dg.set_index(["viblvl_l"], inplace=False)
-            df.loc[:, "Qrotl"] = dg_sorted.index.map(dfQrot_dict.get).values
-            # Add upper state energy
-            dg_sorted = dg.set_index(["viblvl_u"], inplace=False)
-            df.loc[:, "Qrotu"] = dg_sorted.index.map(dfQrot_dict.get).values
+                # Add lower state Qrot
+                dg_sorted = dg.set_index(["viblvl_l"], inplace=False)
+                df.loc[:, "Qrotl"] = dg_sorted.index.map(dfQrot_dict.get).values
+                # Add upper state energy
+                dg_sorted = dg.set_index(["viblvl_u"], inplace=False)
+                df.loc[:, "Qrotu"] = dg_sorted.index.map(dfQrot_dict.get).values
+            elif self.dataframe_type == "vaex":
+                dg = df
+                # Add lower state Qrot
+                df["Qrotl"] = df["viblvl_l"].apply(lambda x: dfQrot_dict.get(x))
+                # Add upper state energy
+                df["Qrotu"] = df["viblvl_u"].apply(lambda x: dfQrot_dict.get(x))
 
             Q, Qvib, Qrotu, Qrotl = Q, Qvib, df.Qrotu, df.Qrotl
 
         self.profiler.stop("part_function", "partition functions")
         return Q, Qvib, Qrotu, Qrotl
 
+    def _calc_electronic_partition_function(self, Telec, molecule_data):
+        """Calculate electronic partition function
+
+        Parameters
+        ----------
+        Telec : float
+            Electronic temperature in K
+        molecule_data : dict
+            Molecule database entry containing 'electronic_states' key
+
+        Returns
+        -------
+        Qelec : float
+            Electronic partition function
+        """
+        from numpy import exp
+
+        from radis.phys.constants import hc_k
+
+        if "electronic_states" not in molecule_data:
+            return 1.0  # No electronic structure info, assume Qelec = 1
+
+        Qelec = 0.0
+        for state_name, state_info in molecule_data["electronic_states"].items():
+            Te = state_info["Te_cm-1"]
+            ge = state_info["g_e"]
+            Qelec += ge * exp(-Te * hc_k / Telec)
+
+        return Qelec
+
+    def _compute_electronic_populations(self, df, Telec, Trot):
+        """Compute electronic Boltzmann factors and partition function.
+
+        Parameters
+        ----------
+        df : DataFrame
+        Telec : float or None
+        Trot : float
+
+        Returns
+        -------
+        boltz_elec_u, boltz_elec_l : Series or float
+            exp(-Te_u * hc_k / Telec) per transition, or 1.0
+        Qelec : float
+            Electronic partition function, or 1.0
+        Telec : float or None
+            Resolved electronic temperature (may be defaulted to Trot)
+        """
+        from numpy import exp
+
+        from radis.phys.constants import hc_k
+
+        has_electronic_states = False
+        if "exomol_electronic_states" in df.attrs:
+            for state_info in df.attrs["exomol_electronic_states"].values():
+                if state_info.get("Te", 0) > 0:
+                    has_electronic_states = True
+                    break
+
+        if Telec is None and has_electronic_states:
+            Telec = Trot
+            if self.verbose >= 1:
+                import warnings
+
+                warnings.warn(
+                    f"Molecule has multiple electronic states but Telec not specified. "
+                    f"Defaulting to Telec=Trot={Trot}K (thermal equilibrium). "
+                    f"For non-equilibrium plasmas, specify Telec explicitly.",
+                    UserWarning,
+                )
+
+        if Telec is not None:
+            Te_u, Te_l = self._get_electronic_energy_from_total(df)
+
+            if "exomol_electronic_states" in df.attrs:
+                exomol_states = df.attrs["exomol_electronic_states"]
+                molecule_data_temp = {"electronic_states": {}}
+                for state_name, state_info in exomol_states.items():
+                    molecule_data_temp["electronic_states"][state_name] = {
+                        "Te_cm-1": state_info["Te"],
+                        "g_e": state_info.get("g_e", 1.0),
+                    }
+                Qelec = self._calc_electronic_partition_function(
+                    Telec, molecule_data_temp
+                )
+            else:
+                Qelec = 1.0
+
+            boltz_elec_u = exp(-Te_u * hc_k / Telec)
+            boltz_elec_l = exp(-Te_l * hc_k / Telec)
+
+            if self.verbose >= 2:
+                print(f"  Electronic temperature Telec={Telec}K applied")
+                print(f"  Electronic partition function Qelec={Qelec:.4f}")
+        else:
+            boltz_elec_u = 1.0
+            boltz_elec_l = 1.0
+            Qelec = 1.0
+
+        return boltz_elec_u, boltz_elec_l, Qelec, Telec
+
+    def _calculate_exomol_energies(self, df, df_states):
+        """Calculate proper Evib, Erot, Te from ExoMol states with quantum numbers"""
+        import numpy as np
+
+        if self.verbose >= 2:
+            print("  Calculating proper energy separation from ExoMol quantum numbers")
+
+        # For each electronic state, find Te and Evib(v) lookup
+        # Te = energy of v=0, J=lowest for that electronic state
+        # Evib(v) = E(v, J=lowest) - Te
+        # Erot = E - Te - Evib(v)
+        electronic_states = {}
+        for elec_state in df_states["ElecState"].unique():
+            df_elec = df_states[df_states["ElecState"] == elec_state]
+
+            # Find v=0 for this electronic state
+            df_v0 = df_elec[df_elec["v"] == 0]
+            if len(df_v0) == 0:
+                # If no v=0, use minimum energy
+                Te = df_elec["E"].min()
+            else:
+                Te = df_v0["E"].min()  # Energy at v=0, J_min
+
+            evib_lookup = {}
+            for v in df_elec["v"].unique():
+                df_v = df_elec[df_elec["v"] == v]
+                E_v_Jmin = df_v["E"].min()
+                evib_lookup[int(v)] = E_v_Jmin - Te
+
+            electronic_states[elec_state] = {"Te": Te, "Evib": evib_lookup}
+
+        # Build sorted list of state energies for vectorized nearest-neighbor matching
+        # Using np.searchsorted pattern (fast) instead of row-by-row loop
+        state_energies = df_states["E"].values
+        sort_idx = np.argsort(state_energies)
+        sorted_energies = state_energies[sort_idx]
+        state_elec = df_states["ElecState"].values
+        state_v = df_states["v"].values.astype(int)
+        state_g = df_states["g"].values.astype(int)
+
+        # Initialize columns
+        df["Evibu"] = 0.0
+        df["Erotu"] = 0.0
+        df["Evibl"] = 0.0
+        df["Erotl"] = 0.0
+        df["gvibu"] = 1
+        df["grotu"] = df.get("gup", 1)
+        df["gvibl"] = 1
+        df["grotl"] = df.get("glow", 1)
+
+        tolerance_cm = 1.0  # cm⁻¹
+
+        # Vectorized nearest-neighbor matching for upper states
+        Eu_values = df["Eu"].values
+        idx_insert_u = np.searchsorted(sorted_energies, Eu_values, side="left")
+        # searchsorted returns where value would be inserted, so nearest is either at idx-1 or idx
+        idx_before_u = np.clip(idx_insert_u - 1, 0, len(sorted_energies) - 1)
+        idx_at_u = np.clip(idx_insert_u, 0, len(sorted_energies) - 1)
+
+        # Choose closer match (between idx-1 and idx)
+        diff_before_u = np.abs(sorted_energies[idx_before_u] - Eu_values)
+        diff_at_u = np.abs(sorted_energies[idx_at_u] - Eu_values)
+        use_at_u = diff_at_u < diff_before_u
+        best_idx_sorted_u = np.where(use_at_u, idx_at_u, idx_before_u)
+        best_idx_u = sort_idx[best_idx_sorted_u]
+        min_diff_u = np.minimum(diff_before_u, diff_at_u)
+
+        # Apply tolerance mask
+        valid_u = min_diff_u < tolerance_cm
+
+        # Get matched state data for upper levels
+        matched_elec_u = state_elec[best_idx_u]
+        matched_v_u = state_v[best_idx_u]
+        matched_g_u = state_g[best_idx_u]
+
+        # Build lookup arrays for Te and Evib per electronic state
+        for elec_state, state_info in electronic_states.items():
+            Te = state_info["Te"]
+            evib_dict = state_info["Evib"]
+
+            # Mask for lines matching this electronic state
+            state_mask = (matched_elec_u == elec_state) & valid_u
+
+            if state_mask.any():
+                # Get vibrational energies for matched v values
+                v_values = matched_v_u[state_mask]
+                Evib_values = np.array([evib_dict.get(int(v), 0.0) for v in v_values])
+                Eu_masked = Eu_values[state_mask]
+
+                df.loc[df.index[state_mask], "Evibu"] = Evib_values
+                df.loc[df.index[state_mask], "Erotu"] = Eu_masked - Te - Evib_values
+                df.loc[df.index[state_mask], "grotu"] = matched_g_u[state_mask]
+
+        # Vectorized nearest-neighbor matching for lower states
+        El_values = df["El"].values
+        idx_insert_l = np.searchsorted(sorted_energies, El_values, side="left")
+        # searchsorted returns where value would be inserted, so nearest is either at idx-1 or idx
+        idx_before_l = np.clip(idx_insert_l - 1, 0, len(sorted_energies) - 1)
+        idx_at_l = np.clip(idx_insert_l, 0, len(sorted_energies) - 1)
+
+        # Choose closer match (between idx-1 and idx)
+        diff_before_l = np.abs(sorted_energies[idx_before_l] - El_values)
+        diff_at_l = np.abs(sorted_energies[idx_at_l] - El_values)
+        use_at_l = diff_at_l < diff_before_l
+        best_idx_sorted_l = np.where(use_at_l, idx_at_l, idx_before_l)
+        best_idx_l = sort_idx[best_idx_sorted_l]
+        min_diff_l = np.minimum(diff_before_l, diff_at_l)
+
+        # Apply tolerance mask
+        valid_l = min_diff_l < tolerance_cm
+
+        # Get matched state data for lower levels
+        matched_elec_l = state_elec[best_idx_l]
+        matched_v_l = state_v[best_idx_l]
+        matched_g_l = state_g[best_idx_l]
+
+        # Build lookup for lower states
+        for elec_state, state_info in electronic_states.items():
+            Te = state_info["Te"]
+            evib_dict = state_info["Evib"]
+
+            # Mask for lines matching this electronic state
+            state_mask = (matched_elec_l == elec_state) & valid_l
+
+            if state_mask.any():
+                # Get vibrational energies for matched v values
+                v_values = matched_v_l[state_mask]
+                Evib_values = np.array([evib_dict.get(int(v), 0.0) for v in v_values])
+                El_masked = El_values[state_mask]
+
+                df.loc[df.index[state_mask], "Evibl"] = Evib_values
+                df.loc[df.index[state_mask], "Erotl"] = El_masked - Te - Evib_values
+                df.loc[df.index[state_mask], "grotl"] = matched_g_l[state_mask]
+
+        # Store electronic states info in df attributes for later use
+        df.attrs["exomol_electronic_states"] = electronic_states
+
+        if self.verbose >= 2:
+            n_mapped = (df["Evibu"] != 0).sum()
+            print(f"  Mapped {n_mapped}/{len(df)} transitions to electronic states")
+
+        # Filter out unmapped or invalid transitions IN PLACE
+        # - Unmapped: Evibu=0 AND Erotu=0 (couldn't match to states file)
+        # - Invalid: Erotu < 0 (rotational energy can't be negative)
+        # n_before = len(df)
+        # unmapped = (df['Evibu'] == 0) & (df['Erotu'] == 0)
+        # invalid = (df['Erotu'] < 0) | (df['Erotl'] < 0)
+        # to_remove = unmapped | invalid
+
+        # if to_remove.sum() > 0:
+        #     # Drop in place to modify the original dataframe
+        #     indices_to_drop = df.index[to_remove]
+        #     df.drop(indices_to_drop, inplace=True)
+        #     if self.verbose >= 2:
+        #         print(f"  Filtered {to_remove.sum()} invalid transitions, {len(df)} remaining")
+
+        return df
+
+    def _get_electronic_energy_from_total(self, df):
+        """Extract electronic energy from total energy
+
+        For molecules, total energy = Te + Erovib
+        This function returns Te by subtracting rovibrational energies
+
+        Parameters
+        ----------
+        df : DataFrame
+            Must contain columns: Eu, El, Erovibu, Erovibl OR Evibu, Erotu, Evibl, Erotl
+
+        Returns
+        -------
+        Te_u, Te_l : array
+            Electronic energies for upper and lower states in cm-1
+        """
+        # For ExoMol format: check if we have properly separated energies
+        if (
+            self.params.dbformat == "exomol-radisdb"
+            and self.params.levelsfmt == "radis"
+        ):
+            # If we have Evibu, Erotu columns, use them (they were calculated from states file)
+            if (
+                "Evibu" in df.columns
+                and "Erotu" in df.columns
+                and "Evibl" in df.columns
+                and "Erotl" in df.columns
+            ):
+                # Check if we successfully mapped most transitions
+                n_mapped = (df["Evibu"] != 0).sum()
+                if n_mapped / len(df) > 0.5:  # More than 50% mapped
+                    # Use the proper energy separation
+                    Te_u = df.Eu - df.Evibu - df.Erotu
+                    Te_l = df.El - df.Evibl - df.Erotl
+                    return Te_u, Te_l
+
+        # Standard case: subtract rovibrational energies
+        if "Erovibu" in df and "Erovibl" in df:
+            Te_u = df.Eu - df.Erovibu
+            Te_l = df.El - df.Erovibl
+        elif "Evibu" in df and "Erotu" in df and "Evibl" in df and "Erotl" in df:
+            Te_u = df.Eu - df.Evibu - df.Erotu
+            Te_l = df.El - df.Evibl - df.Erotl
+        else:
+            # Fallback: use total energy (will give approximate electronic state ID)
+            Te_u = df.Eu
+            Te_l = df.El
+
+        return Te_u, Te_l
+
     # %%
     def calc_populations_noneq(
         self,
-        Tvib,
-        Trot,
+        Tvib=None,
+        Trot=None,
+        Telec=None,
         vib_distribution="boltzmann",
         rot_distribution="boltzmann",
         overpopulation=None,
     ):
         """Calculate upper and lower state population for all active
         transitions, as well as all levels (through
-        :meth:`~radis.levels.partfunc.RovibPartitionFunction.at_noneq`)
+        :meth:`~radis.levels.partfunc.RovibPartitionFunction.at_noneq` for molecules)
 
         Parameters
         ----------
-        Tvib, Trot: float (K)
+        Tvib, Trot, Telec: float (K)
             temperatures
         vib_distribution: ``'boltzmann'``, ``'treanor'``
-            vibrational level distribution
+            vibrational level  (only applicable for molecules)
         rot_distribution: ``'boltzmann'``
-            rotational level distribution
+            rotational level distribution (only applicable for molecules)
         overpopulation: dict, or ``None``
-            dictionary of overpopulation factors for vibrational levels
+            dictionary of overpopulation factors for vibrational levels (only applicable for molecules)
 
         Returns
         -------
-        None: `nu`, `nl`, `nu_vib`, `nl_vib` are stored in self.df1
+        None: `nu`, `nl`, (and `nu_vib`, `nl_vib` too for molecules) are stored in self.df1
 
         Notes
         -----
@@ -2629,112 +3436,163 @@ class BaseFactory(DatabankLoader):
         if len(df) == 0:
             return  # no lines in database, no need to go further
 
-        # Get vibrational levels for both upper and lower states
-        if not ("viblvl_u" in df and not "viblvl_l" in df):
-            from radis.lbl.bands import add_bands
+        if self.input.isatom:
+            df["nu"] = df.gu * exp(-df.Eu * hc_k / Telec) / self.Qgas(df, Telec)
+            df["nl"] = df.gl * exp(-df.El * hc_k / Telec) / self.Qgas(df, Telec)
+        else:
+            # Get vibrational levels for both upper and lower states
+            if not ("viblvl_u" in df and not "viblvl_l" in df):
+                from radis.lbl.bands import add_bands
 
-            add_bands(
-                df,
-                dbformat=self.params.dbformat,
-                lvlformat=self.params.levelsfmt,
-                verbose=self.verbose,
-            )
-            assert "viblvl_u" in df
-            assert "viblvl_l" in df
-
-        # %%
-
-        #  Derive populations
-        if not self.misc.export_rovib_fraction:
-            if overpopulation != {}:
-                raise NotImplementedError(
-                    "Overpopulation not implemented in multi-Tvib mode"
+                add_bands(
+                    df,
+                    dbformat=self.params.dbformat,
+                    lvlformat=self.params.levelsfmt,
+                    dataframe_type=self.dataframe_type,
+                    verbose=self.verbose,
                 )
-            # ... vibrational distribution
-            if vib_distribution == "boltzmann":
-                df["nu_vib_x_Qvib"] = df.gvibu * exp(-hc_k * df.Evibu / Tvib)
-                df["nl_vib_x_Qvib"] = df.gvibl * exp(-hc_k * df.Evibl / Tvib)
-            elif vib_distribution == "treanor":
-                raise NotImplementedError("TO DO!")  #!!!TODO
-            else:
-                raise ValueError(
-                    "Unknown vibrational distribution: {0}".format(vib_distribution)
-                )
+                assert "viblvl_u" in df
+                assert "viblvl_l" in df
 
-            # ... Rotational distributions
-            if rot_distribution == "boltzmann":
-                df["nu_rot_x_Qrot"] = df.grotu * exp(-df.Erotu * hc_k / Trot)
-                df["nl_rot_x_Qrot"] = df.grotl * exp(-df.Erotl * hc_k / Trot)
-            else:
-                raise ValueError(
-                    "Unknown rotational distribution: {0}".format(rot_distribution)
-                )
+            # %%
 
-            # ... Partition functions
-            Qneq = self.Qneq(
-                df,
-                Tvib,
-                Trot,
-                vib_distribution=vib_distribution,
-                rot_distribution=rot_distribution,
-                overpopulation=overpopulation,
-            )
+            #  Derive populations
+            if not self.misc.export_rovib_fraction:
+                if overpopulation != {}:
+                    raise NotImplementedError(
+                        "Overpopulation not implemented in multi-Tvib mode"
+                    )
+                # ... vibrational distribution
+                if vib_distribution == "boltzmann":
+                    df["nu_vib_x_Qvib"] = df.gvibu * exp(-hc_k * df.Evibu / Tvib)
+                    df["nl_vib_x_Qvib"] = df.gvibl * exp(-hc_k * df.Evibl / Tvib)
+                elif vib_distribution == "treanor":
+                    raise NotImplementedError("TO DO!")  #!!!TODO
+                else:
+                    raise ValueError(
+                        f"Unknown vibrational distribution: {vib_distribution}"
+                    )
 
-            # ... Total
-            df["nu"] = df.nu_vib_x_Qvib * df.nu_rot_x_Qrot / Qneq
-            df["nl"] = df.nl_vib_x_Qvib * df.nl_rot_x_Qrot / Qneq
+                # ... Rotational distributions
+                if rot_distribution == "boltzmann":
+                    df["nu_rot_x_Qrot"] = df.grotu * exp(-df.Erotu * hc_k / Trot)
+                    df["nl_rot_x_Qrot"] = df.grotl * exp(-df.Erotl * hc_k / Trot)
+                else:
+                    raise ValueError(
+                        f"Unknown rotational distribution: {rot_distribution}"
+                    )
 
-        else:  # self.misc.export_rovib_fraction:
-            # ... Partition functions
-            Q, Qvib, Qrotu, Qrotl = self.Qneq_Qvib_Qrotu_Qrotl(
-                df,
-                Tvib,
-                Trot,
-                vib_distribution=vib_distribution,
-                rot_distribution=rot_distribution,
-                overpopulation=overpopulation,
-            )
+                # ... Electronic distributions
+                (
+                    boltz_elec_u,
+                    boltz_elec_l,
+                    Qelec,
+                    Telec,
+                ) = self._compute_electronic_populations(df, Telec, Trot)
+                df["nu_elec_x_Qelec"] = boltz_elec_u
+                df["nl_elec_x_Qelec"] = boltz_elec_l
 
-            # ... vibrational distribution
-            if vib_distribution == "boltzmann":
-                # equation generated with @pytexit.py2tex > see docstrings.
-                df["nu_vib"] = df.gvibu / Qvib * exp(-hc_k * df.Evibu / Tvib)
-                df["nl_vib"] = df.gvibl / Qvib * exp(-hc_k * df.Evibl / Tvib)
-            elif vib_distribution == "treanor":
-                df["nu_vib"] = (
-                    df.gvibu
-                    / Qvib
-                    * exp(-hc_k * (df.Evibu_h / Tvib + df.Evibu_a / Trot))
-                )
-                df["nl_vib"] = (
-                    df.gvibl
-                    / Qvib
-                    * exp(-hc_k * (df.Evibl_h / Tvib + df.Evibl_a / Trot))
-                )
-            else:
-                raise ValueError(
-                    "Unknown vibrational distribution: {0}".format(vib_distribution)
+                # ... Partition functions
+                # Pass Telec to Qneq so it includes exp(-Te/Telec) in the sum
+                # This gives the correct full partition function with separate temperatures
+                Qneq = self.Qneq(
+                    df,
+                    Tvib,
+                    Trot,
+                    vib_distribution=vib_distribution,
+                    rot_distribution=rot_distribution,
+                    overpopulation=overpopulation,
+                    Telec=Telec,  # Include electronic temperature in partition function
                 )
 
-            # ... Add vibrational-specific overpopulation factors
-            if overpopulation != {}:
-                for viblvl, ov in overpopulation.items():
-                    if ov != 1:
-                        df.loc[df.viblvl_u == viblvl, "nu_vib"] *= ov
-                        df.loc[df.viblvl_l == viblvl, "nl_vib"] *= ov
+                # When Telec is passed to Qneq, the electronic contribution is already
+                # included in Qneq, so we set Qelec=1.0 to avoid double-counting.
+                # The nu_elec_x_Qelec factors still apply the per-state electronic
+                # Boltzmann factors exp(-Te/Telec).
+                if Telec is not None:
+                    Qelec_for_norm = 1.0  # Already included in Qneq
+                else:
+                    Qelec_for_norm = Qelec
 
-            # ... Rotational distributions
-            if rot_distribution == "boltzmann":
-                df["nu_rot"] = df.grotu / df.Qrotu * exp(-df.Erotu * hc_k / Trot)
-                df["nl_rot"] = df.grotl / df.Qrotl * exp(-df.Erotl * hc_k / Trot)
-            else:
-                raise ValueError(
-                    "Unknown rotational distribution: {0}".format(rot_distribution)
+                # ... Total (including electronic if Telec provided)
+                df["nu"] = (
+                    df.nu_vib_x_Qvib
+                    * df.nu_rot_x_Qrot
+                    * df.nu_elec_x_Qelec
+                    / (Qneq * Qelec_for_norm)
+                )
+                df["nl"] = (
+                    df.nl_vib_x_Qvib
+                    * df.nl_rot_x_Qrot
+                    * df.nl_elec_x_Qelec
+                    / (Qneq * Qelec_for_norm)
                 )
 
-            # ... Total
-            df["nu"] = df.nu_vib * df.nu_rot * (Qrotu * Qvib / Q)
-            df["nl"] = df.nl_vib * df.nl_rot * (Qrotl * Qvib / Q)
+            else:  # self.misc.export_rovib_fraction:
+                # ... Partition functions
+                Q, Qvib, Qrotu, Qrotl = self.Qneq_Qvib_Qrotu_Qrotl(
+                    df,
+                    Tvib,
+                    Trot,
+                    vib_distribution=vib_distribution,
+                    rot_distribution=rot_distribution,
+                    overpopulation=overpopulation,
+                )
+
+                # ... vibrational distribution
+                if vib_distribution == "boltzmann":
+                    # equation generated with @pytexit.py2tex > see docstrings.
+                    df["nu_vib"] = df.gvibu / Qvib * exp(-hc_k * df.Evibu / Tvib)
+                    df["nl_vib"] = df.gvibl / Qvib * exp(-hc_k * df.Evibl / Tvib)
+                elif vib_distribution == "treanor":
+                    df["nu_vib"] = (
+                        df.gvibu
+                        / Qvib
+                        * exp(-hc_k * (df.Evibu_h / Tvib + df.Evibu_a / Trot))
+                    )
+                    df["nl_vib"] = (
+                        df.gvibl
+                        / Qvib
+                        * exp(-hc_k * (df.Evibl_h / Tvib + df.Evibl_a / Trot))
+                    )
+                else:
+                    raise ValueError(
+                        f"Unknown vibrational distribution: {vib_distribution}"
+                    )
+
+                # ... Add vibrational-specific overpopulation factors
+                if overpopulation != {}:
+                    for viblvl, ov in overpopulation.items():
+                        if ov != 1:
+                            df.loc[df.viblvl_u == viblvl, "nu_vib"] *= ov
+                            df.loc[df.viblvl_l == viblvl, "nl_vib"] *= ov
+
+                # ... Rotational distributions
+                if rot_distribution == "boltzmann":
+                    df["nu_rot"] = df.grotu / df.Qrotu * exp(-df.Erotu * hc_k / Trot)
+                    df["nl_rot"] = df.grotl / df.Qrotl * exp(-df.Erotl * hc_k / Trot)
+                else:
+                    raise ValueError(
+                        f"Unknown rotational distribution: {rot_distribution}"
+                    )
+
+                # ... Electronic distributions
+                (
+                    boltz_elec_u,
+                    boltz_elec_l,
+                    Qelec,
+                    Telec,
+                ) = self._compute_electronic_populations(df, Telec, Trot)
+                if Qelec != 1.0:
+                    df["nu_elec"] = boltz_elec_u / Qelec
+                    df["nl_elec"] = boltz_elec_l / Qelec
+                else:
+                    df["nu_elec"] = 1.0
+                    df["nl_elec"] = 1.0
+
+                # ... Total (including electronic if Telec provided)
+                df["nu"] = df.nu_vib * df.nu_rot * df.nu_elec * (Qrotu * Qvib / Q)
+                df["nl"] = df.nl_vib * df.nl_rot * df.nl_elec * (Qrotl * Qvib / Q)
 
         if __debug__:
             assert "nu" in self.df1
@@ -2837,9 +3695,7 @@ class BaseFactory(DatabankLoader):
             nl_vib3Qvib3 = df.gvibl * exp(-hc_k * (df.Evib3l_h / Tvib3 + df.Evib3l_a / Trot))
             # fmt: on
         else:
-            raise ValueError(
-                "Unknown vibrational distribution: {0}".format(vib_distribution)
-            )
+            raise ValueError(f"Unknown vibrational distribution: {vib_distribution}")
 
         if overpopulation != {}:
             raise NotImplementedError(overpopulation)
@@ -2890,9 +3746,7 @@ class BaseFactory(DatabankLoader):
             )
 
         else:
-            raise ValueError(
-                "Unknown rotational distribution: {0}".format(rot_distribution)
-            )
+            raise ValueError(f"Unknown rotational distribution: {rot_distribution}")
 
         assert "nu" in self.df1
         assert "nl" in self.df1
@@ -2950,9 +3804,7 @@ class BaseFactory(DatabankLoader):
             EXPECTED = ["vib", "rovib"]
             if l not in EXPECTED:
                 raise ValueError(
-                    "Unexpect type of levels to return {0}. Expected one of {1}".format(
-                        l, EXPECTED
-                    )
+                    f"Unexpect type of levels to return {l}. Expected one of {EXPECTED}"
                 )
 
         # To get isotopic abundance
@@ -2961,7 +3813,7 @@ class BaseFactory(DatabankLoader):
 
         pops = {}
         # Loop over molecules, isotopes, electronic states
-        for molecule in [self.input.molecule]:
+        for molecule in [self.input.species]:
             pops[molecule] = {}
 
             for isotope in self._get_isotope_list(molecule):
@@ -2986,7 +3838,7 @@ class BaseFactory(DatabankLoader):
                             assert "viblvl" in list(energies.keys())
                             # only get one entry per vibrational level
                             pop = energies.drop_duplicates("viblvl")  # is a copy
-                            # remove unecessary keys (all rotational specific)
+                            # remove unnecessary keys (all rotational specific)
                             for k in ["E", "j", "gj", "Erot", "grot", "n"]:
                                 try:
                                     del pop[k]
@@ -2997,9 +3849,7 @@ class BaseFactory(DatabankLoader):
                             pop = energies.copy()  # is a copy
 
                         else:
-                            raise ValueError(
-                                "Unknown level type: {0}".format(level_type)
-                            )
+                            raise ValueError(f"Unknown level type: {level_type}")
 
                         # Store
                         pops[molecule][isotope][electronic_state][level_type] = pop
@@ -3049,7 +3899,7 @@ class BaseFactory(DatabankLoader):
         """
 
         df = self.df1
-        Tref = self.input.Tref
+        df.attrs = self.df1.attrs
 
         if len(df) == 0:
             return  # no lines in database, no need to go further
@@ -3068,20 +3918,41 @@ class BaseFactory(DatabankLoader):
         nl = df.nl
         # ... remove Qref, nref, etc.
         # start from for tabulated linestrength
-        line_strength = df.int.copy()  # TODO: savememory; replace the "int" column
-        if not self.molparam.terrestrial_abundances:
-            raise NotImplementedError(
-                "Formula not corrected for non-terrestrial isotopic abundances"
-            )
+
+        self.calc_S0(df)
+        line_strength = df["S0"]
 
         # ... correct for lower state population
-        line_strength /= df.gl * exp(-hc_k * df.El / Tref) / self.Qgas(df, Tref)
+        line_strength /= df.gl
         line_strength *= nl
 
         # ... correct effect of stimulated emission
-        line_strength /= 1 - exp(-hc_k * df.wav / Tref)
         line_strength *= 1 - df.gl / df.gu * nu / nl
+
         df["S"] = line_strength
+
+        # should produce the same result, for cases where an 'int' column in present, by just removing the temperature dependence:
+
+        # if 'int' in df.columns:
+        #     if self.dataframe_type == "pandas":
+        #         line_strength = df.int.copy()  # TODO: savememory; replace the "int" column
+        #     elif self.dataframe_type == "vaex":
+        #         line_strength = df.int
+        #     if not self.molparam.terrestrial_abundances:
+        #         raise NotImplementedError(
+        #             "Formula not corrected for non-terrestrial isotopic abundances"
+        #         )
+
+        #     # ... correct for lower state population
+        #     line_strength /= df.gl * exp(-hc_k * df.El / Tref) / self.Qgas(df, Tref)
+        #     line_strength *= nl
+
+        #     # ... correct effect of stimulated emission
+        #     line_strength /= 1 - exp(-hc_k * df.wav / Tref)
+        #     line_strength *= 1 - df.gl / df.gu * nu / nl
+
+        #     df["S1"] = line_strength
+        #     print(np.isclose(df.S,df.S1).all())
 
         self.profiler.stop(
             "scaled_non_eq_linestrength", "scaled nonequilibrium linestrength"
@@ -3144,11 +4015,17 @@ class BaseFactory(DatabankLoader):
         # adim. (#/#) (multiplied by n_tot later)
         n_u = df["nu"]
         # correct for abundance
-        n_ua = n_u * self.get_lines_abundance(df)
+        if self.input.isatom:
+            n_ua = n_u
+        else:
+            n_ua = n_u * self.get_lines_abundance(df)
 
-        A_ul = df["Aul"]  # (s-1)
+        A_ul = df["A"]  # (s-1)
 
-        DeltaE = cm2J(df.wav)  # (cm-1) -> (J)
+        if self.dataframe_type == "pandas":
+            DeltaE = cm2J(df.wav)  # (cm-1) -> (J)
+        elif self.dataframe_type == "vaex":
+            DeltaE = cm2J_vaex(df.wav)  # (cm-1) -> (J)
         Ei = n_ua * A_ul / 4 / pi * DeltaE  # (W/sr)
 
         Ei *= 1e3  # (W/sr) -> (mW/sr)
@@ -3214,45 +4091,50 @@ class BaseFactory(DatabankLoader):
         # Estimate error being made:
         if self.warnings["LinestrengthCutoffWarning"] != "ignore":
 
-            error = df.S[b].sum() / df.S.sum() * 100
+            if self.dataframe_type == "vaex":
+                error_cutoff = df[b].sum(df[b].S) / df.sum(df.S) * 100
+            else:
+                error_cutoff = df.S[b].sum() / df.S.sum() * 100
 
             if verbose >= 2:
                 print(
-                    "Discarded {0:.2f}% of lines (linestrength<{1}cm-1/(#.cm-2))".format(
-                        Nlines_cutoff / len(df.S) * 100, cutoff
-                    )
-                    + " Estimated error: {0:.2f}%".format(error)
+                    f"Discarded {Nlines_cutoff / len(df) * 100:.2f}% of lines (linestrength<{cutoff}cm-1/(#.cm-2))"
+                    + f" Estimated error: {error_cutoff:.2f}%"
                 )
-            if error > self.misc.warning_linestrength_cutoff:
+            if error_cutoff > self.misc.warning_linestrength_cutoff:
                 self.warn(
-                    "Estimated error after discarding lines is large: {0:.2f}%".format(
-                        error
-                    )
+                    f"Estimated error after discarding lines is large: {error_cutoff:.2f}%"
                     + ". Consider reducing cutoff",
                     "LinestrengthCutoffWarning",
                 )
 
         try:
-            assert sum(~b) > 0
+            if self.dataframe_type == "pandas":
+                assert sum(~b) > 0
+            elif self.dataframe_type == "vaex":
+                assert (~b).sum() > 0
         except AssertionError as err:
             self.plot_linestrength_hist(cutoff=cutoff)
             raise AssertionError(
                 f"All lines discarded! Please increase cutoff (currently : {cutoff:.1e}). "
-                + "In your case: (min,max,mean)=({0:.2e},{1:.2e},{2:.2e}".format(
-                    df.S.min(), df.S.max(), df.S.mean()
-                )
+                + f"In your case: (min,max,mean)=({df.S.min():.2e},{df.S.max():.2e},{df.S.mean():.2e}"
                 + "cm-1/(#.cm-2)). See histogram"
             ) from err
 
         # update df1:
-        self.df1 = pd.DataFrame(df[~b])
+        if self.dataframe_type == "pandas":
+            self.df1 = pd.DataFrame(df[~b])
+        elif self.dataframe_type == "vaex":
+            self.df1 = df[~b]
+            self.df1.attrs = df.attrs
+
         #        df.drop(b.index, inplace=True)   # performance: was not faster
         # ... @dev performance: quite long to select here, but I couldn't find a faster
         # ... alternative
         # TODO: remove useless columns in df1 to save memory
         # Note @EP : with Vaex; the selection should be updated here
 
-        # Ensures abundance, molar mass and partition functions are transfered
+        # Ensures abundance, molar mass and partition functions are transferred
         # (needed if they are attributes and not isotopes)
         transfer_metadata(df, self.df1, [k for k in df_metadata if k in df.attrs])
         # assert len(self.df1.attrs) > 0
@@ -3308,6 +4190,7 @@ class BaseFactory(DatabankLoader):
             # ... Operate on a duplicate dataframe to make it possible to do different
             # ... runs without reloading database
             self.df1 = self.df0.copy()
+            self.df1.attrs = self.df0.attrs
 
             # abundance and molar_mass should have been copied even if they are attributes
             # (only 1 molecule, 1 isotope) and not a column (line specific) in the database
@@ -3324,41 +4207,47 @@ class BaseFactory(DatabankLoader):
 
         self.profiler.start("memory_usage_warning", 3)
         # Check memory size
-        try:
-            # Retrieving total user RAM
-            mem = virtual_memory()
-            mem = mem.total  # total physical memory available
-            # Checking if object type column exists
-            if "O" in self.df1.dtypes.unique():
-                limit = mem / 25  # 4% of user RAM
-                self.warn(
-                    "'object' type column found in database, calculations and "
-                    + "memory usage would be faster with a numeric type. Possible "
-                    + "solution is to not use 'save_memory' and convert the columns to dtype.",
-                    "PerformanceWarning",
-                )
-            else:
-                limit = mem / 2  # 50 % of user RAM
+        if self.dataframe_type == "pandas":
+            try:
+                # Retrieving total user RAM
+                mem = virtual_memory()
+                mem = mem.total  # total physical memory available
+                # Checking if object type column exists
+                if "O" in self.df1.dtypes.unique():
+                    limit = mem / 25  # 4% of user RAM
+                    self.warn(
+                        "'object' type column found in database, calculations and "
+                        + "memory usage would be faster with a numeric type. Possible "
+                        + "solution is to not use 'save_memory' and convert the columns to dtype.",
+                        "PerformanceWarning",
+                    )
+                else:
+                    limit = mem / 2  # 50 % of user RAM
 
-            # Note: the difference between deep=True and deep=False is around 4 times
+                # Note: the difference between deep=True and deep=False is around 4 times
+                if self.dataframe_type == "pandas":
+                    df_size = self.df1.memory_usage(deep=False).sum()
 
-            df_size = self.df1.memory_usage(deep=False).sum()
-
-            if df_size > limit:
-                self.warn(
-                    "Line database is large: {0:.0f} Mb".format(df_size * 1e-6)
-                    + ". Consider using save_memory "
-                    + "option, if you don't need to reuse this factory to calculate new spectra",
-                    "MemoryUsageWarning",
-                )
-        except ValueError:  # had some unexplained ValueError: __sizeof__() should return >= 0
-            pass
+                    if df_size > limit:
+                        self.warn(
+                            f"Line database is large: {df_size * 1e-6:.0f} Mb"
+                            + ". Consider using save_memory "
+                            + "option, if you don't need to reuse this factory to calculate new spectra",
+                            "MemoryUsageWarning",
+                        )
+                elif self.dataframe_type == "vaex":
+                    if self.verbose:
+                        print("Using Vaex to save memory")
+            except (
+                ValueError
+            ):  # had some unexplained ValueError: __sizeof__() should return >= 0
+                pass
 
         self.profiler.stop("memory_usage_warning", "Check Memory usage of database")
 
         self.profiler.start("reset_population", 3)
         # Reset populations from RovibrationalPartitionFunctions objects
-        molecule = self.input.molecule
+        molecule = self.input.species
         state = self.input.state
         for isotope in self._get_isotope_list(molecule):
             # ... Get partition function calculator
@@ -3371,8 +4260,7 @@ class BaseFactory(DatabankLoader):
                 # be needed (ex: only equilibrium calculations). Continue
                 if __debug__:
                     printdbg(
-                        "parsum[{0}][{1}][{2}]".format(molecule, isotope, state)
-                        + " not defined."
+                        f"parsum[{molecule}][{isotope}][{state}]" + " not defined."
                     )
             else:
                 # ... Reset it
@@ -3401,7 +4289,7 @@ class BaseFactory(DatabankLoader):
             self.warn("mole_fraction is > 1", "InputConditionsWarning")
 
         # Check temperature range
-        if Tmax > 700 and self.params.dbformat in ["hitran"]:
+        if self.params.dbformat in ["hitran"] and Tmax > 700:
             self.warn(
                 "HITRAN is valid for low temperatures (typically < 700 K). "
                 + "For higher temperatures you may need HITEMP or CDSD. See the "
@@ -3412,9 +4300,13 @@ class BaseFactory(DatabankLoader):
         # Also check some computation parameters:
 
         # Checks there if there is change in wstep value if initial wstep != "auto" (could happen if users modified the _wstep value directly)
-        if self._wstep != "auto":
+        if (
+            self._wstep != "auto"
+        ):  # TODO refactor : rename self._wstep and remove it from SpectrumFactory.__slots__
             assert self._wstep == self.params.wstep
-        if self._sparse_ldm != "auto":
+        if (
+            self._sparse_ldm != "auto"
+        ):  # TODO refactor : rename self._sparse_ldm and remove it from SpectrumFactory.__slots__
             assert self._sparse_ldm == self.params.sparse_ldm
 
         # Checks there if there is change in truncation value
@@ -3471,7 +4363,7 @@ class BaseFactory(DatabankLoader):
                 raise ValueError("isotope number is needed")
 
         # Get levels
-        molecule = self.input.molecule
+        molecule = self.input.species
         state = self.input.state
         levels = self.get_partition_function_calculator(molecule, isotope, state).df
         if what == "vib":
@@ -3485,7 +4377,7 @@ class BaseFactory(DatabankLoader):
             else:
                 raise ValueError(
                     "either g, or gvib+grot must be defined to "
-                    + "calculate total degeneracy. Got: {0}".format(list(levels.keys()))
+                    + f"calculate total degeneracy. Got: {list(levels.keys())}"
                 )
 
         # Plot
@@ -3521,6 +4413,8 @@ def get_wavenumber_range(
         If unitless, wunit is assumed as the accompanying unit.
     wunit: string
         The unit accompanying wmin and wmax. Cannot be passed without passing values for wmin and wmax.
+        Accepted values: ``'cm-1'``, ``'nm'``, ``'nm_air'``, ``'nm_vac'``.
+        ``'nm_air'`` and ``'nm_vac'`` override the ``medium`` parameter.
         Default: cm-1
     wavenum_min, wavenum_max: float, or `~astropy.units.quantity.Quantity` or ``None``
         wavenumbers
@@ -3536,6 +4430,8 @@ def get_wavenumber_range(
     """
 
     # Checking consistency of all input variables
+    from astropy import units as u
+
     assert medium in ["air", "vacuum"]
 
     w_present = wmin is not None and wmax is not None
@@ -3555,14 +4451,21 @@ def get_wavenumber_range(
             else ""
         )
         raise ValueError(
-            "Please pass exactly one range for wavenumber/wavelength input. {}".format(
-                _msg
-            )
+            f"Please pass exactly one range for wavenumber/wavelength input. {_msg}"
             + "\nChoose either `wmin=..., wmax=...` (with astropy.units), "
             "`wavenum_min=..., wavenum_max=...` (in cm-1), "
             "or `wavelength_min=..., wavelength_max=...` (in nm)"
             "We recommend to use units. Example: \n\n  import astropy.units as u\n  calc_spectrum(wmin=2000 / u.cm, wmax=2300 / u.cm, ..."
         )
+
+    # Allow medium-specific wavelength units
+    if not isinstance(wunit, Default) and isinstance(wunit, str):
+        if wunit in ["nm_vac", "nm_vacuum"]:
+            medium = "vacuum"
+            wunit = "nm"
+        elif wunit in ["nm_air"]:
+            medium = "air"
+            wunit = "nm"
 
     if not isinstance(wunit, Default):
         if not u.Unit(wunit).is_equivalent(u.m) and not u.Unit(wunit).is_equivalent(
@@ -3643,9 +4546,7 @@ def get_wavenumber_range(
     elif wavelength_min is not None or wavelength_max is not None:
         if not medium in ["air", "vacuum"]:
             raise NotImplementedError(
-                "Unknown propagating medium: {0}. Choose `'air'` or `'vacuum'` to get the correct wavelengths".format(
-                    medium
-                )
+                f"Unknown propagating medium: {medium}. Choose `'air'` or `'vacuum'` to get the correct wavelengths"
             )
         wavelength_min = convert_and_strip_units(wavelength_min, u.nm)
         wavelength_max = convert_and_strip_units(wavelength_max, u.nm)
@@ -3707,7 +4608,7 @@ def linestrength_from_Einstein(
     ----------
 
     .. math::
-        S(T) =\frac{1}{8\pi c_{CGS} {n_u}^2} A \frac{I_a g_u \operatorname{exp}\left(\frac{-c_2 E_l}{T}\right)}{Q(T)} \left(1-\operatorname{exp}\left(\frac{-c_2 n_u}{T}\right)\right)
+        S(T) =\frac{1}{8\pi c_{CGS} {\nu}^2} A \frac{I_a g_u \operatorname{exp}\left(\frac{-c_2 E_l}{T}\right)}{Q(T)} \left(1-\operatorname{exp}\left(\frac{-c_2 \nu}{T}\right)\right)
 
     Combine Eq.(A.5), (A.9) in [Rothman-1998]_
 
@@ -3718,10 +4619,10 @@ def linestrength_from_Einstein(
     """
 
     return (
-        (1 / (8 * np.pi * c_CGS * nu**2))
+        (1 / (8 * pi * c_CGS * nu**2))
         * A
-        * ((Ia * gu * np.exp(-hc_k * El / T)) / Q)
-        * (1 - np.exp(-hc_k * nu / T))
+        * ((Ia * gu * exp(-hc_k * El / T)) / Q)
+        * (1 - exp(-hc_k * nu / T))
     )
 
 

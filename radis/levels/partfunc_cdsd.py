@@ -16,16 +16,14 @@ Which inherit from:
 - :class:`~radis.levels.partfunc.RovibParFuncTabulator`
 
 
--------------------------------------------------------------------------------
+
 """
 
-
 import time
-from os.path import exists, getmtime
+from os.path import exists, getmtime, join
 from warnings import warn
 
 import pandas as pd
-from scipy.interpolate import splev, splrep
 
 import radis
 from radis.api.cache_files import filter_metadata, load_h5_cache_file, save_to_hdf
@@ -38,7 +36,6 @@ from radis.lbl.labels import (
 )
 from radis.levels.partfunc import RovibParFuncCalculator, RovibParFuncTabulator
 from radis.misc.warning import OutOfBoundError
-from radis.test.utils import getTestFile
 
 # %% Variants of Tabulated partition functions (interpolate)
 
@@ -68,7 +65,7 @@ class PartFuncCO2_CDSDtab(RovibParFuncTabulator):
     """
 
     def __init__(self, isotope, database):
-        """Get partition function for one isotope only.
+        r"""Get partition function for one isotope only.
 
         (note that this forces to reload the file once per isotope, but
         at least we have a clean layout with one object per isotope)
@@ -79,18 +76,18 @@ class PartFuncCO2_CDSDtab(RovibParFuncTabulator):
         # Check input
         if not isotope in Itable:
             raise KeyError(
-                "Isotope {0} not defined in CDSD tabulated ".format(isotope)
-                + "partition functions. Only the following are: {0}".format(
-                    list(Itable.keys())
-                )
+                f"Isotope {isotope} not defined in CDSD tabulated "
+                + f"partition functions. Only the following are: {list(Itable.keys())}"
             )
 
         # Read partition function tabulated data
-        parsum = pd.read_csv(database, comment="#", delim_whitespace=True)
+        parsum = pd.read_csv(database, comment="#", sep=r"\s+")
         if not "T(K)" in list(parsum.keys()):
-            raise KeyError("Missing columns ({0}) in {1}".format("T(K)", database))
+            raise KeyError(f"Missing columns ({'T(K)'}) in {database}")
 
         # Define spline interpolation
+        from scipy.interpolate import splrep
+
         isoname = Itable[isotope]
         tck = splrep(parsum["T(K)"], parsum[isoname])
 
@@ -102,20 +99,20 @@ class PartFuncCO2_CDSDtab(RovibParFuncTabulator):
         self.Tmax = parsum["T(K)"].max()
 
     def _inrange(self, T):
-        """Allow for 5% extrapolation (ex: 296K / 300K) )"""
+        r"""Allow for 5% extrapolation (ex: 296K / 300K) )"""
         return (self.Tmin * 0.95 <= T) and (self.Tmax * 1.05 >= T)
 
     def _at(self, T):
-        """Get partition function at temperature T.
+        r"""Get partition function at temperature T.
 
         Called by :meth:`radis.levels.partfunc.RovibParFuncTabulator.at`
         """
         if not self._inrange(T):
             raise OutOfBoundError(
-                "Temperature: {0} is out of bounds {1}-{2}".format(
-                    T, self.Tmin, self.Tmax
-                )
+                f"Temperature: {T} is out of bounds {self.Tmin}-{self.Tmax}"
             )
+
+        from scipy.interpolate import splev
 
         return splev(T, self.tck)
 
@@ -167,12 +164,13 @@ class PartFuncCO2_CDSDcalc(RovibParFuncCalculator):
 
     Database format:
 
-    Taskhkun database updated with ranking number (n) & total rank (N) of
+    Tashkun database updated with ranking number (n) & total rank (N) of
     block, Evib and Erot (cm-1)  and jref
 
     For nonequilibrium, different strategies exist so as how to assign rotational and vibrational
-    energies in a CDSD database. See the E. Pannier "Limits on CO2 Nonequilibrium
-    model" article for a discussion on that.
+    energies in a CDSD database, see Dubuet et al. (2022) "Uncertainties in multi-temperature
+    nonequilibrium partition functions and application to CO2"
+    (https://doi.org/10.1016/j.jqsrt.2022.108314).
 
     Example of table format::
 
@@ -226,13 +224,11 @@ class PartFuncCO2_CDSDcalc(RovibParFuncCalculator):
         ElecState = ElectronicState("CO2", isotope, "X", "1Σu+")
         super(PartFuncCO2_CDSDcalc, self).__init__(ElecState, mode=mode)
 
-        # Check inputs ('return' is not mentionned in signature. it will just return
+        # Check inputs ('return' is not mentioned in signature. it will just return
         # after cache name is given)
         assert use_cached in [True, False, "regen", "force", "return"]
         if isotope not in [1, 2]:
-            raise ValueError(
-                "CDSD Energies not defined for isotope: {0}".format(isotope)
-            )
+            raise ValueError(f"CDSD Energies not defined for isotope: {isotope}")
         if use_json is not None:
             warn(
                 DeprecationWarning(
@@ -258,7 +254,7 @@ class PartFuncCO2_CDSDcalc(RovibParFuncCalculator):
             viblvl_label = None
         else:
             raise ValueError(
-                "Unknown Energy database format: levelsfmt = `{0}`".format(levelsfmt)
+                f"Unknown Energy database format: levelsfmt = `{levelsfmt}`"
                 + ". Use one of: `cdsd-p`, `cdsd-pc`, `cdsd-pcN`,`cdsd-hamil`"
             )
 
@@ -267,17 +263,15 @@ class PartFuncCO2_CDSDcalc(RovibParFuncCalculator):
         self.use_cached = use_cached
         self.levelsfmt = levelsfmt
         self.viblvl_label = viblvl_label
-        self.last_modification = time.ctime(
-            getmtime(getTestFile(r"co2_cdsd_hamiltonian_fragment.levels"))
+        cdsd_fragment_path = join(
+            radis.__path__[0], "test", "files", "co2_cdsd_hamiltonian_fragment.levels"
         )
+        self.last_modification = time.ctime(getmtime(cdsd_fragment_path))
         if verbose >= 2:
-            print("Last modification time: {0}".format(self.last_modification))
+            print(f"Last modification time: {self.last_modification}")
 
         # Get variables to store in metadata  (after default values have been set)
         molecule = "CO2"  # will be stored in cache file metadata
-        last_modification = time.ctime(
-            getmtime(getTestFile(r"co2_cdsd_hamiltonian_fragment.levels"))
-        )
 
         _discard = [
             "self",
@@ -319,7 +313,7 @@ class PartFuncCO2_CDSDcalc(RovibParFuncCalculator):
         )
 
         if df is None:  # Read normal file
-            df = pd.read_csv(energy_levels, comment="#", delim_whitespace=True)
+            df = pd.read_csv(energy_levels, comment="#", sep=r"\s+")
             df = self._add_degeneracies(df)
             df = self._add_levels(df)
 
@@ -337,7 +331,7 @@ class PartFuncCO2_CDSDcalc(RovibParFuncCalculator):
             )
 
     def _add_degeneracies(self, df):
-        """Calculate and store degeneracies in database df.
+        r"""Calculate and store degeneracies in database df.
 
         Parameters
         ----------
@@ -357,7 +351,7 @@ class PartFuncCO2_CDSDcalc(RovibParFuncCalculator):
         gj = 2 * df.j + 1
         # ... state dependant (forbidden rotational level are not in the database):
         gs = 1
-        # ... state independant:
+        # ... state independent:
         gi = self.gi()
         grot = gj * gs * gi
 
@@ -391,7 +385,7 @@ class PartFuncCO2_CDSDcalc(RovibParFuncCalculator):
             # calculate Partition functions independently from a Spectrum calculation
             pass
         else:
-            raise ValueError("Unexpected viblvl_label value: {0}".format(viblvl_label))
+            raise ValueError(f"Unexpected viblvl_label value: {viblvl_label}")
 
         return df
 
@@ -413,4 +407,4 @@ if __name__ == "__main__":
 
     from radis.test.levels.test_partfunc import _run_testcases
 
-    print("Testing parfunc: {0}".format(_run_testcases()))
+    print(f"Testing parfunc: {_run_testcases()}")

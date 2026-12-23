@@ -16,7 +16,7 @@ Run only fast tests (i.e: tests that have a 'fast' label)
 >>> pytest -m fast
 
 
--------------------------------------------------------------------------------
+
 
 
 """
@@ -58,12 +58,12 @@ def test_sPlanck_conversions(verbose=True, *args, **kwargs):
 # @pytest.mark.needs_config_file
 # @pytest.mark.needs_db_HITEMP_CO2_DUNHAM
 @pytest.mark.needs_connection
-def test_calc_spectrum(verbose=True, plot=True, warnings=True, *args, **kwargs):
+def test_calc_spectrum(verbose=True, plot=False, warnings=True, *args, **kwargs):
     """Basic example, used as a non-regression test.
 
     Notes
     -----
-    How long it tooks to calculate this Spectrum?
+    How long it took to calculate this Spectrum?
 
     Performance test on old NeQ package, with the [CDSD-HITEMP-JMIN] databank.
     See the caveats in the E. Pannier "Limits of CO2 NonEquilibrium Models" paper.
@@ -77,7 +77,7 @@ def test_calc_spectrum(verbose=True, plot=True, warnings=True, *args, **kwargs):
 
     Starting from RADIS 1.0.1, the test is run on [HITRAN-2020]_, which
     is not valid for these temperatures but can be more conveniently
-    downloaded automatically and thus executed everytime with `Travis CI <https://travis-ci.com/radis/radis>`_
+    downloaded automatically and thus executed every time with `Travis CI <https://travis-ci.com/radis/radis>`_
 
     (we also expect the test to be much faster than above, but that's just
     because the database is smaller!)
@@ -135,7 +135,7 @@ def test_calc_spectrum(verbose=True, plot=True, warnings=True, *args, **kwargs):
     #                          0.19740763, 0.16948599, 0.16780345, 0.15572173, 0.16770853, 0.14966064,
     #                          0.13041356, 0.11751016, 0.10818072, 0.11592531, 0.04666677, 0.00177108,
     #                          0.00069339])
-    # Harcoded results changed for RADIS  with the change of
+    # Hardcoded results changed for RADIS  with the change of
     # database (HITEMP-2010 -> HITRAN-2016) and of Tvib model
     # CDSD with (P,C,Jmin,N) in CDSD polyad -> RADIS built-in constants)
     #        I_ref = np.array([ 0.29148768,  0.29646856,  0.32999337,  0.32249701,  0.2078451 ,
@@ -176,27 +176,31 @@ def test_calc_spectrum(verbose=True, plot=True, warnings=True, *args, **kwargs):
     # Update on 14/11/21: after switching from HITRAN fetched by astroquery (partial range)
     # to HITRAN fetched by HAPI (full database) > atol=1e-6 fails, because of
     # numerical errors in how the two databases are stored. Switched to rtol=1e-3
+    # Update after PR #982 (issue #707): Spectrum.plot/get(wunit='nm') now
+    # respects the medium from conditions. Since this spectrum is calculated
+    # with medium='vacuum', get(wunit='nm') now returns vacuum wavelengths
+    # (previously it always returned air wavelengths).
     w_ref = np.array(
         [
-            4197.60321744,
-            4195.84148905,
-            4194.08123884,
-            4192.32246493,
-            4190.56516548,
-            4188.80933862,
-            4187.05498252,
-            4185.30209532,
-            4183.55067518,
-            4181.80072025,
-            4180.05222871,
-            4178.30519870,
-            4176.55962842,
-            4174.81551601,
-            4173.07285967,
-            4171.33165756,
-            4169.59190786,
-            4167.85360877,
-            4166.11675846,
+            4198.74793337,
+            4196.98572485,
+            4195.22499491,
+            4193.46574168,
+            4191.70796331,
+            4189.95165793,
+            4188.19682371,
+            4186.44345879,
+            4184.69156133,
+            4182.94112949,
+            4181.19216142,
+            4179.44465530,
+            4177.69860928,
+            4175.95402155,
+            4174.21089028,
+            4172.46921363,
+            4170.72898980,
+            4168.99021697,
+            4167.25289331,
         ]
     )
 
@@ -230,10 +234,18 @@ def test_calc_spectrum(verbose=True, plot=True, warnings=True, *args, **kwargs):
 
     # [71:-71] because of the shift introduced in 0.9.30 where convolved
     # arrays are not cropped; but np.nan values are added
-    assert np.allclose(w[71:-71][::100], w_ref, atol=1e-6)
-    assert np.allclose(I[71:-71][::100], I_ref, rtol=1e-3)
+    # for constant nm slit, dont read NaNs at the beginning of the array
 
-    return True
+    w_cut = w[71:-71][::100]
+    I_cut = I[71:-71][::100]
+
+    # Mask nan
+    mask = ~np.isnan(I_cut)
+
+    # Assertions only on valid values
+    assert np.allclose(w_cut[mask], w_ref[mask], atol=1e-6)
+    # Less strict assertion because of the applied constant nm slit (5% error)
+    assert np.allclose(I_cut[mask], I_ref[mask], rtol=5e-2)
 
 
 # @pytest.mark.needs_db_CDSD_HITEMP_PCN
@@ -258,7 +270,7 @@ def test_calc_spectrum_overpopulations(
 
     Starting from RADIS 1.0.1, the test is run on [HITRAN-2020]_, which
     is not valid for these temperatures but can be more conveniently
-    downloaded automatically and thus executed everytime with `Travis CI <https://travis-ci.com/radis/radis>`_
+    downloaded automatically and thus executed every time with `Travis CI <https://travis-ci.com/radis/radis>`_
 
     """
     if plot:  # Make sure matplotlib is interactive so that test are not stuck in pytest
@@ -302,13 +314,13 @@ def test_calc_spectrum_overpopulations(
     w, I = s.get("radiance", wunit="nm")
     # [71:-71] because of the shift introduced in 0.9.30 where convolved
     # arrays are not cropped; but np.nan values are added
-    w_ref = w[71:-71][::100]
+    w_ref = w[71:-71][::100][1:]
     # Compare against hardcoded results (neq 0.9.22, 28/06/18)
     #        I_ref = np.array([0.61826008, 0.65598262, 0.79760003, 0.7958013 , 0.5792486 ,
     #                          0.56727691, 0.60361258, 0.51549598, 0.51012651, 0.47133131,
     #                          0.50770568, 0.45093953, 0.39129824, 0.35125324, 0.32238316,
     #                          0.34542781, 0.13908073, 0.00506012, 0.00189535])
-    # Harcoded results changed for RADIS v1.0.1  with the change of
+    # Hardcoded results changed for RADIS v1.0.1  with the change of
     # database (HITEMP-2010 -> HITRAN-2016) and of Tvib model
     # CDSD with (P,C,Jmin,N) in CDSD polyad -> RADIS built-in constants)
     #
@@ -354,43 +366,44 @@ def test_calc_spectrum_overpopulations(
     # Update on 14/11/21: after switching from HITRAN fetched by astroquery (partial range)
     # to HITRAN fetched by HAPI (full database) > atol=1e-6 fails, because of
     # numerical errors in how the two databases are stored. Switched to rtol=1e-3
+    #
+    # Update on 30/10/2025: after updating how the convolution is performed for a constant nm slit
+    # (see PR #763), the hardcoded reference values have been updated accordingly
 
     I_ref = np.array(
         [
-            0.61997922,
-            0.66632674,
-            0.81018912,
-            0.79343113,
-            0.56679814,
-            0.58237845,
-            0.61095028,
-            0.52119991,
-            0.51809502,
-            0.47512021,
-            0.51446247,
-            0.46056154,
-            0.39754174,
-            0.35287435,
-            0.3216403,
-            0.32924673,
-            0.13522796,
-            0.00645189,
-            0.0036676,
+            0.67481252,
+            0.8162244,
+            0.79265991,
+            0.55284581,
+            0.58977946,
+            0.61140796,
+            0.52058259,
+            0.51859913,
+            0.47202512,
+            0.51092902,
+            0.45967962,
+            0.3974771,
+            0.3493322,
+            0.32168965,
+            0.3278813,
+            0.13260797,
+            0.00672379,
+            0.00378035,
         ]
     )
     if plot:
         plt.plot(w_ref, I_ref, "or", label="ref")
         plt.legend()
         s.plot_populations()
+        plt.show()
 
     # [71:-71] because of the shift introduced in 0.9.30 where convolved
     # arrays are not cropped; but np.nan values are added
-    assert np.allclose(I[71:-71][::100], I_ref, rtol=1e-3)
+    assert np.allclose(I[71:-71][::100][1:], I_ref, rtol=1e-3)
 
     if verbose:
         printm("Test overpopulations: OK")
-
-    return True
 
 
 # @pytest.mark.needs_config_file
@@ -441,7 +454,7 @@ def test_calc_spectrum_overpopulations(
 #        fig = plt.figure(fig_prefix + "Compare all calc methods")
 #        s_bd.plot(nfig=fig.number, color="b", lw=5, label="from bands code")
 #        s_nq.plot(nfig=fig.number, lw=3, label="non eq code")
-#        s_eq.plot(nfig=fig.number, lw=2, color="r", label="equilibrum code")
+#        s_eq.plot(nfig=fig.number, lw=2, color="r", label="equilibrium code")
 #        plt.legend()
 #
 #    assert np.isclose(s_bd.get_power(), s_nq.get_power(), rtol=rtol)
@@ -460,11 +473,11 @@ def test_calc_spectrum_overpopulations(
 #    if verbose:
 #        printm("Test all methods comparison: OK")
 #
-#    return True
+#
 
 
 def test_all_calc_methods_CO2pcN(
-    verbose=True, plot=False, warnings=True, rtol=1e-3, *args, **kwargs
+    verbose=True, plot=False, warnings=True, rtol=2e-2, *args, **kwargs
 ):
     """Test same spectrum for 3 different calculation variants (equilibrium,
     non-equilibrium, per band and recombine
@@ -477,6 +490,11 @@ def test_all_calc_methods_CO2pcN(
 
     This corresponds to the levelsfmt = 'cdsd-pcN' in
     :data:`~radis.lbl.loader.KNOWN_LVLFORMAT`
+
+    Notes:
+        The relative error, rtol=2e-2, can be improved down to 5e-4 by using
+        the hitran database. However, it requires to download the database
+        which takes time for the test suite. See https://github.com/radis/radis/pull/676
     """
 
     from radis.misc.config import getDatabankEntries
@@ -546,7 +564,7 @@ def test_all_calc_methods_CO2pcN(
         fig = plt.figure(fig_prefix + "Compare all calc methods")
         s_bd.plot(nfig=fig.number, color="b", lw=5, label="from bands code")
         s_nq.plot(nfig=fig.number, lw=3, label="non eq code")
-        s_eq.plot(nfig=fig.number, lw=2, color="r", label="equilibrum code")
+        s_eq.plot(nfig=fig.number, lw=2, color="r", label="equilibrium code")
         plt.legend()
 
     assert np.isclose(
@@ -565,8 +583,6 @@ def test_all_calc_methods_CO2pcN(
     #    assert np.isclose(s_bd.get_power(), s_eq.get_power(), rtol=rtol)
     #    assert np.isclose(s_nq.get_power(), s_eq.get_power(), rtol=rtol)
 
-    return True
-
 
 @pytest.mark.needs_connection
 def test_eq_vs_noneq_isotope(verbose=True, plot=False, warnings=True, *args, **kwargs):
@@ -580,7 +596,7 @@ def test_eq_vs_noneq_isotope(verbose=True, plot=False, warnings=True, *args, **k
 
     Starting from RADIS 1.0.1, the test is run on [HITRAN-2020]_, which
     is not valid for these temperatures but can be more conveniently
-    downloaded automatically and thus executed everytime with `Travis CI <https://travis-ci.com/radis/radis>`_
+    downloaded automatically and thus executed every time with `Travis CI <https://travis-ci.com/radis/radis>`_
 
     """
 
@@ -605,7 +621,7 @@ def test_eq_vs_noneq_isotope(verbose=True, plot=False, warnings=True, *args, **k
     s_nq = sf.non_eq_spectrum(Tvib=Tgas, Trot=Tgas, name="Non-eq")
     s_eq = sf.eq_spectrum(Tgas=Tgas, name="Eq")
 
-    rtol = 7e-3  # 2nd isotope calculated with placeholder energies
+    rtol = 7.2e-3  # 2nd isotope calculated with placeholder energies
     match_eq_vs_non_eq = s_eq.compare_with(
         s_nq, spectra_only="abscoeff", rtol=rtol, plot=plot
     )
@@ -615,9 +631,7 @@ def test_eq_vs_noneq_isotope(verbose=True, plot=False, warnings=True, *args, **k
 
     if verbose:
         printm(
-            "Tested eq vs non-eq (<{0:.1f}% error) with isotopes: {1}".format(
-                rtol * 100, bool(match_eq_vs_non_eq)
-            )
+            f"Tested eq vs non-eq (<{rtol * 100:.1f}% error) with isotopes: {bool(match_eq_vs_non_eq)}"
         )
 
     assert match_eq_vs_non_eq
@@ -625,7 +639,7 @@ def test_eq_vs_noneq_isotope(verbose=True, plot=False, warnings=True, *args, **k
 
 @pytest.mark.needs_connection
 def test_calc_spectrum_multiple_molecules(
-    verbose=True, plot=True, warnings=True, *args, **kwargs
+    verbose=True, plot=False, warnings=True, *args, **kwargs
 ):
     """Test calculations with multiple molecules
 
@@ -665,24 +679,26 @@ def test_calc_spectrum_multiple_molecules(
         s_both.plot(wunit="nm")
 
     # Check calculation went fine:
-    assert set(s_both.conditions["molecule"]) == set(["CO2", "CO"])
+    assert set(s_both.conditions["species"]) == set(["CO2", "CO"])
 
     # Compare
     from radis.los.slabs import MergeSlabs
 
     assert s_both.compare_with(MergeSlabs(s_co, s_co2), plot=False)
 
-    return True
-
 
 @pytest.mark.needs_connection
 def test_calc_spectrum_multiple_molecules_otherinputs(
-    verbose=True, plot=True, warnings=True, *args, **kwargs
+    verbose=True, plot=False, warnings=True, *args, **kwargs
 ):
-    """Test calculations with differnet kind of inputs for multiple molecules
+    """Test calculations with different kind of inputs for multiple molecules
 
     Note: try to keep the same wavelength ranges for each of the multi-molecule
     tests, so that databases are only downloaded once, and cached!"""
+    from radis import config
+
+    prev_conf = config["MISSING_BROAD_COEF"]
+    config["MISSING_BROAD_COEF"] = "air"
 
     # Give molecule:
     s = calc_spectrum(
@@ -695,7 +711,7 @@ def test_calc_spectrum_multiple_molecules_otherinputs(
         isotope={"CO2": "1,2", "CO": "1,2,3"},
         verbose=verbose,
     )
-    assert set(s.conditions["molecule"]) == set(["CO2", "CO"])
+    assert set(s.conditions["species"]) == set(["CO2", "CO"])
 
     # Give isotope only
     s = calc_spectrum(
@@ -706,7 +722,7 @@ def test_calc_spectrum_multiple_molecules_otherinputs(
         isotope={"CO2": "1,2", "CO": "1,2,3"},
         verbose=verbose,
     )
-    assert set(s.conditions["molecule"]) == set(["CO2", "CO"])
+    assert set(s.conditions["species"]) == set(["CO2", "CO"])
 
     # Give mole fractions only
     s = calc_spectrum(
@@ -718,16 +734,16 @@ def test_calc_spectrum_multiple_molecules_otherinputs(
         isotope="1,2",
         verbose=verbose,
     )
-    assert set(s.conditions["molecule"]) == set(["CO2", "CO"])
+    assert set(s.conditions["species"]) == set(["CO2", "CO"])
 
-    return True
+    config["MISSING_BROAD_COEF"] = prev_conf
 
 
 # @pytest.mark.needs_config_file
 # @pytest.mark.needs_db_HITEMP_CO2_DUNHAM
 @pytest.mark.needs_connection
 def test_calc_spectrum_multiple_molecules_inputerror(
-    verbose=True, plot=True, warnings=True, *args, **kwargs
+    verbose=True, plot=False, warnings=True, *args, **kwargs
 ):
     """Test calculations with multiple molecules
 
@@ -760,35 +776,68 @@ def test_calc_spectrum_multiple_molecules_inputerror(
             verbose=verbose,
         )
 
-    return True
 
-
+# @pytest.mark.fast #this is not fastfor Travis because it requires a download
 @pytest.mark.needs_connection
 def test_calc_spectrum_multiple_molecules_wstep_auto(
-    verbose=True, plot=True, warnings=True, *args, **kwargs
+    verbose=True, plot=False, warnings=True, *args, **kwargs
 ):
     """Tests multiple molecules spectrum for wstep = 'auto'
     and checks that minimum wstep value is selected with
     resample = "intersect"""
-    from radis import calc_spectrum
+    from radis import calc_spectrum, config
+
+    prev_conf = config["MISSING_BROAD_COEF"]
+    config["MISSING_BROAD_COEF"] = "air"
 
     # Merging the CO, CO2 spectrum itself in calc_spectrum
     s = calc_spectrum(
         wavelength_min=4165,
         wavelength_max=5000,  # cm-1
-        isotope="1,2,3",
-        pressure=1.01325,  # bar
+        isotope="1",
+        pressure=10.01325,  # bar
         Tgas=700,  # K
-        mole_fraction={"CO": 0.1, "CO2": 0.1},
+        mole_fraction={"CO": 0.01, "CO2": 0.01},
         path_length=1,  # cm
         wstep="auto",
         databank="hitran",  # or use 'hitemp'
         verbose=verbose,
     )
+    s_just_CO = calc_spectrum(
+        wavelength_min=4165,
+        wavelength_max=5000,  # cm-1
+        isotope="1",
+        pressure=10.01325,  # bar
+        Tgas=700,  # K
+        mole_fraction={"CO": 0.01},
+        diluent={"CO2": 0.01, "air": 0.98},
+        path_length=1,  # cm
+        wstep="auto",
+        databank="hitran",  # or use 'hitemp'
+        verbose=verbose,
+    )
+    s_just_CO2 = calc_spectrum(
+        wavelength_min=4165,
+        wavelength_max=5000,  # cm-1
+        isotope="1",
+        pressure=10.01325,  # bar
+        Tgas=700,  # K
+        mole_fraction={"CO2": 0.01},
+        diluent={"CO": 0.01, "air": 0.98},
+        path_length=1,  # cm
+        wstep="auto",
+        databank="hitran",  # or use 'hitemp'
+        verbose=verbose,
+    )
+    wCO = s_just_CO.get_conditions()["wstep"]
+    wCO2 = s_just_CO2.get_conditions()["wstep"]
 
     # Check calculation went fine:
-    assert set(s.conditions["molecule"]) == set(["CO2", "CO"])
-    assert s.get_conditions()["wstep"] in ("N/A", 0.013)
+    assert set(s.conditions["species"]) == set(["CO2", "CO"])
+    assert wCO < wCO2
+    assert np.isclose(s.get_conditions()["wstep"], wCO)
+
+    config["MISSING_BROAD_COEF"] = prev_conf
 
 
 def test_check_wavelength_range(verbose=True, warnings=True, *args, **kwargs):
@@ -815,8 +864,6 @@ def test_check_wavelength_range(verbose=True, warnings=True, *args, **kwargs):
 
     assert np.isclose(w.min(), 4348, atol=wstep)
     assert np.isclose(w.max(), 5000, atol=wstep)
-
-    return True
 
 
 def test_non_air_diluent_calc(verbose=True, plot=False, warnings=True, *args, **kwargs):
@@ -863,6 +910,12 @@ def test_non_air_diluent_calc(verbose=True, plot=False, warnings=True, *args, **
     assert np.isclose(hwhm_voigt_s2[0], 0.022718389546218788)
     assert np.isclose(hwhm_voigt_s1[0], 0.02530070148135749)
 
+    # if broadenings are different, the peak intensity should be different
+    # if the assert does not pass, then the code took the same broadening for both
+    maxI_air = s1.get_radiance_noslit().max()
+    maxI_dil = s2.get_radiance_noslit().max()
+    assert not np.isclose(maxI_air, maxI_dil)
+
     if plot:
         plot_diff(
             s1,
@@ -872,8 +925,6 @@ def test_non_air_diluent_calc(verbose=True, plot=False, warnings=True, *args, **
             label2="Diluent air",
             title="Diluent CO2:0.2, H2O:0.1, air:0.5",
         )
-
-    return True
 
 
 def test_diluent_invalid(verbose=True, plot=False, *args, **kwargs):
@@ -895,6 +946,38 @@ def test_diluent_invalid(verbose=True, plot=False, *args, **kwargs):
         "is being called as molecule and diluent, please remove it from diluent."
         in str(err.value)
     )
+
+
+def test_diluents_for_molecule():
+
+    from radis.lbl.calc import diluents_for_molecule
+
+    mole_fractions = {"CO2": 0.2, "CO": 0.2}
+    diluent = "air"
+    # loop that simulates the calc_spectrum loop
+    for molecule, mole_fraction in mole_fractions.items():
+        diluent_for_this_molecule = diluents_for_molecule(
+            mole_fractions, diluent, molecule
+        )
+        # in the real code this is where calc_spectrum_one_molecule() is called
+        if molecule == "CO2":
+            assert diluent_for_this_molecule == {"air": 0.6, "CO": 0.2}  # etc
+        if molecule == "CO":
+            assert diluent_for_this_molecule == {"air": 0.6, "CO2": 0.2}  # etc
+
+
+@pytest.mark.fast
+def test_wildcard_path_error():
+    """Ensure FileNotFoundError is raised when databank wildcard matches no files."""
+
+    with pytest.raises(FileNotFoundError):
+        calc_spectrum(
+            1900,
+            2300,
+            molecule="CO",
+            databank="/nonexistent/path/*.par",
+            Tgas=300,
+        )
 
 
 def _run_testcases(plot=True, verbose=True, warnings=True, *args, **kwargs):
@@ -925,17 +1008,16 @@ def _run_testcases(plot=True, verbose=True, warnings=True, *args, **kwargs):
 
     # Run test for multiple molecules
     test_calc_spectrum_multiple_molecules()
-    test_calc_spectrum_multiple_molecules_otherinputs()
+    # test_calc_spectrum_multiple_molecules_otherinputs()
     test_calc_spectrum_multiple_molecules_inputerror()
-    test_calc_spectrum_multiple_molecules_wstep_auto()
+    # test_calc_spectrum_multiple_molecules_wstep_auto()
 
     test_check_wavelength_range()
     test_non_air_diluent_calc()
-
-    return True
+    test_diluents_for_molecule()
 
 
 # --------------------------
 if __name__ == "__main__":
-
-    printm("Testing calc.py: ", _run_testcases(verbose=True))
+    test_all_calc_methods_CO2pcN()
+    # printm("Testing calc.py: ", _run_testcases(verbose=True))

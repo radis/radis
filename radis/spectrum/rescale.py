@@ -3,20 +3,19 @@
 new spectral quantities that can be derived from existing ones, or rescale
 path_length or mole_fraction, or add overpopulations.
 
-Most of these are binded as methods to the Spectrum class, but stored here to
+Most of these are bound as methods to the Spectrum class, but stored here to
 unload the spectrum.py file
 
 
 Equations derived from the code using `pytexit <https://pytexit.readthedocs.io/en/latest/>`__
 
--------------------------------------------------------------------------------
+
 """
 
 from warnings import warn
 
-import astropy.units as u
 import numpy as np
-from numpy import exp
+from numpy import exp, expm1
 from numpy import log as ln
 
 from radis.misc.basics import all_in, any_in, compare_lists
@@ -48,7 +47,7 @@ non_rescalable_keys = ["abscoeff_continuum", "emisscoeff_continuum"]
 """str:  variables that cannot be rescaled (or not implemented): """
 # ... Check we have everyone (safety check!):
 # ... if it fails here, then we may have added a new key without adding a scaling
-# ... method. Explicitely add it in non_rescalableçkeys so an error is raised
+# ... method. Explicitly add it in non_rescalableçkeys so an error is raised
 # ... if trying to rescale a Spectrum that has such a quantity
 assert (
     compare_lists(
@@ -147,7 +146,7 @@ def _build_update_graph(
     Try it ::
 
         import radis
-        s = radis.test_spectrum()
+        s = radis.spectrum_test()
         _build_update_graph(s)
 
     Outputs ::
@@ -217,7 +216,7 @@ def _build_update_graph(
     if p_T_x is None:
         p_T_x = (
             "Tgas" in spec.conditions
-            and "pressure_mbar" in spec.conditions
+            and "pressure" in spec.conditions
             and "mole_fraction" in spec.conditions
         )
     if equilibrium is None:
@@ -254,12 +253,12 @@ def _build_update_graph(
     }
 
     def derives_from(what, *from_keys):
-        """Writes that quantity ``what`` can be infered by having all
+        r"""Writes that quantity ``what`` can be inferred by having all
         quantities ``from_keys``
 
         Examples
         --------
-        Radiance can be infered from emisscoeff if optically thin::
+        Radiance can be inferred from emisscoeff if optically thin::
 
             derives_from('radiance_noslit', 'emisscoeff')
 
@@ -282,7 +281,7 @@ def _build_update_graph(
     #
     # Note for Developers: all derives_from relationship should correspond to a
     # rescale method that was implemented. Only the developer can know that!
-    # If a rescaled relationship is implemetend but not added here it wont be
+    # If a rescaled relationship is implemented but not added here it wont be
     # used by the code when trying to add all quantities. If a relationship is
     # added here but not implemented it will crash during rescale (and explain why)
 
@@ -497,9 +496,7 @@ def get_recompute(spec, wanted, no_change=False, true_path_length=None):
                 if not can_recompute_key:
                     if __debug__:
                         printdbg(
-                            "... get_recompute: Can't recompute {0} with current keys: {1}. Finding something else".format(
-                                key, [k for k in from_keys if recompute[k]]
-                            )
+                            f"... get_recompute: Can't recompute {key} with current keys: {[k for k in from_keys if recompute[k]]}. Finding something else"
                         )
                     # cant recompute this quantity. Let's force recomputation
                     # of a given path. We'll arbitrary use the one will the fewer
@@ -541,7 +538,7 @@ def get_recompute(spec, wanted, no_change=False, true_path_length=None):
 def update(
     spec,
     quantity="all",
-    optically_thin="default",
+    optically_thin=None,
     assume_equilibrium="default",
     verbose=True,
 ):
@@ -549,8 +546,7 @@ def update(
     quantities and conditions.
 
     e.g: if `path_length` and `emisscoeff` are given, `radiance_noslit` can be recalculated
-    if `abscoeff` is also given, or without `abscoeff` in an optically thin configuration, else
-
+    if `abscoeff` is also given, or without `abscoeff` if the spectrum is optically thin.
 
     Parameters
     ----------
@@ -561,25 +557,36 @@ def update(
         be derived are recomputed. Default ``'all'``. See
         :py:data:`~radis.spectrum.utils.CONVOLUTED_QUANTITIES`
         and :py:data:`~radis.spectrum.utils.NON_CONVOLUTED_QUANTITIES`
-    optically_thin: True, False, or ``'default'``
-        determines whether to calculate radiance with or without self-absorption.
-        If ``'default'``, the value is determined from the ``'self_absorption'`` key
-        in Spectrum.conditions. If not given, ``False`` is taken. Default ``'default'``
-        Also updates the ``'self_absorption'`` key in conditions (creates it if
-        doesnt exist)
     assume_equilibrium: boolean
         if ``True``, only absorption coefficient ``abscoeff`` is recomputed
         and all values are derived from a calculation under equilibrium,
         using Kirchoff's Law. If ``default``, use the value stored in
         Spectrum conditions[``thermal_equilibrium``], else use ``False``.
+
+    Notes
+    -----
+    To compute radiance in the optically thin approximation (without
+    self-absorption), set ``spec.conditions['self_absorption'] = False``
+    before calling this method.
     """
+    import warnings
+
+    if optically_thin is not None:
+        warnings.warn(
+            "The `optically_thin` parameter is deprecated and will be removed in a future version. "
+            "To compute radiance in the optically thin approximation (without self-absorption), "
+            "set `spec.conditions['self_absorption'] = False` before calling this method.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        spec.conditions["self_absorption"] = not optically_thin
 
     # Check inputs
     # ------------
 
     # Get path length
     if "path_length" in list(spec.conditions.keys()):
-        path_length_cm = spec.conditions["path_length"]
+        path_length_cm, _ = spec.get_condition("path_length", "cm", return_unit=True)
         true_path_length = True
     else:
         path_length_cm = 1  # we dont know the exact path length, but some stuff can still be updated.
@@ -592,20 +599,9 @@ def update(
         assume_equilibrium = spec.conditions.get("thermal_equilibrium", False)
         assert assume_equilibrium in [True, False]  # prevent 'N/A' for instance
 
-    # Update optically thin
-    if optically_thin not in [True, False, "default"]:
-        raise ValueError("optically_thin must be one of True, False, 'default'")
-    if optically_thin == "default":
-        if "self_absorption" in list(spec.conditions.keys()):
-            optically_thin = not spec.conditions["self_absorption"]
-        else:
-            optically_thin = False
-    assert optically_thin in [True, False]
-    old_self_absorption = spec.conditions.get("self_absorption")
-    if old_self_absorption != (not optically_thin):
-        spec.conditions["self_absorption"] = not optically_thin
-        if verbose:
-            print(("self absorption set to:", spec.conditions["self_absorption"]))
+    # Ensure self_absorption condition exists (default: True, i.e. not optically thin)
+    if "self_absorption" not in spec.conditions:
+        spec.conditions["self_absorption"] = True
 
     initial = spec.get_vars()
 
@@ -632,13 +628,13 @@ def update(
     new_q = [k for k in spec.get_vars() if k not in initial]
     if verbose:
         if len(new_q) > 0:
-            print(("{0} new quantities added: {1}".format(spec.get_name(), new_q)))
+            print(f"{spec.get_name()} new quantities added: {new_q}")
 
     # Final checks
     for k in new_q:
         # make sure units exist
         if not k in spec.units:
-            raise ValueError("{0} added but unit is unknown".format(k))
+            raise ValueError(f"{k} added but unit is unknown")
 
     return spec
 
@@ -759,20 +755,26 @@ def rescale_abscoeff(
     elif (
         "xsection" in initial
         and "Tgas" in spec.conditions
-        and "pressure_mbar" in spec.conditions
+        and "pressure" in spec.conditions
         and "mole_fraction" in spec.conditions
     ):
         if __debug__:  # cm-1
             printdbg("... rescale: abscoeff k_2 = XS_2 * (x * p) / (k_b * T)")
         xsection = rescaled["xsection"]  # x already scaled
-        pressure_Pa = spec.conditions["pressure_mbar"] * 1e2
+
+        # Get pressure, temperature in S.I. units :
+        pressure_Pa, _ = spec.get_condition("pressure", "Pa", return_unit=True)
+        Tgas_K, _ = spec.get_condition("Tgas", "K", return_unit=True)
         x = spec.conditions["mole_fraction"]
-        Tgas = spec.conditions["Tgas"]  # K
+
         from radis.phys.constants import k_b
 
-        abscoeff_init = xsection * (x * pressure_Pa / k_b / Tgas) * 1e-6  # cm2
+        abscoeff_init = xsection * (x * pressure_Pa / k_b / Tgas_K) * 1e-6  # cm2
         if "xsection" in spec.units:
-            assert spec.units["xsection"] == "cm2"
+            assert (
+                spec.units["xsection"] == "cm2"
+                or spec.units["xsection"] == "cm2/molecule"
+            )
         unit = "cm-1"
 
     elif "abscoeff" in extra:  # cant calculate this one but let it go
@@ -791,11 +793,11 @@ def rescale_abscoeff(
         )
     else:
         raise ValueError(
-            "Can't rescale abscoeff if not all of the following are given : transmittance_noslit ({0}) ".format(
-                "transmittance_noslit" in initial
-            )
-            + "or absorbance ({0}), ".format("absorbance" in initial)
-            + "and true_path_length ({0}). ".format(true_path_length)
+            f"Can't rescale abscoeff if not all of the following are given : \n(1) (transmittance_noslit ({'transmittance_noslit' in initial}) "
+            + f"OR absorbance ({'absorbance' in initial})) "
+            + f"AND true_path_length ({true_path_length}). "
+            + f"\n(2) xsection ({'xsection' in initial}) AND Tgas ({'Tgas' in spec.conditions}) AND pressure"
+            + f"({'pressure' in spec.conditions}) AND mole_fraction ({'mole_fraction' in spec.conditions})"
         )
 
     # Then export rescaled value
@@ -824,7 +826,9 @@ def _recompute_from_abscoeff_at_equilibrium(
     units,
     recompute,
 ):
-    """
+    """Recompute all spectral quantities from the absorption coefficient.
+
+    Requires that were are at Thermal equilibrium.
 
     Parameters
     ----------
@@ -837,7 +841,7 @@ def _recompute_from_abscoeff_at_equilibrium(
     """
 
     def get_unit_radiance():
-        """In which unit to store radiance : use the existing one by default,
+        r"""In which unit to store radiance : use the existing one by default,
         or use "mW/cm2/sr/nm if spectrum stored in wavelength; 'mW/cm2/sr/cm-1'
         if Spectrum stored in wavenumber"""
         if spec.get_waveunit() == "cm-1":
@@ -846,7 +850,7 @@ def _recompute_from_abscoeff_at_equilibrium(
             return spec.units.get("radiance_noslit", "mW/cm2/sr/nm")
 
     def get_unit_emisscoeff(unit_radiance):
-        """Basically, unit of ``unit_radiance`` divided by ``cm``"""
+        r"""Basically, unit of ``unit_radiance`` divided by ``cm``"""
         if "/cm2" in unit_radiance:
             return unit_radiance.replace("/cm2", "/cm3")
         else:
@@ -875,6 +879,30 @@ def _recompute_from_abscoeff_at_equilibrium(
         rescaled["absorbance"] = absorbance
         units["absorbance"] = ""
 
+    # Calculate cross-section
+    if (
+        "xsection" in recompute
+        and "pressure" in spec.conditions
+        and "Tgas" in spec.conditions
+        and "mole_fraction" in spec.conditions
+        and spec.get_condition("mole_fraction")
+        != "N/A"  # ensure the slab is homogeneous
+    ):
+        # Calculate cross-section
+        pressure_Pa, _ = spec.get_condition("pressure", "Pa", return_unit=True)
+        Tgas_K, _ = spec.get_condition("Tgas", "K", return_unit=True)
+        mole_fraction = spec.get_condition("mole_fraction")
+        xsection = abscoeff2xsection(
+            abscoeff_cm1=abscoeff,
+            Tgas_K=Tgas,
+            mole_fraction=mole_fraction,
+            pressure_Pa=pressure_Pa,
+        )
+        # Store:
+        rescaled["xsection"] = xsection
+        units["xsection"] = "cm2"
+
+    # Calculate transmittance (without slit function)
     if (
         "transmittance_noslit" in recompute
         or "emissivity_noslit" in recompute
@@ -883,21 +911,25 @@ def _recompute_from_abscoeff_at_equilibrium(
     ):
         # Calculate transmittance
         transmittance_noslit = exp(-absorbance)
+        _transmittance_noslitm1 = expm1(-absorbance)
         # Store:
         rescaled["transmittance_noslit"] = transmittance_noslit
+        rescaled["_transmittance_noslitm1"] = _transmittance_noslitm1
         units["transmittance_noslit"] = ""
 
+    # Calculate emissivity (without slit function)
     if (
         "emissivity_noslit" in recompute
         or "radiance_noslit" in recompute
         or "emisscoeff" in recompute
-    ):
+    ):  # is only run when `transmittance_noslit = exp(-absorbance)` above is run
         # Calculate emissivity
-        emissivity_noslit = 1 - transmittance_noslit
+        emissivity_noslit = -expm1(-absorbance)  # 1 - transmittance_noslit
         # Store:
         rescaled["emissivity_noslit"] = emissivity_noslit
         units["emissivity_noslit"] = ""
 
+    # Calculate radiance (without slit function)
     if "radiance_noslit" in recompute or "emisscoeff" in recompute:
         # Calculate radiance
         Iunit_radiance = get_unit_radiance()
@@ -908,15 +940,22 @@ def _recompute_from_abscoeff_at_equilibrium(
         rescaled["radiance_noslit"] = radiance_noslit
         units["radiance_noslit"] = Iunit_radiance
 
-    if "emisscoeff" in recompute:
+    # Calculate emission coefficient
+    if (
+        "emisscoeff" in recompute
+    ):  # is only run when `transmittance_noslit = exp(-absorbance)` above is run
         # Calculate emission coefficient
-        b = transmittance_noslit == 1  # optically thin mask
+        b = absorbance == 0  # transmittance_noslit == 1  # optically thin mask
         emisscoeff = np.empty_like(abscoeff)
         emisscoeff[b] = (
             radiance_noslit[b] / new_path_length_cm
         )  # recalculate (opt thin)
         emisscoeff[~b] = (
-            radiance_noslit[~b] / (1 - transmittance_noslit[~b]) * abscoeff[~b]
+            radiance_noslit[~b]
+            / -expm1(-absorbance[~b])
+            * abscoeff[
+                ~b
+            ]  # (1 - transmittance_noslit[~b]) # is only run when `transmittance_noslit = exp(-absorbance)` above is run
         )  # recalculate (non opt thin)
         # Store:
         rescaled["emisscoeff"] = emisscoeff
@@ -981,7 +1020,7 @@ def rescale_emisscoeff(
     unit = None
 
     def get_emisscoeff_unit(unit_radiance):
-        """Basically, units of ``unit_radiance`` divided by ``cm``"""
+        r"""Basically, units of ``unit_radiance`` divided by ``cm``"""
         if "/cm2" in unit_radiance:
             return unit_radiance.replace("/cm2", "/cm3")
         else:
@@ -996,7 +1035,7 @@ def rescale_emisscoeff(
         assert "emisscoeff" in units
         return rescaled, units
 
-    # Firt get initial emisscoeff j1
+    # First get initial emisscoeff j1
     # -------------------
 
     if "emisscoeff" in initial:
@@ -1068,10 +1107,9 @@ def rescale_emisscoeff(
 
     else:
         if optically_thin:
-            msg = "Can't calculate emisscoeff if path_length ({0})".format(
-                true_path_length
-            ) + "and initial radiance_noslit ({0}) are not all given".format(
-                "radiance_noslit" in initial
+            msg = (
+                f"Can't calculate emisscoeff if path_length ({true_path_length})"
+                + f"and initial radiance_noslit ({'radiance_noslit' in initial}) are not all given"
             )
             if "emisscoeff" in extra:  # cant calculate this one but let it go
                 emisscoeff_init = None
@@ -1082,10 +1120,9 @@ def rescale_emisscoeff(
         else:
             msg = (
                 "Trying to get the emission coefficient (emisscoeff) for a non-optically "
-                + "thin column. Among the following required quantities, not all of them are given : path_length ({0}), radiance_noslit ({1}) ".format(
-                    true_path_length, "radiance_noslit" in initial
-                )
-                + "and abscoeff ({0}). ".format("abscoeff" in initial)
+                + "thin column. Among the following required quantities, not all of them are given : "
+                + f"path_length ({true_path_length}), radiance_noslit ({'radiance_noslit' in initial}) "
+                + f"and abscoeff ({'abscoeff' in initial}). "
                 + "See known Spectrum conditions with "
                 + "print(Spectrum)"
             )
@@ -1128,7 +1165,7 @@ def rescale_absorbance(
     extra,
     true_path_length,
 ):
-    """
+    r"""
 
     Parameters
     ----------
@@ -1225,10 +1262,8 @@ def rescale_absorbance(
         unit = ""
     else:
         msg = (
-            "Cant recalculate absorbance if scaled absoeff "
-            + "({0}) and true path_length ({1}) are not given".format(
-                "abscoeff" in rescaled, true_path_length
-            )
+            "Cant recalculate absorbance if scaled abscoeff "
+            + f"({'abscoeff' in rescaled}) and true path_length ({true_path_length}) are not given"
         )
         if "absorbance" in extra:  # cant calculate this one but let it go
             absorbance = None
@@ -1324,6 +1359,7 @@ def rescale_transmittance_noslit(
             printdbg("... rescale: transmittance_noslit T_2 = exp(-A_2)")
         absorbance = rescaled["absorbance"]  # x and L already scaled
         transmittance_noslit = exp(-absorbance)  # recalculate
+        _transmittance_noslitm1 = expm1(-absorbance)
         unit = get_transmittance_unit()
     elif "abscoeff" in rescaled and true_path_length:
         if __debug__:
@@ -1332,6 +1368,7 @@ def rescale_transmittance_noslit(
         assert units["abscoeff"] == "cm-1"
         absorbance = abscoeff * new_path_length_cm  # calculate
         transmittance_noslit = exp(-absorbance)  # recalculate
+        _transmittance_noslitm1 = expm1(-absorbance)
         unit = get_transmittance_unit()
     elif "transmittance_noslit" in initial:
         if __debug__:
@@ -1367,11 +1404,10 @@ def rescale_transmittance_noslit(
         absorbance *= new_mole_fraction / old_mole_fraction  # rescale x
         absorbance *= new_path_length_cm / old_path_length_cm  # rescale L
         transmittance_noslit = exp(-absorbance)
+        _transmittance_noslitm1 = expm1(-absorbance)
         unit = get_transmittance_unit()
     else:
-        msg = "Missing data to rescale transmittance. Expected scaled absorbance ({0})".format(
-            "absorbance" in rescaled
-        )
+        msg = f"Missing data to rescale transmittance. Expected scaled absorbance ({'absorbance' in rescaled})"
         #        +' or scaled abscoeff ({0}) and true_path_length ({1})'.format(
         #                'abscoeff' in rescaled, true_path_length)
         if "transmittance_noslit" in extra:  # cant calculate this one but let it go
@@ -1384,6 +1420,7 @@ def rescale_transmittance_noslit(
     # Export rescaled value
     if transmittance_noslit is not None:
         rescaled["transmittance_noslit"] = transmittance_noslit
+        rescaled["_transmittance_noslitm1"] = _transmittance_noslitm1
     if unit is not None:
         units["transmittance_noslit"] = unit
 
@@ -1502,7 +1539,7 @@ def rescale_radiance_noslit(
     unit = None
 
     def get_radiance_unit(unit_emisscoeff):
-        """get radiance_noslit unit from emisscoeff unit.
+        r"""get radiance_noslit unit from emisscoeff unit.
         Basically just multiply by ``cm``"""
         if "/cm3" in unit_emisscoeff:
             return unit_emisscoeff.replace("/cm3", "/cm2")
@@ -1542,9 +1579,18 @@ def rescale_radiance_noslit(
         transmittance_noslit = rescaled["transmittance_noslit"]
         b = transmittance_noslit == 1  # optically thin mask
         radiance_noslit = np.empty_like(emisscoeff)  # calculate L
-        radiance_noslit[~b] = (
-            emisscoeff[~b] / abscoeff[~b] * (1 - transmittance_noslit[~b])
-        )
+        if "_transmittance_noslitm1" in rescaled:
+            radiance_noslit[~b] = (
+                emisscoeff[~b]
+                / abscoeff[~b]
+                * -rescaled["_transmittance_noslitm1"][
+                    ~b
+                ]  # (1 - transmittance_noslit[~b])
+            )
+        else:
+            radiance_noslit[~b] = (
+                emisscoeff[~b] / abscoeff[~b] * (1 - transmittance_noslit[~b])
+            )
         radiance_noslit[b] = emisscoeff[b] * new_path_length_cm  # optically thin limit
         unit = get_radiance_unit(unit_emisscoeff=rescaled_units["emisscoeff"])
 
@@ -1590,10 +1636,8 @@ def rescale_radiance_noslit(
             msg = (
                 "Missing data to rescale radiance_noslit in "
                 + "optically thin mode. You need at least initial "
-                + "radiance_noslit ({0}), or scaled emission coefficient ({1}) ".format(
-                    "radiance_noslit" in initial, "emisscoeff" in rescaled
-                )
-                + "and true path length ({0}).".format(true_path_length)
+                + f"radiance_noslit ({'radiance_noslit' in initial}), or scaled emission coefficient ({'emisscoeff' in rescaled}) "
+                + f"and true path length ({true_path_length})."
             )
             if "radiance_noslit" in extra:  # cant calculate this one but let it go
                 radiance_noslit = None
@@ -1604,12 +1648,8 @@ def rescale_radiance_noslit(
         else:
             msg = (
                 "Missing data to recalculate radiance_noslit for a non-optically thin column. You need at least "
-                + "scaled emisscoeff ({0}), scaled transmittance_noslit ({1}), ".format(
-                    "emisscoeff" in rescaled, "transmittance_noslit" in rescaled
-                )
-                + "scaled abscoeff ({0}) and true_path_length ({1}). ".format(
-                    "abscoeff" in rescaled, true_path_length
-                )
+                + f"scaled emisscoeff ({'emisscoeff' in rescaled}), scaled transmittance_noslit ({'transmittance_noslit' in rescaled}), "
+                + f"scaled abscoeff ({'abscoeff' in rescaled}) and true_path_length ({true_path_length}). "
             )
             if "radiance_noslit" in extra:
                 radiance_noslit = None
@@ -1714,9 +1754,12 @@ def rescale_emissivity_noslit(spec, rescaled, rescaled_units, extra, true_path_l
     if "transmittance_noslit" in rescaled:
         if __debug__:
             printdbg("... rescale: emissivity_noslit e_2 = 1 - T_2")
-        # transmittivity already scaled
-        T2 = rescaled["transmittance_noslit"]
-        emissivity_noslit = 1 - T2  # recalculate
+        # transmissivity already scaled
+        if "_transmittance_noslitm1" in rescaled:
+            emissivity_noslit = -rescaled["_transmittance_noslitm1"]  # recalculate
+        else:
+            T2 = rescaled["transmittance_noslit"]
+            emissivity_noslit = 1 - T2
     else:
         msg = "transmittance_noslit needed to recompute emissivity_noslit"
         if "emissivity_noslit" in extra:  # cant calculate this one but let it go
@@ -1805,7 +1848,7 @@ def rescale_xsection(
     elif (
         "abscoeff" in rescaled
         and "Tgas" in spec.conditions
-        and "pressure_mbar" in spec.conditions
+        and "pressure" in spec.conditions
         and "mole_fraction" in spec.conditions
     ):
         if __debug__:  # cm-1
@@ -1813,21 +1856,21 @@ def rescale_xsection(
         abscoeff = rescaled["abscoeff"]  # x already scaled
         assert spec.units["abscoeff"] == "cm-1"
 
+        # Get pressure, temperature in S.I. units :
+        pressure_Pa, _ = spec.get_condition("pressure", "Pa", return_unit=True)
+        Tgas_K, _ = spec.get_condition("Tgas", "K", return_unit=True)
+
         xsection = abscoeff2xsection(
             abscoeff_cm1=abscoeff,
-            Tgas_K=spec.conditions["Tgas"],
+            Tgas_K=Tgas_K,
             mole_fraction=spec.conditions["mole_fraction"],
-            pressure_Pa=spec.conditions["pressure_mbar"] * 1e2,
+            pressure_Pa=pressure_Pa,
         )
         unit = "cm2"
     else:
         msg = (
             "Cant recalculate xsection if not all these quantities are given : "
-            + "scaled abscoeff ({0}), Tgas ({1}), pressure_mbar ({2})".format(
-                "abscoeff" in rescaled,
-                "Tgas" in spec.conditions,
-                "pressure_mbar" in spec.conditions,
-            )
+            + f"scaled abscoeff ({'abscoeff' in rescaled}), Tgas ({'Tgas' in spec.conditions}), pressure ({'pressure' in spec.conditions})"
         )
         if "xsection" in extra:  # cant calculate this one but let it go
             xsection = None
@@ -1894,8 +1937,8 @@ def _recalculate(
     optically_thin = spec.is_optically_thin()
     initial = spec.get_vars()  # quantities initially in spectrum
     if __debug__:
-        printdbg("... rescale: optically_thin: {0}".format(optically_thin))
-        printdbg("... rescale: initial quantities: {0}".format(initial))
+        printdbg(f"... rescale: optically_thin: {optically_thin}")
+        printdbg(f"... rescale: initial quantities: {initial}")
 
     # Check that inputs are valid names
     _check_quantity = quantity
@@ -1918,7 +1961,7 @@ def _recalculate(
     if any_in(initial, non_rescalable_keys):
         raise NotImplementedError(
             "Trying to rescale a Spectrum that has non scalable "
-            + "quantities: {0}".format([k for k in initial if k in non_rescalable_keys])
+            + f"quantities: {[k for k in initial if k in non_rescalable_keys]}"
             + "Remove them manually, or implement the scaling method."
         )
 
@@ -1941,7 +1984,7 @@ def _recalculate(
     else:
         raise ValueError(
             "unexpected type for quantity: expected str, got "
-            + "{0} ({1})".format(quantity, type(quantity))
+            + f"{quantity} ({type(quantity)})"
         )
     rescaled = {}  # quantities rescaled
 
@@ -1980,15 +2023,9 @@ def _recalculate(
 
         print(sys.exc_info())
         raise KeyError(
-            "Error in get_recompute (see above). Quantity `{0}` cannot be recomputed ".format(
-                err.args[0]
-            )
-            + "from available quantities in Spectrum ({0}) with ".format(
-                spec.get_vars()
-            )
-            + " conditions: optically thin ({0}), true_path_length ({1}), thermal equilibrium ({2})".format(
-                optically_thin, true_path_length, assume_equilibrium
-            )
+            f"Error in get_recompute (see above). Quantity `{err.args[0]}` cannot be recomputed "
+            + f"from available quantities in Spectrum ({spec.get_vars()}) with "
+            + f" conditions: optically thin ({optically_thin}), true_path_length ({true_path_length}), thermal equilibrium ({assume_equilibrium})"
             + ". Check how your equivalence tree is built: see rescale._build_update_graph()"
         )
     if assume_equilibrium == True:
@@ -2040,10 +2077,7 @@ def _recalculate(
         assert "abscoeff" in rescaled
         if not spec.is_at_equilibrium():
             warn(
-                "Rescaling with equilibrium assumption but Spectrum {0} does ".format(
-                    spec.get_name()
-                    + "not look at equilibrium. Check spectrum conditions"
-                )
+                f"Rescaling with equilibrium assumption but Spectrum {spec.get_name() + 'not look at equilibrium. Check spectrum conditions'} does "
             )
         wavenumber = spec.get_wavenumber()
         Tgas = spec.conditions["Tgas"]
@@ -2159,20 +2193,20 @@ def _recalculate(
             )
             apply_slit = apply_slit or slit_needed
 
-    if "xsection" in recompute:
-        rescaled, rescaled_units = rescale_xsection(
-            spec,
-            rescaled,
-            initial,
-            old_mole_fraction,
-            new_mole_fraction,
-            old_path_length_cm,
-            optically_thin,
-            waveunit,
-            rescaled_units,
-            extra,
-            true_path_length,
-        )
+        if "xsection" in recompute:
+            rescaled, rescaled_units = rescale_xsection(
+                spec,
+                rescaled,
+                initial,
+                old_mole_fraction,
+                new_mole_fraction,
+                old_path_length_cm,
+                optically_thin,
+                waveunit,
+                rescaled_units,
+                extra,
+                true_path_length,
+            )
 
     # delete former convoluted value if apply_slit will be used (just to be sure
     # we arent keeping a non rescaled value if something goes wrong)
@@ -2206,13 +2240,9 @@ def _recalculate(
             #                pass
             #            else:
             raise KeyError(
-                "Slit is needed to recompute some quantities ({0}) ".format(wanted)
+                f"Slit is needed to recompute some quantities ({wanted}) "
                 + "but not all conditions are given among slit_function "
-                + "({0}), slit_unit ({1}) and norm_by ({2})".format(
-                    "slit_function" in spec.conditions,
-                    "slit_unit" in spec.conditions,
-                    "norm_by" in spec.conditions,
-                )
+                + f"({'slit_function' in spec.conditions}), slit_unit ({'slit_unit' in spec.conditions}) and norm_by ({'norm_by' in spec.conditions})"
             )
         else:
             slit_function = spec.conditions["slit_function"]
@@ -2250,24 +2280,24 @@ def _recalculate(
     for q in wanted:
         if not q in rescaled_list:
             raise AssertionError(
-                "{0} could not be rescaled as wanted. ".format(q)
-                + "The following properties were rescaled: {0}".format(rescaled_list)
+                f"'{q}' could not be rescaled as wanted. "
+                + f"The following properties were rescaled: {rescaled_list}"
             )
     # ... everyone was added in the Spectrum properly
     final_list = spec.get_vars()
     for q in wanted:
         if not q in final_list:
             raise AssertionError(
-                "{0} is not in the final Spectrum. ".format(q)
-                + "Rescaled spectrum contains: {0}".format(final_list)
+                f"'{q}' is not in the final Spectrum. "
+                + f"Rescaled spectrum contains: {final_list}"
             )
     # ... "everyone was rescaled": check we didnt scale only part of the spectrum
     for q in initial:
         if not q in rescaled_list:
             raise AssertionError(
-                "{0} was initially in the Spectrum but was not ".format(q)
+                f"'{q}' was initially in the Spectrum but was not "
                 + "rescaled. This can lead to error. Rescaled spectrum "
-                + "contains: {0}".format(rescaled_list)
+                + f"contains: {rescaled_list}"
             )
     # ... all values have units
     for k in spec.get_vars():
@@ -2326,9 +2356,7 @@ def rescale_path_length(
         try:
             if spec.conditions["path_length"] != old_path_length:
                 warn(
-                    "path_length ({0}) doesnt match value given in conditions ({1})".format(
-                        old_path_length, spec.conditions["path_length"]
-                    )
+                    f"path_length ({old_path_length}) doesnt match value given in conditions ({spec.conditions['path_length']})"
                 )
         except KeyError:  # path_length not defined
             pass
@@ -2348,6 +2376,8 @@ def rescale_path_length(
             "Rescaling to 0 will loose information. Choose force " "= True"
         )
     # Convert units
+    import astropy.units as u
+
     new_path_length = convert_and_strip_units(new_path_length, u.cm)
     old_path_length = convert_and_strip_units(old_path_length, u.cm)
 
@@ -2356,8 +2386,8 @@ def rescale_path_length(
         qties = spec.get_vars()
         if q in qties and qns not in qties and not force:
             raise KeyError(
-                "Cant rescale {0} if {1} not stored. ".format(q, qns)
-                + " Use force=True to rescale anyway. {0}".format(q)
+                f"Cant rescale {q} if {qns} not stored. "
+                + f" Use force=True to rescale anyway. {q}"
                 + " will be deleted"
             )
 
@@ -2441,9 +2471,7 @@ def rescale_mole_fraction(
                 and not ignore_warnings
             ):
                 warn(
-                    "mole_fraction ({0}) doesnt match value given in conditions ({1})".format(
-                        old_mole_fraction, spec.conditions["mole_fraction"]
-                    )
+                    f"mole_fraction ({old_mole_fraction}) doesnt match value given in conditions ({spec.conditions['mole_fraction']})"
                 )
         except KeyError:  # mole fraction not defined
             pass
@@ -2460,9 +2488,7 @@ def rescale_mole_fraction(
     # Add warning is large mole fraction rescale
     if np.abs(new_mole_fraction - old_mole_fraction) > 0.3:
         warn(
-            "Large rescaling from {0} to {1}. ".format(
-                old_mole_fraction, new_mole_fraction
-            )
+            f"Large rescaling from {old_mole_fraction} to {new_mole_fraction}. "
             + "There may be significant changes in pressure broadening coefficients."
             + "You should calculate a new spectrum instead."
         )
@@ -2474,16 +2500,16 @@ def rescale_mole_fraction(
             "Rescaling to 0 will loose information. Choose force " "= True"
         )
     if new_mole_fraction > 1 and not force:
-        warn("rescaling to mole fraction > 1: {0}".format(new_mole_fraction))
+        warn(f"rescaling to mole fraction > 1: {new_mole_fraction}")
 
     for q in ["transmittance", "radiance"]:
         qns = q + "_noslit"
         qties = spec.get_vars()
         if q in qties and qns not in qties and not force:
             raise KeyError(
-                "Cant rescale {0} if {1} not stored.".format(q, qns)
+                f"Cant rescale {q} if {qns} not stored."
                 + "(you need to rescale before applying the slit again) "
-                + " Use force=True to rescale anyway, but {0}".format(q)
+                + f" Use force=True to rescale anyway, but {q}"
                 + " will be deleted"
             )
 
@@ -2527,7 +2553,7 @@ if __name__ == "__main__":
 
         import radis
 
-        s = radis.test_spectrum()
+        s = radis.spectrum_test()
         s.update("all")
         assert set(s.get_vars()) == set(
             [

@@ -7,7 +7,8 @@ Notes
 
 We try to use the same Computation parameters when possible, in particular
 the :py:attr:`~radis.lbl.factory.SpectrumFactory.broadening_max_width` of RADIS
-is defined in terms of WavenumberWingHW/HWHM in [HAPI]_
+is defined in terms of WavenumberWingHW/HWHM in [HAPI]_. This
+benchmark case of [HAPI], Table 7, Methane_III, is also featured in the [RADIS-2018] article.
 
 
 
@@ -25,7 +26,7 @@ Typical results on an XPS 15 laptop here::
     >>> Calculated with RADIS in 1.65s
 
 
--------------------------------------------------------------------------------
+
 
 """
 
@@ -61,10 +62,10 @@ if __name__ == "__main__":
     sf.fetch_databank("hitran")
 
     s = sf.eq_spectrum(Tgas=T, pressure=pressure_bar)
-    s.name = "RADIS ({0:.1f}s)".format(s.conditions["calculation_time"])
+    s.name = f"RADIS ({s.conditions['calculation_time']:.1f}s)"
 
     # Print our HWHM for comparison (a posteriori)
-    print(("HWHM max {0:.2f} cm-1".format(sf.df1.hwhm_voigt.max())))
+    print((f"HWHM max {sf.df1.hwhm_voigt.max():.2f} cm-1"))
     print(
         (
             "WavenumberWingHW/HWHM",
@@ -102,16 +103,14 @@ if __name__ == "__main__":
     t0 = time()
     nu, coef = calc_hapi()
     t0 = time() - t0
-    print(("Calculated with HAPI in {0:.2f}s".format(t0)))
+    print(f"Calculated with HAPI in {t0:.2f}s")
 
     s_hapi = Spectrum.from_array(nu, coef, "abscoeff", wunit="cm-1", unit="cm-1")
-    s_hapi.name = "HAPI ({0:.1f}s)".format(t0)
+    s_hapi.name = f"HAPI ({t0:.1f}s)"
 
     plot_diff(s_hapi, s, "abscoeff")
 
-    print(
-        ("Calculated with RADIS in {0:.2f}s".format(s.conditions["calculation_time"]))
-    )
+    print((f"Calculated with RADIS in {s.conditions['calculation_time']:.2f}s"))
     print(("Number of lines in RADIS:", len(sf.df0)))
 
 #    plt.savefig('radis_vs_hapi_test_large_ch4.pdf')

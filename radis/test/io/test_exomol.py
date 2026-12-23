@@ -5,11 +5,92 @@ Created on Mon Jul 19 22:44:39 2021
 @author: erwan
 """
 
+from decimal import Decimal
+from fractions import Fraction
+
+import astropy.units as u
+import numpy as np
 import pytest
 
 from radis.io.exomol import get_exomol_database_list, get_exomol_full_isotope_name
 
+conditions = {
+    "wmin": 2002 / u.cm,
+    "wmax": 2300 / u.cm,
+    "molecule": "CO",
+    "isotope": "1",
+    "pressure": 1.01325,  # bar
+    "mole_fraction": 0.1,
+    "path_length": 1,  # cm
+    "verbose": True,
+}
 
+
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    "fetch_kwargs",
+    [{}, {"isotope": 1}, {"isotope": "1"}, {"isotope": np.int64(1)}],
+    ids=["default", "int", "str", "np.int64"],
+)
+def test_fetch_exomol_valid_isotope(fetch_kwargs, monkeypatch):
+    """Check that valid ``isotope`` values pass validation in fetch_exomol
+    and are converted to int (offline).
+
+    See https://github.com/radis/radis/issues/1045"""
+
+    import radis.io.exomol
+    from radis.io.exomol import fetch_exomol
+
+    class _Stop(Exception):
+        pass
+
+    received = []
+
+    def _fake_get_exomol_full_isotope_name(molecule, isotope):
+        received.append(isotope)
+        raise _Stop
+
+    monkeypatch.setattr(
+        radis.io.exomol,
+        "get_exomol_full_isotope_name",
+        _fake_get_exomol_full_isotope_name,
+    )
+
+    with pytest.raises(_Stop):
+        fetch_exomol("SiO", "EBJT", **fetch_kwargs)
+    assert received == [1]
+    assert type(received[0]) is int
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    "isotope",
+    ["1,2", "abc", None, 1.5, 1.0, True, Decimal("1.7"), Fraction(3, 2)],
+    ids=repr,
+)
+def test_fetch_exomol_invalid_isotope(isotope, monkeypatch):
+    """Check that invalid ``isotope`` values raise before anything is fetched
+    in fetch_exomol (offline).
+
+    See https://github.com/radis/radis/issues/1045"""
+
+    import radis.io.exomol
+    from radis.io.exomol import fetch_exomol
+
+    def _fake_get_exomol_full_isotope_name(molecule, isotope):
+        raise AssertionError(f"isotope={isotope!r} passed validation")
+
+    monkeypatch.setattr(
+        radis.io.exomol,
+        "get_exomol_full_isotope_name",
+        _fake_get_exomol_full_isotope_name,
+    )
+
+    with pytest.raises(ValueError, match="must be an integer"):
+        fetch_exomol("SiO", "EBJT", isotope=isotope)
+
+
+@pytest.mark.needs_connection
 def test_exomol_parsing_functions(verbose=True, *args, **kwargs):
     """Test functions used to parse ExoMol website"""
 
@@ -27,8 +108,8 @@ def test_exomol_parsing_functions(verbose=True, *args, **kwargs):
     #  Note : this may change if new databases are added ; test would have to
     # be updated in that case.
     databases, recommended = get_exomol_database_list("CH4", "12C-1H4")
-    assert databases == ["xsec-YT10to10", "YT10to10", "YT34to10"]
-    assert recommended == "YT34to10"
+    assert sorted(databases) == sorted(["xsec-MM", "YT10to10", "YT34to10", "MM"])
+    assert recommended == "MM"
 
     # Test that these databases are found
     KNOWN_EXOMOL_DATABASE_NAMES = {
@@ -45,63 +126,32 @@ def test_exomol_parsing_functions(verbose=True, *args, **kwargs):
 
 
 @pytest.mark.needs_connection
-def test_calc_exomol_spectrum(verbose=True, plot=True, *args, **kwargs):
-    """Auto-fetch and calculate a SiO spectrum from the ExoMol database
-
-    https://github.com/radis/radis/pull/320#issuecomment-884508206
-    """
-    from radis import calc_spectrum
-
-    s = calc_spectrum(
-        1080,
-        1320,  # cm-1
-        molecule="SiO",
-        isotope="1",
-        pressure=1.01325,  # bar
-        Tgas=1000,  # K
-        mole_fraction=0.1,
-        path_length=1,  # cm
-        broadening_method="fft",  # @ dev: Doesn't work with 'voigt'
-        databank=("exomol", "EBJT"),
-        verbose=verbose,
-    )
-    s.apply_slit(1, "cm-1")  # simulate an experimental slit
-    if plot:
-        s.plot("radiance")
-
-
-@pytest.mark.needs_connection
-def test_calc_exomol_vs_hitemp(verbose=True, plot=True, *args, **kwargs):
+@pytest.mark.needs_HITRAN_credentials
+def test_calc_exomol_vs_hitemp(verbose=True, plot=False, *args, **kwargs):
     """Auto-fetch and calculate a CO spectrum from the ExoMol database
-    (HITEMP lineset)   and compare to HITEMP (on the HITRAN server)
+    (HITEMP lineset) and compare to HITEMP (on the HITRAN server)
 
     https://github.com/radis/radis/pull/320#issuecomment-884508206
     """
-    import astropy.units as u
 
-    from radis import calc_spectrum
+    from radis import SpectrumFactory
 
-    conditions = {
-        "wmin": 2002 / u.cm,
-        "wmax": 2300 / u.cm,
-        "molecule": "CO",
-        "isotope": "2",
-        "pressure": 1.01325,  # bar
-        "Tgas": 1000,  # K
-        "mole_fraction": 0.1,
-        "path_length": 1,  # cm
-        "broadening_method": "fft",  # @ dev: Doesn't work with 'voigt'
-        "verbose": True,
-    }
+    sf = SpectrumFactory(**conditions)
 
-    s_exomol = calc_spectrum(
-        **conditions, databank="exomol", name="EXOMOL/HITEMP (default broadening)"
+    # ExoMol
+    sf.fetch_databank(
+        source="exomol",
+        database="Li2015",
+        broadf=False,
+        broadf_download=False,  # accelerates the test!
     )
-    s_hitemp = calc_spectrum(
-        **conditions,
-        databank="hitemp",
-        name="HITEMP (Air broadened)",
+    s_exomol = sf.eq_spectrum(Tgas=1000, path_length=1)
+
+    sf.fetch_databank(
+        source="hitemp",
     )
+    s_hitemp = sf.eq_spectrum(Tgas=1000, path_length=1, name="HITEMP (Air broadened)")
+
     if plot:
         s_exomol.plot(
             lw=3,
@@ -111,15 +161,41 @@ def test_calc_exomol_vs_hitemp(verbose=True, plot=True, *args, **kwargs):
 
         plt.legend()
 
-    # Broadening coefficients are different but areas under the lines should be the same :
-    import numpy as np
-
+    # Broadening coefficients are different but areas under the lines should be the same:
     assert np.isclose(
         s_exomol.get_integral("abscoeff"), s_hitemp.get_integral("abscoeff"), rtol=0.001
     )
 
 
+@pytest.mark.needs_connection
+def test_exomol_parallel_vs_sequential(tmp_path, verbose=True, *args, **kwargs):
+    """Test that parallel fetch_exomol produces same DataFrame as sequential"""
+    import pandas as pd
+
+    from radis.io.exomol import fetch_exomol
+
+    molecule = "CO"
+    isotope = 1
+    wmin = 2000
+    wmax = 2010
+
+    def get_df(parallel, path):
+        return fetch_exomol(
+            molecule=molecule,
+            isotope=isotope,
+            load_wavenum_min=wmin,
+            load_wavenum_max=wmax,
+            parallel=parallel,
+            clean_cache_files=False,
+            verbose=False,
+            local_databases=path,
+        )
+
+    df_seq = get_df(parallel=False, path=tmp_path / "seq")
+    df_par = get_df(parallel=True, path=tmp_path / "par")
+    pd.testing.assert_frame_equal(df_seq, df_par)
+
+
 if __name__ == "__main__":
-    test_exomol_parsing_functions()
-    test_calc_exomol_spectrum()
+    # test_exomol_parsing_functions()
     test_calc_exomol_vs_hitemp()

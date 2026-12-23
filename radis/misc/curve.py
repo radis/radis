@@ -18,14 +18,11 @@ Routine Listing
 - :func:`~radis.misc.curve.curve_divide`
 
 
--------------------------------------------------------------------------------
 """
 
 import warnings
 
 import numpy as np
-from scipy.interpolate import interp1d
-from scipy.spatial.distance import cdist
 
 
 def curve_distance(w1, I1, w2, I2, discard_out_of_bounds=True):
@@ -79,6 +76,8 @@ def curve_distance(w1, I1, w2, I2, discard_out_of_bounds=True):
     norm_I1 = np.max(I1) - np.min(I1)
     norm_I2 = np.max(I2) - np.min(I2)
 
+    from scipy.spatial.distance import cdist
+
     dist = cdist(
         np.array((w1 / norm_w1, I1 / norm_I1)).T,
         np.array((w2 / norm_w2, I2 / norm_I2)).T,
@@ -96,7 +95,7 @@ def curve_add(w1, I1, w2, I2, is_sorted=False, kind="linear"):
     """Add curve (w2, I2) from (w1, I1) Linearly interpolates if the two ranges
     dont match. Fills out of bound parameters with nan.
 
-    Similar to OriginPro's "Simple Curve Math Substract"
+    Similar to OriginPro's "Simple Curve Math Subtract"
 
     .. note::
         for higher accuracy, choose (w2, I2) has the curve with the highest
@@ -128,10 +127,10 @@ def curve_add(w1, I1, w2, I2, is_sorted=False, kind="linear"):
 
 
 def curve_substract(w1, I1, w2, I2, is_sorted=False, kind="linear"):
-    """Substracts curve (w2, I2) from (w1, I1) Linearly interpolates if the two
+    """Subtracts curve (w2, I2) from (w1, I1) Linearly interpolates if the two
     ranges dont match. Fills out of bound parameters with nan.
 
-    Similar to OriginPro's "Simple Curve Math Substract"
+    Similar to OriginPro's "Simple Curve Math Subtract"
 
     .. note::
         for higher accuracy, choose (w2, I2) has the curve with the highest
@@ -166,7 +165,7 @@ def curve_multiply(w1, I1, w2, I2, is_sorted=False, kind="linear"):
     """Multiply curve (w2, I2) with (w1, I1) Linearly interpolates if the two
     ranges dont match. Fills out of bound parameters with nan.
 
-    Similar to OriginPro's "Simple Curve Math Substract"
+    Similar to OriginPro's "Simple Curve Math Subtract"
 
     .. note::
         for higher accuracy, choose (w2, I2) has the curve with the highest
@@ -200,7 +199,7 @@ def curve_divide(w1, I1, w2, I2, is_sorted=False, kind="linear", interpolation=1
     """Divides curve (w1, I1) by (w2, I2) Linearly interpolates if the two
     ranges dont match. Fills out of bound parameters with nan.
 
-    Similar to OriginPro's "Simple Curve Math Substract"
+    Similar to OriginPro's "Simple Curve Math Subtract"
 
     .. note::
         for higher accuracy, choose (w2, I2) has the curve with the highest
@@ -282,6 +281,8 @@ def _curve_interpolate(w1, I1, w2, I2, is_sorted=False, kind="linear"):
 
     # resample if needed
     if not np.array_equal(w1, w2):
+        from scipy.interpolate import interp1d
+
         f = interp1d(w2, I2, kind=kind, bounds_error=False)
         I2 = f(w1)
 

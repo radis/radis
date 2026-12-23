@@ -18,7 +18,7 @@ Routine Listings
 - :func:`~radis.spectrum.compare.plot_diff`
 
 
--------------------------------------------------------------------------------
+
 
 
 
@@ -109,8 +109,8 @@ def get_diff(
 
     # Get data
     # ----
-    w1, I1 = s1.get(var, wunit=wunit, Iunit=Iunit, trim_nan=True)
-    w2, I2 = s2.get(var, wunit=wunit, Iunit=Iunit, trim_nan=True)
+    w1, I1 = s1.get(var, wunit=wunit, Iunit=Iunit, copy=False, trim_nan=True)
+    w2, I2 = s2.get(var, wunit=wunit, Iunit=Iunit, copy=False, trim_nan=True)
 
     if not resample:
         if not array_allclose(w1, w2):
@@ -175,8 +175,8 @@ def get_ratio(
 
     # Get data
     # ----
-    w1, I1 = s1.get(var, wunit=wunit, Iunit=Iunit)
-    w2, I2 = s2.get(var, wunit=wunit, Iunit=Iunit)
+    w1, I1 = s1.get(var, wunit=wunit, Iunit=Iunit, copy=False)
+    w2, I2 = s2.get(var, wunit=wunit, Iunit=Iunit, copy=False)
 
     if not resample:
         if not array_allclose(w1, w2):
@@ -187,10 +187,17 @@ def get_ratio(
 
 
 def get_distance(
-    s1: Spectrum, s2: Spectrum, var, wunit="default", Iunit="default", resample=True
+    s1: Spectrum,
+    s2: Spectrum,
+    var,
+    wunit="default",
+    Iunit="default",
+    resample=True,
+    normalize=False,
+    normalize_how="max",
 ):
-    # type: (Spectrum, Spectrum, str, str, str, str, bool) -> np.array, np.array
-    """Get a regularized Euclidian distance between two spectra ``s1`` and
+    # type: (Spectrum, Spectrum, str, str, str, str, bool, bool, str) -> np.array, np.array
+    r"""Get a regularized Euclidian distance between two spectra ``s1`` and
     ``s2``
 
     This regularized Euclidian distance minimizes the effect of a small shift in
@@ -204,7 +211,7 @@ def get_distance(
 
     .. math::
 
-        \hat{A} = \\frac{A}{max(A) - min(A)}
+        \hat{A} = \frac{A}{max(A) - min(A)}
 
     If waveranges dont match, ``s2`` is interpolated over ``s1``.
 
@@ -230,6 +237,21 @@ def get_distance(
     medium: 'air', 'vacuum', default'
         propagating medium to compare in (if in wavelength)
 
+    Other Parameters
+    ----------------
+    normalize: bool, or tuple
+        if ``True``, normalize the two spectra before computing distance.
+        If a tuple (ex: ``(4168, 4180)``), normalize on this range only. The unit
+        is that of the first Spectrum by default (use ``wunit`` to change). Ex::
+
+            get_distance(s_exp, s_calc, var, normalize=(4178, 4180))
+
+        Default ``False``
+    normalize_how: ``'max'``, ``'area'``, ``'mean'``
+        how to normalize. ``'max'`` is the default but may not be suited for very
+        noisy experimental spectra. ``'area'`` will normalize the integral to 1.
+        ``'mean'`` will normalize by the mean amplitude value
+
     Notes
     -----
     Uses :func:`~radis.misc.curve.curve_distance` internally
@@ -243,14 +265,28 @@ def get_distance(
     :func:`~radis.spectrum.compare.plot_diff`,
     :meth:`~radis.spectrum.spectrum.compare_with`
     """
-    # TODO: normalize with Imax, wmax
+
+    if normalize:
+        if isinstance(normalize, tuple):
+            wrange = normalize
+        else:
+            wrange = ()
+        var, wunit, Iunit = get_default_units(s1, s2, var=var, wunit=wunit, Iunit=Iunit)
+        s1 = s1.take(var).normalize(
+            wrange=wrange, normalize_how=normalize_how, wunit=wunit
+        )
+        s2 = s2.take(var).normalize(
+            wrange=wrange, normalize_how=normalize_how, wunit=wunit
+        )
+        Iunit = s1.units[var]
+        assert Iunit == s2.units[var]
 
     var, wunit, Iunit = get_default_units(s1, s2, var=var, wunit=wunit, Iunit=Iunit)
 
     # Get data
     # ----
-    w1, I1 = s1.get(var, wunit=wunit, Iunit=Iunit)
-    w2, I2 = s2.get(var, wunit=wunit, Iunit=Iunit)
+    w1, I1 = s1.get(var, wunit=wunit, Iunit=Iunit, copy=False)
+    w2, I2 = s2.get(var, wunit=wunit, Iunit=Iunit, copy=False)
 
     if not resample:
         if not array_allclose(w1, w2):
@@ -412,14 +448,14 @@ def get_residual_integral(
 
     ::
 
-        res = trapz(I2-I1, w1) / trapz(I1, w1)
+        res = trapezoid(I2-I1, w1) / trapezoid(I1, w1)
 
     Note: when the considered variable is ``transmittance`` or ``transmittance_noslit``,
     the *upper* integral is used (up to 1) to normalize the integral difference
 
     ::
 
-        res = trapz(I2-I1, w1) / trapz(1-I1, w1)
+        res = trapezoid(I2-I1, w1) / trapezoid(1-I1, w1)
 
     Parameters
     ----------
@@ -445,7 +481,7 @@ def get_residual_integral(
     For I1, I2, the values of 'var' in s1 and s2, respectively, residual
     is calculated as::
 
-        res = trapz(I2-I1, w1) / trapz(I1, w1)
+        res = trapezoid(I2-I1, w1) / trapezoid(I1, w1)
 
     0 values for I1 yield nans except if I2 = I1 = 0
 
@@ -466,7 +502,7 @@ def get_residual_integral(
 
     # Get data
     # ----
-    w1, I1 = s1.get(var, wunit=wunit, Iunit=Iunit)
+    w1, I1 = s1.get(var, wunit=wunit, Iunit=Iunit, copy=False)
     wdiff, dI = get_diff(s1, s2, var, wunit=wunit, Iunit=Iunit, resample=True)
 
     # mask for 0
@@ -476,12 +512,14 @@ def get_residual_integral(
         b = np.isnan(I1)
         w1, I1 = w1[~b], I1[~b]
 
-    if var in ["transmittance", "transmittance_noslit"]:
-        norm = 1 - np.trapz(I1, w1)
-    else:
-        norm = np.trapz(I1, w1)
+    from scipy.integrate import trapezoid
 
-    return np.abs(np.trapz(dI, wdiff)) / norm
+    if var in ["transmittance", "transmittance_noslit"]:
+        norm = 1 - trapezoid(I1, w1)
+    else:
+        norm = trapezoid(I1, w1)
+
+    return np.abs(trapezoid(dI, wdiff)) / norm
 
 
 def get_default_units(
@@ -540,10 +578,10 @@ def get_default_units(
             s1.units[var]
         except KeyError:  # unit not defined in dictionary
             raise KeyError(
-                "Iunit not defined in spectrum for variable {0}. ".format(var)
-                + "Cant use default unit. Specify unit in s.units['{0}'].".format(var)
+                f"Iunit not defined in spectrum for variable {var}. "
+                + f"Cant use default unit. Specify unit in s.units['{var}']."
             )
-        # get default (note that defaut "Iunit" may depend on waveunit used. Let s.get() handle this)
+        # get default (note that default "Iunit" may depend on waveunit used. Let s.get() handle this)
         _, _, _, Iunit = s1.get(
             var, wunit=wunit, Iunit="default", copy=False, return_units="as_str"
         )
@@ -594,7 +632,7 @@ def _get_wdiff_Idiff(
 
     for method in methods:
         if diff_window != 0 and method != "diff":
-            raise NotImplementedError("diff_window with method {0}".format(method))
+            raise NotImplementedError(f"diff_window with method {method}")
 
     # Get data
     # ----
@@ -633,13 +671,13 @@ def _get_wdiff_Idiff(
                     s1, s2, var=var, wunit=wunit, Iunit=Iunit, resample=resample
                 )
             else:
-                raise ValueError("Unknown comparison method: {0}".format(method))
+                raise ValueError(f"Unknown comparison method: {method}")
             wdiffs.append(wdiff)
             Idiffs.append(Idiff)
         else:
             if method == "distance":
                 raise NotImplementedError(
-                    "{0} was not implemented yet for normalized spectra".format(method)
+                    f"{method} was not implemented yet for normalized spectra"
                 )
             elif method == "diff":
                 if not resample:
@@ -650,7 +688,7 @@ def _get_wdiff_Idiff(
                     s1, s2, var=var, wunit=wunit, Iunit=Iunit, resample=resample
                 )
             else:
-                raise ValueError("Unknown comparison method: {0}".format(method))
+                raise ValueError(f"Unknown comparison method: {method}")
             wdiffs.append(wdiff)
             Idiffs.append(Idiff)
     return s1, s2, wdiffs, Idiffs, methods
@@ -718,7 +756,7 @@ def plot_diff(
             method=['diff', 'ratio']
 
     normalize: bool
-        Normalize the spectra to be ploted
+        Normalize the spectra to be plotted
 
     Other Parameters
     ----------------'
@@ -744,7 +782,8 @@ def plot_diff(
         Default is ``False``. By default won't save anything, type the path of the
         destination if you want to save it (format in the name).
     show: Bool
-        Default is ``True``. Will show the plots : bad if there are more than 20.
+        Default is ``True``. Will show the plots. You should switch to ``False`` if there are more than 20 calls of this function to avoid memory load during execution.
+        If ``False``, you can show the plot(s) with ``plt.show()``
     show_residual: bool
         if ``True``, calculates and shows on the graph the residual in L2 norm.
         See :func:`~radis.spectrum.compare.get_residual`. ``diff_window`` is
@@ -823,18 +862,12 @@ def plot_diff(
     :py:func:`~radis.spectrum.compare.get_residual`,
     :py:meth:`~radis.spectrum.spectrum.Spectrum.compare_with`
     """
+    import matplotlib
     import matplotlib.pyplot as plt
     from matplotlib import gridspec
     from matplotlib.widgets import MultiCursor
 
     from radis.misc.plot import fix_style, set_style
-
-    if (not show) and (
-        not save
-    ):  # I added this line to avoid calculus in the case there is nothing to do (Minou)
-        if verbose:
-            print("plot_diff : Nothing to do")
-        return None, None
 
     var, wunit, Iunit = get_default_units(s1, s2, var=var, wunit=wunit, Iunit=Iunit)
 
@@ -866,7 +899,7 @@ def plot_diff(
     ax1 = []
     for i in range(len(methods)):
         ax1i = fig.add_subplot(gs[i + 1])
-        ax1i.get_shared_x_axes().join(ax0, ax1i)
+        ax1i.sharex(ax0)
         ax1i.ticklabel_format(useOffset=False)
         ax1.append(ax1i)
 
@@ -890,18 +923,18 @@ def plot_diff(
     # Plot compared spectra
     # ... note: if 'normalize', s1 & s2 have been edited by _get_wdiff_Idiff
     ax0.plot(
-        *s1.get(var, wunit=wunit, Iunit=Iunit),
+        *s1.get(var, wunit=wunit, Iunit=Iunit, copy=False),
         style,
         color="k",
         lw=3 * lw_multiplier,
-        label=label1
+        label=label1,
     )
     ax0.plot(
-        *s2.get(var, wunit=wunit, Iunit=Iunit),
+        *s2.get(var, wunit=wunit, Iunit=Iunit, copy=False),
         style,
         color="r",
         lw=1 * lw_multiplier,
-        label=label2
+        label=label2,
     )
     ax0.set_yscale(yscale)
 
@@ -913,13 +946,22 @@ def plot_diff(
         ax0.legend(**legendargs)
 
     # Start to 0
-    if var in ["radiance_noslit", "radiance", "abscoeff", "absorbance"]:
+    if (
+        var in ["radiance_noslit", "radiance", "abscoeff", "absorbance"]
+        and yscale != "log"
+    ):
         ax0.set_ylim(bottom=0)
 
     # plot difference (sorted)
     for ax1i, wdiff, Idiff in zip(ax1, wdiffs, Idiffs):
         b = np.argsort(wdiff)
-        ax1i.plot(wdiff[b], Idiff[b], style, color="k", lw=1 * lw_multiplier)
+
+        if yscale != "log":
+            ax1i.plot(wdiff[b], Idiff[b], style, color="k", lw=1 * lw_multiplier)
+        else:
+            ax1i.plot(
+                wdiff[b], np.abs(Idiff[b]), style, color="k", lw=1 * lw_multiplier
+            )
 
     # Write labels
     ax1[-1].set_xlabel(make_up(xlabel))
@@ -927,7 +969,7 @@ def plot_diff(
         fig.text(
             0.02,
             0.5,
-            ("{0} (norm.)".format(make_up(var))),
+            (f"{make_up(var)} (norm.)"),
             va="center",
             rotation="vertical",
         )
@@ -935,7 +977,7 @@ def plot_diff(
         fig.text(
             0.02,
             0.5,
-            ("{0} ({1})".format(make_up(var), Iunit)),
+            (f"{make_up(var)} ({Iunit})"),
             va="center",
             rotation="vertical",
         )
@@ -946,15 +988,29 @@ def plot_diff(
             # symmetrize error scale:
             # auto-zoom on min, max, but discard first and last centile (case of spikes / divergences)
             Idiff = Idiffs[i]
-            if discard_centile:
+            if discard_centile and yscale != "log":
                 Idiff_sorted = np.sort(Idiff[~np.isnan(Idiff)])
                 ymax = max(
                     abs(Idiff_sorted[-int(discard_centile * len(Idiff_sorted) // 100)]),
                     abs(Idiff_sorted[int(discard_centile * len(Idiff_sorted) // 100)]),
                 )
+            elif yscale == "log":
+                abs_Idiff = np.abs(
+                    Idiff[b * Idiff != 0]
+                )  # Idiff != 0 to avoid 0 in log10
+
+                min_val = abs_Idiff.min()
+                bottom = 10 ** np.floor(np.log10(min_val))  # round to lower power of 10
+
+                max_val = abs_Idiff.max()
+                top = 10 ** np.ceil(np.log10(max_val))  # round to higher power of 10
+
+                ax1i.set_ylim(bottom=bottom, top=top)
             else:
                 ymax = np.nanmax(abs(Idiff))
-            ax1[i].set_ylim(-ymax * diff_scale_multiplier, ymax * diff_scale_multiplier)
+                ax1[i].set_ylim(
+                    -ymax * diff_scale_multiplier, ymax * diff_scale_multiplier
+                )
         elif method == "distance":
             if discard_centile:
                 raise NotImplementedError(
@@ -976,9 +1032,9 @@ def plot_diff(
                 bottom=((ymin - 1) * diff_scale_multiplier + 1),
                 top=((ymax - 1) * diff_scale_multiplier + 1),
             )
-        ax1[i].set_yscale(
-            yscale
-        ) if method != "ratio" else "linear"  # no log in 'ratio'
+        (
+            ax1[i].set_yscale(yscale) if method != "ratio" else "linear"
+        )  # no log in 'ratio'
     #            ymax = max(abs(Idiff_sorted[len(Idiff_sorted)//100]-1),
     #                       abs(Idiff_sorted[len(-Idiff_sorted)//100]-1))
     #            ax1[i].set_ylim(ymax*diff_scale_multiplier+1, -ymax*diff_scale_multiplier+1)
@@ -1009,20 +1065,21 @@ def plot_diff(
 
         # Show residualget_residual
         if show_residual:
-            difftext += " (residual={0:.2g})".format(
-                get_residual(
-                    s1, s2, var=var, norm="L2", ignore_nan=True, diff_window=diff_window
-                )
-            )
+            difftext += f" (residual={get_residual(s1, s2, var=var, norm='L2', ignore_nan=True, diff_window=diff_window):.2g})"
         pos = ax1[i].get_position()
         fig.text(0.09, pos.ymax + 0.02, difftext)
 
     # Add tools
     # ... Add cursors
     axes = [ax0] + ax1
+    # matplotlib >= 3.11 deprecates the unused `canvas` arg (error in 3.13),
+    # older versions still require it. Drop the else branch once we require >= 3.11.
+    if matplotlib.__version_info__ >= (3, 11):
+        cursor_args = (axes,)
+    else:
+        cursor_args = (fig.canvas, axes)
     fig.cursors = MultiCursor(
-        fig.canvas,
-        axes,
+        *cursor_args,
         color="r",
         lw=1 * lw_multiplier,
         alpha=0.2,
@@ -1101,7 +1158,7 @@ def compare_spectra(
     ignore_outliers=False,
     ignore_conditions=["calculation_time"],
     normalize=False,
-    **kwargs
+    **kwargs,
 ) -> bool:
     """Compare Spectrum with another Spectrum object.
 
@@ -1166,32 +1223,26 @@ def compare_spectra(
     if not 0 <= ignore_outliers < 1:
         raise ValueError("ignore_outliers should be < 1, or False")
     if not isinstance(other, Spectrum):
-        raise TypeError(
-            "2nd object is not a Spectrum: got class {0}".format(other.__class__)
-        )
+        raise TypeError(f"2nd object is not a Spectrum: got class {other.__class__}")
     if isinstance(spectra_only, str):  # case where we compare all quantities
         if not spectra_only in first.get_vars():
             raise ValueError(
-                "{0} is not a spectral quantity in our Spectrum ({1})".format(
-                    spectra_only, first.get_vars()
-                )
+                f"{spectra_only} is not a spectral quantity in our Spectrum ({first.get_vars()})"
             )
         if not spectra_only in other.get_vars():
             raise ValueError(
-                "{0} is not a spectral quantity in the other Spectrum ({1})".format(
-                    spectra_only, other.get_vars()
-                )
+                f"{spectra_only} is not a spectral quantity in the other Spectrum ({other.get_vars()})"
             )
     if verbose:  # print conditions
         what = spectra_only if isinstance(spectra_only, str) else "all quantities"
-        msg = "compare {0} with rtol={1}".format(what, rtol)
+        msg = f"compare {what} with rtol={rtol}"
         if ignore_nan:
             msg += ", ignore_nan"
         if ignore_outliers:
-            msg += ", ignore_outliers={0}".format(ignore_outliers)
+            msg += f", ignore_outliers={ignore_outliers}"
         print(msg)
     if not plot and len(kwargs) > 0:
-        raise ValueError("Unexpected argument: {0}".format(kwargs))
+        raise ValueError(f"Unexpected argument: {kwargs}")
 
     if wunit == "default":
         wunit = first.get_waveunit()
@@ -1255,8 +1306,8 @@ def compare_spectra(
         print(
             "...",
             k,
-            "don't match (up to {0:.3}% diff.,".format(error * 100)
-            + " average {0:.3f}%)".format(avgerr * 100),
+            f"don't match (up to {error * 100:.3}% diff.,"
+            + f" average {avgerr * 100:.3f}%)",
         )
 
     b = True
@@ -1266,9 +1317,7 @@ def compare_spectra(
         b = set(first.get_vars()) == set(other.get_vars())
         if not b and verbose:
             print(
-                "... list of quantities dont match: {0} vs {1}".format(
-                    first.get_vars(), other.get_vars()
-                )
+                f"... list of quantities dont match: {first.get_vars()} vs {other.get_vars()}"
             )
         vars = [k for k in first.get_vars() if k in other.get_vars()]
 
@@ -1276,13 +1325,11 @@ def compare_spectra(
         # Compare spectral arrays
         # -----------
         for k in vars:
-            w, q = first.get(k, wunit=wunit, Iunit=first.units[k])
-            w0, q0 = other.get(k, wunit=wunit, Iunit=first.units[k])
+            w, q = first.get(k, wunit=wunit, Iunit=first.units[k], copy=False)
+            w0, q0 = other.get(k, wunit=wunit, Iunit=first.units[k], copy=False)
             if len(w) != len(w0):
                 print(
-                    "Wavespaces have different length (for {0}: {1} vs {2})".format(
-                        k, len(w), len(w0)
-                    )
+                    f"Wavespaces have different length (for {k}: {len(w)} vs {len(w0)})"
                 )
                 print("We interpolate one spectrum on the other one")
 
@@ -1318,22 +1365,20 @@ def compare_spectra(
                         wunit=wunit,
                         normalize=normalize,
                         verbose=verbose,
-                        **kwargs
+                        **kwargs,
                     )
-                except:
-                    print("... couldn't plot {0}".format(k))
+                except Exception:
+                    print(f"... couldn't plot {k}")
 
     else:
         # Compare spectral variables
         # -----------
         for k in vars:
-            w, q = first.get(k, wunit=wunit, Iunit=first.units[k])
-            w0, q0 = other.get(k, wunit=wunit, Iunit=first.units[k])
+            w, q = first.get(k, wunit=wunit, Iunit=first.units[k], copy=False)
+            w0, q0 = other.get(k, wunit=wunit, Iunit=first.units[k], copy=False)
             if len(w) != len(w0):
                 print(
-                    "Wavespaces have different length (for {0}: {1} vs {2})".format(
-                        k, len(w), len(w0)
-                    )
+                    f"Wavespaces have different length (for {k}: {len(w)} vs {len(w0)})"
                 )
                 b1 = False
             else:
@@ -1345,8 +1390,8 @@ def compare_spectra(
                     print(
                         "...",
                         k,
-                        "don't match (up to {0:.3}% diff.,".format(error * 100)
-                        + " average {0:.3f}%)".format(avgerr * 100),
+                        f"don't match (up to {error * 100:.3}% diff.,"
+                        + f" average {avgerr * 100:.3f}%)",
                     )
             b *= b1
 
@@ -1359,10 +1404,10 @@ def compare_spectra(
                         wunit=wunit,
                         normalize=normalize,
                         verbose=verbose,
-                        **kwargs
+                        **kwargs,
                     )
-                except:
-                    print("... there was an error while plotting {0}".format(k))
+                except Exception:
+                    print(f"... there was an error while plotting {k}")
 
         # Compare conditions and units
         # -----------
@@ -1446,9 +1491,7 @@ def compare_spectra(
                                                 other.populations[molecule][isotope][
                                                     state
                                                 ][k],
-                                                "populations of {0}({1})(iso{2})".format(
-                                                    molecule, state, isotope
-                                                ),
+                                                f"populations of {molecule}({state})(iso{isotope})",
                                             )
                                         else:
                                             b5 *= (
@@ -1461,18 +1504,12 @@ def compare_spectra(
                                 b5 = False
                                 if verbose:
                                     print(
-                                        "{0}(iso{1}) states are different (see above)".format(
-                                            molecule, isotope
-                                        )
+                                        f"{molecule}(iso{isotope}) states are different (see above)"
                                     )
                     else:
                         b5 = False
                         if verbose:
-                            print(
-                                "{0} isotopes are different (see above)".format(
-                                    molecule
-                                )
-                            )
+                            print(f"{molecule} isotopes are different (see above)")
             else:
                 b5 = False
                 if verbose:

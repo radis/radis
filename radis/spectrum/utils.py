@@ -3,7 +3,7 @@
 Functions and constants used in :class:`~radis.spectrum.spectrum.Spectrum`
 object
 
--------------------------------------------------------------------------------
+
 
 
 """
@@ -59,7 +59,7 @@ for _q in CONVOLUTED_QUANTITIES:
 # These parameters are shown below "Physical Conditions" rather than "Computation
 # Parameters
 PHYSICAL_PARAMS = [
-    "molecule",
+    "species",
     "wavenum_max",
     "wavenum_min",
     "mole_fraction",
@@ -69,7 +69,7 @@ PHYSICAL_PARAMS = [
     "medium",
     "self_absorption",
     "slit_function_base",
-    "pressure_mbar",
+    "pressure",
     "wavelength_min",
     "wavelength_max",
     "Telec",
@@ -154,9 +154,7 @@ def cast_waveunit(unit, force_match=True):
         return "cm-1"
     elif force_match:
         raise ValueError(
-            "Unknown wavespace unit: {0}. Should be one of {1}".format(
-                unit, WAVELEN_UNITS + WAVELENVAC_UNITS + WAVENUM_UNITS
-            )
+            f"Unknown wavespace unit: {unit}. Should be one of {WAVELEN_UNITS + WAVELENVAC_UNITS + WAVENUM_UNITS}"
         )
     else:
         return unit  # dont convert
@@ -305,11 +303,11 @@ def print_conditions(
     """
 
     def align(a, space=20):
-        """fix alignement."""
+        r"""fix alignment."""
         return a + " " * max(1, (space - len(str(a))))
 
     def print_param(k):
-        """Special formatting for nicely printing conditions."""
+        r"""Special formatting for nicely printing conditions."""
         v_k = conditions[k]
         # Add extra arguments based on arbitrary conditions
         args = []
@@ -327,16 +325,16 @@ def print_conditions(
                 "wavenum_max",
                 "wavenum_min",
             ]:
-                v_k_str = "{0:.4f}".format(v_k)
+                v_k_str = f"{v_k:.4f}"
             elif k in ["lines_calculated", "lines_in_continuum", "lines_cutoff"]:
                 # Add comma separator for thousands
-                v_k_str = "{0:,d}".format(v_k)
+                v_k_str = f"{v_k:,d}"
             else:
                 # Default to printing str
-                v_k_str = "{0}".format(v_k)
+                v_k_str = f"{v_k}"
         except ValueError:
             # Default to printing str
-            v_k_str = "{0}".format(v_k)
+            v_k_str = f"{v_k}"
 
         # Crop
         if len(v_k_str) > 102:  # cut if too long
@@ -354,7 +352,7 @@ def print_conditions(
     )
 
     # TODO : add verbose level so that Trot, Tvib are not shown if equilibrium
-    # and verbose<2 . Same for rot_distriubtion; vib_distriubtion
+    # and verbose<2 . Same for rot_distribution; vib_distribution
 
     print("Physical Conditions")
     print("-" * 40)
@@ -389,7 +387,7 @@ def print_conditions(
                 for slab in conditions["gas_inp"]:
                     print("Slab", slab)
                     slab.print_conditions()
-            except:
+            except Exception:
                 pass
 
     return None
@@ -413,13 +411,15 @@ def split_and_plot_by_parts(w, I, *args, **kwargs):
 
 # %% Profiler
 
-#%%
+
+# %%
 def dict_to_tree(pro, name):
     """
     Parameters
     ----------
     pro: dict
         of the form::
+
             {"value":float,    # keyword 'value' is expected
              "some_key":float
              "some_key2":float,
@@ -453,7 +453,7 @@ def dict_to_tree(pro, name):
         return {"value": pro, "name": name}
 
 
-#%%
+# %%
 
 
 def print_perf_profile(
@@ -647,7 +647,7 @@ def generate_perf_profile(profiler):
     """
 
     def parse_profiler(tree, parent=None, parent_time=None):
-        """
+        r"""
 
         Parameters
         ----------

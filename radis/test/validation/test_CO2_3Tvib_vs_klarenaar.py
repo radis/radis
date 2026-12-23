@@ -24,7 +24,7 @@ References
         discharge as measured with a tunable diode laser" doi/10.1007/BF00694640
 
 
--------------------------------------------------------------------------------
+
 
 
 """
@@ -103,8 +103,6 @@ def test_klarenaar_validation_case(
     #        plt.savefig('test_CO2_3Tvib_vs_klarenaar.png')
 
     assert get_residual(s, s_exp, "transmittance_noslit", ignore_nan=True) < 0.003
-
-    return True
 
 
 if __name__ == "__main__":

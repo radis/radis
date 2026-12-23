@@ -17,6 +17,9 @@
 *.pdf
 *.tif
 *.h5
+*.hdf5
+*.zip
+*.bz2
 radis/test/test.nfig
 radis/test/*.png
 radis/test/validation/*.png
@@ -27,14 +30,13 @@ __pycache__/
 *.py[cod]
 *.pyc
 *.c
-radis/cython/*.cpp
 
 # IPython notebook checkpoints
 *-checkpoint.ipynb
 
 # C extensions
 *.so
-
+!radis/gpu/vulkan/bin/*.so
 # Distribution / packaging
 .Python
 env/
@@ -83,6 +85,7 @@ docs/_build/
 docs/source/
 docs/auto_examples/
 docs/gen_modules/
+docs/sg_execution_times.rst
 
 # PyBuilder
 target/
@@ -135,3 +138,9 @@ $RECYCLE.BIN/
 
 # VSCode
 .vscode/
+radis/test/files/hitran/CO.hdf5
+radis/test/files/hitran_co2_626_bandhead_4165_4200nm.hdf5
+radis/test/files/hitran_co_3iso_2000_2300cm.hdf5
+
+# HITRAN credentials
+**/radis.env

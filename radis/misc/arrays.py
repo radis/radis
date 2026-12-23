@@ -31,18 +31,14 @@ Functions to deal with numpy arrays:
 
 
 
--------------------------------------------------------------------------------
-
 """
-
 
 from math import ceil
 
 import numba
 import numpy as np
-from numba import bool_, float64, int32, int64
+from numba import bool_
 from numpy import hstack
-from scipy.interpolate import interp1d
 
 # Normalize
 
@@ -112,7 +108,7 @@ def scale_to(a, b, k=1):
 
 
 def array_allclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=True):
-    """Returns wheter a and b are all close (element wise). If not the same
+    """Returns whether a and b are all close (element wise). If not the same
     size, returns False (instead of crashing like the numpy version). Cf
     numpy.allclose docs for more information.
 
@@ -123,7 +119,7 @@ def array_allclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=True):
     rtol: float
     atol: float
     equal_nan: bool
-        whether to consider Nan's as equal. Contrary to the numpy version this
+        whether to consider NaN's as equal. Contrary to the numpy version this
         one is set to True by default
     """
 
@@ -134,9 +130,11 @@ def array_allclose(a, b, rtol=1e-5, atol=1e-8, equal_nan=True):
 
 
 def nantrapz(I, w, dx=1.0, axis=-1):
-    """Returns :py:func:`~numpy.trapz` (I, w) discarding nan."""
+    """Returns :py:func:`~numpy.trapezoid` (I, w) discarding nan."""
+    from scipy.integrate import trapezoid
+
     b = ~np.isnan(I)
-    return np.trapz(I[b], w[b], dx=dx, axis=axis)
+    return trapezoid(I[b], w[b], dx=dx, axis=axis)
 
 
 # %%
@@ -157,23 +155,23 @@ def arange_len(wmin, wmax, wstep) -> int:
 
 
 def calc_diff(t1, v1, t2, v2):
-    """Substract two vectors that may have slightly offset abscisses
+    """Subtract two vectors that may have slightly offset abscissa
     interpolating the correct values.
 
     Parameters
     ----------
 
     t1, v1: array_like
-        first vector and its abscisses
+        first vector and its abscissa
     t2, v2: array_like
-        second vector and its abscisses
+        second vector and its abscissa
 
 
     Returns
     -------
 
     tdiff, vdiff: array_like
-        substracted vector and its abscisses
+        subtracted vector and its abscissa
     """
 
     t1, v1, t2, v2 = list(map(np.array, (t1, v1, t2, v2)))
@@ -191,6 +189,8 @@ def calc_diff(t1, v1, t2, v2):
     v2 = v2[b]
 
     # Interpolate the correct values
+    from scipy.interpolate import interp1d
+
     f = interp1d(t1, v1)
     v1 = f(tdiff)
 
@@ -204,7 +204,7 @@ def find_nearest(array, searched, return_bool=False):
     """Return the closest elements in array for each element in 'searched'
     array. In case of multiple elements in `array` having equal difference with
     `searched` element, one with least index is returned. Also returns a
-    boolean array with indices of elements occuring in output list set to true.
+    boolean array with indices of elements occurring in output list set to true.
 
     Examples
     --------
@@ -243,7 +243,7 @@ def find_nearest(array, searched, return_bool=False):
             idx, el = find_nearest(array, s)
             b[idx] = True
             nearest_els.append(el)
-    except:
+    except TypeError:
         idx, el = find_nearest(array, searched)
         b[idx] = True
         nearest_els.append(el)
@@ -256,11 +256,11 @@ def find_nearest(array, searched, return_bool=False):
     return out
 
 
-def find_first(arr, treshold):
+def find_first(arr, threshold):
     """Return the index of the first element of the array arr whose value is
-    more than the treshold."""
+    more than the threshold."""
 
-    return np.argmax(arr > treshold)
+    return np.argmax(arr > threshold)
 
 
 def autoturn(data, key=-1):
@@ -313,7 +313,7 @@ def evenly_distributed(w, atolerance=1e-5):
     :py:func:`~radis.misc.arrays.evenly_distributed_fast`
     """
     mean_step = np.diff(w).mean()
-    return (np.abs((np.diff(w) - mean_step)) > atolerance).sum() == 0
+    return np.allclose(np.diff(w), mean_step, atol=atolerance)
 
 
 # TODO : rewrite so it works in one loop only ; Jit it
@@ -352,6 +352,10 @@ def anynan(a):
     https://stackoverflow.com/a/45011547/5622825
     """
     return np.isnan(np.dot(a, a))
+
+
+def anynan_vaex(a):
+    return not (a.countnan() == 0)
 
 
 @numba.njit
@@ -422,7 +426,7 @@ def is_sorted_backward(a):
 
 def bining(I, ymin=None, ymax=None, axis=1):
     """Averages a I multi-dimensional array (typically an image) along the y
-    axis bining(I) corresponds to I.mean(axis=1) Nan are not taken into
+    axis bining(I) corresponds to I.mean(axis=1) NaN are not taken into
     account.
 
     Parameters
@@ -443,18 +447,14 @@ def bining(I, ymin=None, ymax=None, axis=1):
     if ymax is None:
         ymax = I.shape[axis]
     if ymin < 0:
-        print("Warning in bining. ymin ({0}) < 0".format(ymin))
+        print(f"Warning in bining. ymin ({ymin}) < 0")
     if ymax > I.shape[axis]:
-        print(
-            "Warning in bining. ymax ({0}) > yaxis length ({1})".format(
-                ymax, I.shape[axis]
-            )
-        )
+        print(f"Warning in bining. ymax ({ymax}) > yaxis length ({I.shape[axis]})")
     return np.nanmean(I[:, ymin:ymax], axis=axis)
 
 
 def count_nans(a):
-    """Nan are good but only in India."""
+    """NaN are good but only in India."""
 
     return np.isnan(a).sum()
 
@@ -502,20 +502,20 @@ def numpy_add_at(LDM, k, l, m, I):
     return np.add.at(LDM, (k, l, m), I)
 
 
-## Cython functions:
-try:
-    import radis_cython_extensions as rcx
-except (ModuleNotFoundError, ValueError):
-    add_at = numpy_add_at
-    """Wrapper to :py:func`radis.misc.arrays.numpy_add_at` or to the Radis
-    Cython version  (here, the numpy version was loaded)"""
-    #  or use radis.misc.utils.NotInstalled() ?
-# EP: Also got (after switching back to former Cython version) :
-#     File "radis\cython\radis_cython_extensions.pyx", line 1, in init radis_cython_extensions
-#     ValueError: numpy.ndarray size changed, may indicate binary incompatibility. Expected 88 from C header, got 80 from PyObject
-# we may consider escaping this.
-else:
-    add_at = rcx.add_at
+# ## Cython functions:
+# try:
+#     import radis_cython_extensions as rcx
+# except (ModuleNotFoundError, ValueError):
+#     add_at = numpy_add_at
+#     """Wrapper to :py:func`radis.misc.arrays.numpy_add_at` or to the Radis
+#     Cython version  (here, the numpy version was loaded)"""
+#     #  or use radis.misc.utils.NotInstalled() ?
+# # EP: Also got (after switching back to former Cython version) :
+# #     File "radis\cython\radis_cython_extensions.pyx", line 1, in init radis_cython_extensions
+# #     ValueError: numpy.ndarray size changed, may indicate binary incompatibility. Expected 88 from C header, got 80 from PyObject
+# # we may consider escaping this.
+# else:
+#     add_at = rcx.add_at
 
 
 # @numba.njit
@@ -523,7 +523,7 @@ else:
 #     """return a boolean array of same size as ``a`` where each position ``i``
 #     is ``True`` if there are non-zero points less than ``n`` index position
 #     away from ``a[i]``, and ``False`` if all points in ``a`` are 0 ``n``  index
-#     position away from from ``a[i]``
+#     position away from ``a[i]``
 #     """
 #     # # Cleaner version, but about 2x slower on real-life test cases:
 #     # #
@@ -541,15 +541,12 @@ else:
 #     return b[n:len(a)+n]
 
 
-@numba.njit(
-    bool_[:](float64[:], int64),
-    cache=True,
-)
+@numba.njit(cache=True)
 def non_zero_values_around(a, n):
     """return a boolean array of same size as ``a`` where each position ``i``
     is ``True`` if there are non-zero points less than ``n`` index position
     away from ``a[i]``, and ``False`` if all points in ``a`` are 0 ``n``  index
-    position away from from ``a[i]``
+    position away from ``a[i]``
     """
 
     # build the list
@@ -593,7 +590,7 @@ def non_zero_values_around(a, n):
 #     where each position ``i``
 #     is ``True`` if there are non-zero points less than ``n`` index position
 #     away from ``a[i]``, and ``False`` if all points in ``a`` are 0 ``n``  index
-#     position away from from ``a[i]``
+#     position away from ``a[i]``
 
 #     Parameters
 #     ----------
@@ -636,7 +633,7 @@ def non_zero_values_around(a, n):
 #     """return a boolean array of same size as ``a`` where each position ``i``
 #     is ``True`` if there are non-zero points less than ``n`` index position
 #     away from ``a[i]``, and ``False`` if all points in ``a`` are 0 ``n``  index
-#     position away from from ``a[i]``
+#     position away from ``a[i]``
 #     """
 #     L = non_zero_ranges_around(a, n)
 
@@ -648,10 +645,7 @@ def non_zero_values_around(a, n):
 #     return b
 
 
-@numba.njit(
-    (int64[:, :])(bool_[:]),
-    cache=True,
-)
+@numba.njit(cache=True)
 def non_zero_ranges_in_array(b):
     """return a list of coordinates corresponding to non-zero values
     in boolean array ``b``
@@ -691,10 +685,7 @@ def non_zero_ranges_in_array(b):
     return np.array(L)
 
 
-@numba.njit(
-    (bool_[:])(int64[:, :], int64),
-    cache=True,
-)
+@numba.njit(cache=True)
 def boolean_array_from_ranges(ranges, n):
     """return a boolean array of length ``n`` where (``L[i][0]``, ``L[i][1]``)
     give the ranges set to ``True``
@@ -716,12 +707,7 @@ def boolean_array_from_ranges(ranges, n):
     return b
 
 
-@numba.njit(
-    numba.types.Tuple((int64[:, :], float64[:]))(
-        int32[:], float64[:], float64[:], float64[:], int64, int64
-    ),
-    cache=True,
-)
+@numba.njit(cache=True)
 def sparse_add_at(ki0, Iv0, Iv1, weight, max_range, truncation_pts):
     """Returns (start, stop) of non-zero ranges, and intensity ``I`` (length
     ``truncation_pts``) for all line intensities ``Iv0`` and ``Iv1`` at position ``ki0``

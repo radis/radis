@@ -63,14 +63,14 @@ Research papers using RADIS and the associated algorithms :
 Conferences
 ===========
 
-Talks presenting RADIS features and algorithms, available on the `RADIS Youtube Channel <https://www.youtube.com/channel/UCO-7NXkubTAiGGxXmvtQlsA>`__ :
+Talks presenting RADIS features and algorithms, available on the `RADIS YouTube Channel <https://www.youtube.com/channel/UCO-7NXkubTAiGGxXmvtQlsA>`__ :
 
 DIT Algorithm at the ISMS 2021 Conference, by D.v.d. Bekerom :
 
 .. raw:: html
 
     <div style="position: relative; padding-bottom: 56.25%; height: 0; overflow: hidden; max-width: 100%; height: auto;">
-        <iframe src="https://www.youtube.com/watch?v=SU_tLK8O9is" frameborder="0" allowfullscreen style="position: absolute; top: 0; left: 0; width: 100%; height: 100%;"></iframe>
+        <iframe src="https://www.youtube.com/embed/SU_tLK8O9is" frameborder="0" allowfullscreen style="position: absolute; top: 0; left: 0; width: 100%; height: 100%;"></iframe>
     </div>
 
 
@@ -79,7 +79,7 @@ RADIS features and updates at the ASA-HITRAN 2022 Conference, by E. Pannier :
 .. raw:: html
 
     <div style="position: relative; padding-bottom: 56.25%; height: 0; overflow: hidden; max-width: 100%; height: auto;">
-        <iframe src="https://www.youtube.com/watch?v=RhzpZkeufJ8" frameborder="0" allowfullscreen style="position: absolute; top: 0; left: 0; width: 100%; height: 100%;"></iframe>
+        <iframe src="https://www.youtube.com/embed/RhzpZkeufJ8" frameborder="0" allowfullscreen style="position: absolute; top: 0; left: 0; width: 100%; height: 100%;"></iframe>
     </div>
 
 
@@ -129,7 +129,7 @@ RADIS:
                    :alt: Spectral Synthesis Algorithm
 
 .. |badge_stars| image:: https://img.shields.io/github/stars/radis/radis.svg?style=social&label=GitHub
-                :target: https://github.com/radis/radis/stargazers
+                :target: https://github.com/radis/radis
                 :alt: GitHub
 
 .. |badge_contributors| image:: https://img.shields.io/github/contributors/radis/radis.svg
@@ -137,11 +137,11 @@ RADIS:
                         :alt: Contributors
 
 .. |badge_license| image:: https://img.shields.io/badge/License-LGPL3-blue.svg
-                   :target: ./License.md
+                   :target: https://github.com/radis/radis/blob/develop/LICENSE
                    :alt: License
 
-.. |badge_travis| image:: https://img.shields.io/travis/radis/radis.svg
-                  :target: https://travis-ci.com/radis/radis
+.. |badge_travis| image:: https://app.travis-ci.com/radis/radis.svg?branch=develop
+                  :target: https://app.travis-ci.com/github/radis/radis
                   :alt: Tests
 
 .. |badge_coverage| image:: https://codecov.io/gh/radis/radis/branch/master/graph/badge.svg

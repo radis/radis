@@ -15,7 +15,7 @@ Calculate a CO Spectrum, fetching the lines from HITRAN ::
                          cutoff=1e-30,   # for faster calculations. See
                                          # `plot_linestrength_hist` for more details
                          **kwargs)
-    sf.fetch_databank()        # autodownload from HITRAN
+    sf.fetch_databank()        # auto download from HITRAN
     s = sf.eq_spectrum(Tgas=300)
     s.plot('abscoeff')          # opacity
 
@@ -74,20 +74,18 @@ for Developers:
   :py:meth:`~radis.lbl.loader.DatabankLoader._build_partition_function_interpolator`
 
 
-----------
 """
+
 from typing import Union
 from warnings import warn
 
-import astropy.units as u
 import numpy as np
-from numpy import arange, exp
-from scipy.constants import c
+from numpy import arange, exp, expm1
 from scipy.optimize import OptimizeResult
 
 from radis import version
 from radis.db import MOLECULES_LIST_EQUILIBRIUM, MOLECULES_LIST_NONEQUILIBRIUM
-from radis.db.classes import get_molecule, get_molecule_identifier
+from radis.db.classes import get_molecule, get_molecule_identifier, to_conventional_name
 
 try:  # Proper import
     from .bands import BandFactory
@@ -96,6 +94,8 @@ except ImportError:  # if ran from here
     from radis.lbl.bands import BandFactory
     from radis.lbl.base import get_wavenumber_range
 
+from radis import config
+from radis.db.classes import is_atom, is_neutral
 from radis.misc.basics import flatten, is_float, is_range, list_if_float, round_off
 from radis.misc.utils import Default
 from radis.phys.constants import k_b
@@ -105,13 +105,11 @@ from radis.phys.units_astropy import convert_and_strip_units
 from radis.spectrum.equations import calc_radiance
 from radis.spectrum.spectrum import Spectrum
 
-c_cm = c * 100
-
 # %% Main functions
 
 
 class SpectrumFactory(BandFactory):
-    """A class to put together all functions related to loading CDSD / HITRAN
+    """A class to put together all functions related to loading CDSD and HITRAN
     databases, calculating the broadenings, and summing over all the lines.
 
     Parameters
@@ -141,23 +139,37 @@ class SpectrumFactory(BandFactory):
     path_length: ``float(cm)`` or `~astropy.units.quantity.Quantity`
         path length in cm. Default ``1``.
         use astropy.units to specify arbitrary length units.
-    molecule: ``int``, ``str``, or ``None``
-        molecule id (HITRAN format) or name. If ``None``, the molecule can be infered
-        from the database files being loaded. See the list of supported molecules
-        in :py:data:`~radis.db.MOLECULES_LIST_EQUILIBRIUM`
-        and :py:data:`~radis.db.MOLECULES_LIST_NONEQUILIBRIUM`.
+    species: ``int``, ``str``, or ``None``
+        For molecules:
+            molecule id (HITRAN format) or name. If ``None``, the molecule can be inferred
+            from the database files being loaded. See the list of supported molecules
+            in :py:data:`~radis.db.MOLECULES_LIST_EQUILIBRIUM`
+            and :py:data:`~radis.db.MOLECULES_LIST_NONEQUILIBRIUM`.
+        For atoms:
+            The positive or neutral atomic species (negative ions aren't supported). It may be given in spectroscopic notation or any form that can be converted by :py:func:`~radis.db.classes.to_conventional_name`
         Default ``None``.
     isotope: ``int``, ``list``, ``str`` of the form ``'1,2'``, or ``'all'``
-        isotope id (sorted by relative density: (eg: 1: CO2-626, 2: CO2-636 for CO2).
-        See HITRAN documentation for isotope list for all species. If 'all',
+        isotope id
+
+        For molecules, this is the isotopologue ID (sorted by relative density: (eg: 1: CO2-626, 2: CO2-636 for CO2) - see [HITRAN-2020]_ documentation for isotope list for all species.
+
+        For atoms, use the isotope number of the isotope (the total number of protons and neutrons in the nucleus) - use 0 to select rows where the isotope is unspecified, in which case the standard atomic weight from the ``periodictable`` module is used when mass is required.
+
+        If ``'all'``,
         all isotopes in database are used (this may result in larger computation
-        times!). Default ``'all'``
+        times!).
+
+        Default ``'all'``
     medium: ``'air'``, ``'vacuum'``
         propagating medium when giving inputs with ``'wavenum_min'``, ``'wavenum_max'``.
         Does not change anything when giving inputs in wavenumber. Default ``'air'``
     diluent: ``str`` or ``dictionary``
             can be a string of a single diluent or a dictionary containing diluent
-            name as key and its mole_fraction as value. Default ``air``.
+            name as key and its mole_fraction as value.
+
+            If left unspecified, it defaults to ``'air'`` for molecules and atomic hydrogen 'H' for atoms.
+
+            For free electrons, use the symbol 'e-'. Currently, only H, H2, H2, and e- are supported for atoms - any other diluents have no effect besides diluting the mole fractions of the other constituents.
 
     Other Parameters
     ----------------
@@ -170,11 +182,11 @@ class SpectrumFactory(BandFactory):
         Half-width over which to compute the lineshape, i.e. lines are truncated
         on each side after ``truncation`` (:math:`cm^{-1}`) from the line center.
         If ``None``, use no truncation (lineshapes spread on the full spectral range).
-        Default is ``300`` :math:`cm^{-1}`
+        Default is ``50`` :math:`cm^{-1}`
 
         .. note::
          Large values (> ``50``) can induce a performance drop (computation of lineshape
-         typically scale as :math:`~truncation ^2` ). The default ``300`` was
+         typically scale as :math:`~truncation ^2` ). The default ``50`` was
          chosen to maintain a good accuracy, and still exhibit the sub-Lorentzian
          behavior of most lines far (few hundreds :math:`cm^{-1}`) from the line center.
     neighbour_lines: float (:math:`cm^{-1}`)
@@ -203,7 +215,7 @@ class SpectrumFactory(BandFactory):
 
         .. note::
             parsum_mode= 'tabulation'  is new in 0.9.30, and makes nonequilibrium
-            calculations of small spectra extremelly fast. Will become the default
+            calculations of small spectra extremely fast. Will become the default
             after 0.9.31.
     pseudo_continuum_threshold: float
         if not ``0``, first calculate a rough approximation of the spectrum, then
@@ -216,7 +228,7 @@ class SpectrumFactory(BandFactory):
         if ``True``, removes databases calculated by intermediate functions (for
         instance, delete the full database once the linestrength cutoff criteria
         was applied). This saves some memory but requires to reload the database
-        & recalculate the linestrength for each new parameter. Default ``False``.
+        and recalculate the linestrength for each new parameter. Default ``False``.
     export_populations: ``'vib'``, ``'rovib'``, ``None``
         if not None, store populations in Spectrum. Either store vibrational
         populations ('vib') or rovibrational populations ('rovib'). Default ``None``
@@ -225,24 +237,13 @@ class SpectrumFactory(BandFactory):
         necessary to later use :py:meth:`~radis.spectrum.spectrum.Spectrum.line_survey`,
         but can take some space. Default ``False``.
     chunksize: int, or ``None``
-        Splits the lines database in several chuncks during calculation, else
+        Splits the lines database in several chunks during calculation, else
         the multiplication of lines over all spectral range takes too much memory
-        and slows the system down. Chunksize let you change the default chunck
+        and slows the system down. Chunksize let you change the default chunk
         size. If ``None``, all lines are processed directly. Usually faster but
         can create memory problems. Default ``None``
-    optimization : ``"simple"``, ``"min-RMS"``, ``None``
-        If either ``"simple"`` or ``"min-RMS"`` LDM optimization for lineshape calculation is used:
-        - ``"min-RMS"`` : weights optimized by analytical minimization of the RMS-error (See: [Spectral-Synthesis-Algorithm]_)
-        - ``"simple"`` : weights equal to their relative position in the grid
-
-        If using the LDM optimization, broadening method is automatically set to ``'fft'``.
-        If ``None``, no lineshape interpolation is performed and the lineshape of all lines is calculated.
-
-        Refer to [Spectral-Synthesis-Algorithm]_ for more explanation on the LDM method for lineshape interpolation.
-
-        Default ``"min-RMS"``
     folding_thresh: float
-        Folding is a correction procedure thet is applied when the lineshape is calculated with
+        Folding is a correction procedure that is applied when the lineshape is calculated with
         the ``fft`` broadening method and the linewidth is comparable to ``wstep``, that prevents
         sinc(v) modulation of the lineshape. Folding continues until the lineshape intensity
         is below ``folding_threshold``. Setting to 1 or higher effectively disables folding correction.
@@ -256,23 +257,46 @@ class SpectrumFactory(BandFactory):
 
         Range: 0 <= zero_padding <= len(w), or zero_padding = -1
         Default: -1
-    broadening_method: ``"voigt"``, ``"convolve"``, ``"fft"``
-        Calculates broadening with a direct voigt approximation ('voigt') or
-        by convoluting independantly calculated Doppler and collisional
-        broadening ('convolve'). First is much faster, 2nd can be used to
-        compare results. This SpectrumFactory parameter can be manually
-        adjusted a posteriori with::
+    broadening_method: ``"voigt_poly"``, ``"convolve"``, ``"fft"``
+        Available methods:
+
+        - ``"voigt_poly"``: polynomial approximation of a Voigt profile.
+            This is the fastest method in most cases (default).
+        - ``"convolve"``: independent calculation of Doppler (Gaussian) and
+            collisional broadening (Lorentzian), then convolution in real
+            space. This is slower but is an exact definition of a Voigt and
+            can be used as a reference for comparison with other methods.
+        - ``"fft"``: fast Fourier transform convolution.
+            Only available with ``optimization="simple"`` or ``optimization="min-RMS"``.
+            Because LDM convolves all lines at once,
+            this method is often faster than real-space convolutions on large arrays
+            (``"voigt_poly"``, ``"convolve"``).
+
+        This SpectrumFactory parameter can be manually adjusted a posteriori with::
 
             sf = SpectrumFactory(...)
-            sf.params.broadening_method = 'voigt'
+            sf.params.broadening_method = 'voigt_poly'
 
-        Fast fourier transform ``'fft'`` is only available if using the LDM lineshape
-        calculation ``optimization``. Because the LDM convolves all lines at the same time,
-        and thus operates on large arrays, ``'fft'`` becomes more appropriate than
-        convolutions in real space (``'voit'``, ``'convolve'`` )
+        By default, ``optimization="simple"`` and ``broadening_method="voigt_poly"``.
+    optimization : ``"simple"``, ``"min-RMS"``, ``None``
+        If either ``"simple"`` or ``"min-RMS"`` LDM optimization for lineshape calculation is used:
 
-        By default, use ``"fft"`` for any ``optimization``, and ``"voigt"`` if
-        optimization is ``None`` .
+        - ``"min-RMS"`` : weights optimized by analytical minimization of the RMS-error (See: [Spectral-Synthesis-Algorithm]_)
+        - ``"simple"`` : weights equal to their relative position in the grid
+
+        If ``None``, no lineshape interpolation is performed and the lineshape of all lines is calculated.
+
+        Refer to [Spectral-Synthesis-Algorithm]_ for more explanation on the LDM method for lineshape interpolation.
+
+        By default, ``optimization="simple"`` and ``broadening_method="voigt_poly"``.
+    chi_correction : bool
+        Enable the high-pressure CO2 pseudo-Lorentzian line-shape correction
+        for the 4.3 µm band. Applies to CO2 with LDM optimization and either
+        ``broadening_method="voigt_poly"`` or ``"convolve"``. Default ``False``.
+    xi_factor : float or None
+        Optional exponent for the CO2 correction. If ``None`` (default), the
+        exponent is calculated from the pressure, temperature and CO2 mole
+        fraction for each spectrum calculation.
     warnings: bool, or one of ``['warn', 'error', 'ignore']``, dict
         If one of ``['warn', 'error', 'ignore']``, set the default behaviour
         for all warnings. Can also be a dictionary to set specific warnings only.
@@ -284,10 +308,39 @@ class SpectrumFactory(BandFactory):
 
         See :py:data:`~radis.misc.warning.default_warning_status` for more
         information.
+    parallel: bool or int
+        If ``True``, uses joblib with an auto-detected number of parallel workers
+        when loading the database. If ``False``, uses serial (single-process) loading.
+        If an integer N > 1, uses exactly N parallel workers. Useful on
+        memory-constrained machines to avoid MemoryError (e.g. ``parallel=2``).
+        This value is used as the default for :meth:`~radis.lbl.loader.DatabankLoader.fetch_databank`.
+        Default ``True``.
     verbose: boolean, or int
         If ``False``, stays quiet. If ``True``, tells what is going on.
         If ``>=2``, gives more detailed messages (for instance, details of
         calculation times). Default ``True``.
+    lbfunc: callable
+        An alternative function to be used instead of the default in calculating Lorentzian broadening, which receives the following:
+            - `df`: the dataframe ``self.df1`` containing the quantities used for calculating the spectrum
+            - `pressure_atm`: ``self.pressure`` in units of atmospheric pressure (1.01325 bar)
+            - `mole_fraction`: ``self.input.mole_fraction``, the mole fraction of the species for which the spectrum is being calculated
+            - `Tgas`: ``self.input.Tgas``, gas temperature in K
+            - `Tref`: ``self.input.Tref``, reference temperature for calculations in K
+            - `diluent`: ``self._diluent``, the dictionary of diluents giving the mole fraction of each
+            - `diluent_broadening_coeff`: a dictionary of the broadening coefficients for each diluent
+            - `isneutral`: When calculating the spectrum of an atomic species, whether or not it is neutral (always ``None`` for molecules)
+        Returns:
+            `gamma_lb`, `shift` - The total Lorentzian HWHM [:math:`cm^{-1}`], and the shift [:math:`cm^{-1}`] to be subtracted from the wavenumber array to account for lineshift. If setting the lineshift here is not desired, the 2nd return object can be anything for which `bool(shift)==False` like `None`. gamma_lb must be array-like but can also be a vaex expression if the dataframe type is vaex.
+        If unspecified, the broadening is handled by default by :func:`~radis.lbl.broadening.gamma_vald3` for atoms when using the Kurucz databank, and :func:`~radis.lbl.broadening.pressure_broadening_HWHM` for molecules.
+
+        For the NIST databank, the `lbfunc` parameter is compulsory as NIST doesn't provide broadening parameters.
+
+        See :ref:`the provided example <example_custom_lorentzian_broadening>`
+    pfsource : ``string``
+        The source for the partition function tables for an interpolator or energy level tables for a calculator. Sources implemented so far are 'barklem' and 'kurucz' for the former, and 'nist' for the latter. 'default' is currently 'nist'. The `pfsource` can be changed post-initialisation using the :meth:`~radis.lbl.loader.DatabankLoader.set_atomic_partition_functions` method. See :ref:`the provided example <example_potential_lowering_pfs>` for more details.
+    potential_lowering: float (cm-1/Zeff**2)
+        The value of potential lowering, only relevant when `pfsource` is 'kurucz' as it depends on both temperature and potential lowering. Can be changed on the fly by setting `sf.input.potential_lowering`. Allowed values are typically: -500, -1000, -2000, -4000, -8000, -16000, -32000.
+        Again, see :ref:`the provided example <example_potential_lowering_pfs>` for more details.
 
     Examples
     --------
@@ -345,12 +398,19 @@ class SpectrumFactory(BandFactory):
 
     - :py:attr:`~radis.lbl.loader.DatabankLoader.input` : physical input
     - :py:attr:`~radis.lbl.loader.DatabankLoader.params` : computational parameters
-    - :py:attr:`~radis.lbl.loader.DatabankLoader.misc` : miscallenous parameters (don't change output)
+    - :py:attr:`~radis.lbl.loader.DatabankLoader.misc` : miscellaneous parameters (don't change output)
+
+    References
+    ----------
+
+    .. [Barklem-&-Collet-2016] `"Partition functions and equilibrium constants for diatomic molecules and atoms of astrophysical interest" <https://ui.adsabs.harvard.edu/abs/2016A%2526A...588A..96B>`_
 
     See Also
     --------
     :func:`~radis.lbl.calc.calc_spectrum`
     """
+
+    __slots__ = BandFactory.__slots__
 
     # TODO: make it possible to export both 'vib' and 'rovib'
 
@@ -381,7 +441,6 @@ class SpectrumFactory(BandFactory):
         mole_fraction=1,
         path_length=1,
         wstep=0.01,
-        molecule=None,
         isotope="all",
         medium="air",
         truncation=Default(50),
@@ -392,18 +451,23 @@ class SpectrumFactory(BandFactory):
         optimization="simple",
         folding_thresh=1e-6,
         zero_padding=-1,
-        broadening_method="voigt",
+        broadening_method="voigt_poly",
         cutoff=0,
         parsum_mode="full summation",
         verbose=True,
         warnings=True,
+        species=None,
         save_memory=False,
         export_populations=None,
         export_lines=False,
-        emulate_gpu=False,
-        diluent="air",
-        chi_correction = False,
-        xi_factor = None,
+        gpu_backend=None,
+        diluent=Default(None),
+        lbfunc=None,
+        potential_lowering=None,
+        pfsource="default",
+        parallel=True,
+        chi_correction=False,
+        xi_factor=None,
         **kwargs,
     ):
 
@@ -414,18 +478,35 @@ class SpectrumFactory(BandFactory):
         if medium not in ["air", "vacuum"]:
             raise ValueError("Wavelength must be one of: 'air', 'vacuum'")
         kwargs0 = kwargs  # kwargs is used to deal with Deprecated names
+        if "molecule" in kwargs:
+            if species is not None:
+                if species != kwargs["molecule"]:
+                    raise Exception(
+                        "Both `molecule` and `species` arguments have been given and aren't equal, but `molecule` is just an alias for `species`."
+                    )
+            species = molecule = kwargs["molecule"]
+            # warn(
+            #     DeprecationWarning(
+            #         "`molecule` is deprected - use `species` instead"
+            #     )
+            # )
+            kwargs0.pop(
+                "molecule"
+            )  # remove it from kwargs0 so it doesn't trigger the error later
+        else:
+            molecule = species
         if "db_use_cached" in kwargs:
             warn(
-                DeprecationWarning(
-                    "db_use_cached removed from SpectrumFactory init and moved in load/fetch_databank()"
-                )
+                "'db_use_cached' removed from SpectrumFactory init and moved in load/fetch_databank()",
+                DeprecationWarning,
+                stacklevel=2,
             )
             kwargs0.pop("db_use_cached")
         if "lvl_use_cached" in kwargs:
             warn(
-                DeprecationWarning(
-                    "lvl_use_cached removed from SpectrumFactory init and moved in load/fetch_databank()"
-                )
+                "'lvl_use_cached' removed from SpectrumFactory init and moved in load/fetch_databank()",
+                DeprecationWarning,
+                stacklevel=2,
             )
             kwargs0.pop("lvl_use_cached")
         if "broadening_max_width" in kwargs:  # changed in 0.9.30
@@ -446,9 +527,7 @@ class SpectrumFactory(BandFactory):
 
         if kwargs0 != {}:
             raise TypeError(
-                "__init__() got an unexpected keyword argument '{0}'".format(
-                    list(kwargs0)[0]
-                )
+                f"__init__() got an unexpected keyword argument '{list(kwargs0)[0]}'"
             )
 
         if not 0 <= pseudo_continuum_threshold < 1:
@@ -458,7 +537,7 @@ class SpectrumFactory(BandFactory):
         ):
             raise ValueError(
                 "export_populations must be one of 'vib', 'rovib', "
-                + "or 'False'. Got '{0}'".format(export_populations)
+                + f"or 'False'. Got '{export_populations}'"
             )
 
         # calculate waveranges
@@ -489,32 +568,39 @@ class SpectrumFactory(BandFactory):
 
         self._sparse_ldm = radis.config[
             "SPARSE_WAVERANGE"
-        ]  # target value (can be 'auto'), stored for next calculatinos
+        ]  # target value (can be 'auto'), stored for next calculations
         self.params["sparse_ldm"] = radis.config[
             "SPARSE_WAVERANGE"
         ]  # value evaluated at each new spectrum calculation
 
         # Init variables
         # --------------
-
         # Get molecule name
-        if isinstance(molecule, int):
-            molecule == get_molecule(molecule)
-        if molecule is not None:
-            if (
-                molecule
-                not in MOLECULES_LIST_EQUILIBRIUM + MOLECULES_LIST_NONEQUILIBRIUM
-            ):
-                raise ValueError(
-                    "Unsupported molecule: {0}.\n".format(molecule)
-                    + "Supported molecules are:\n - under equilibrium: {0}".format(
-                        MOLECULES_LIST_EQUILIBRIUM
+
+        if molecule is not None:  # and species is not None:
+            species = molecule = to_conventional_name(molecule)
+            if isinstance(molecule, int):
+                species = molecule = get_molecule(molecule)
+            if not is_atom(molecule):
+                if (
+                    molecule
+                    not in MOLECULES_LIST_EQUILIBRIUM + MOLECULES_LIST_NONEQUILIBRIUM
+                ):
+                    raise ValueError(
+                        f"Unsupported molecule: {molecule}.\n"
+                        + f"Supported molecules are:\n - under equilibrium: {MOLECULES_LIST_EQUILIBRIUM}"
+                        + f"\n- under nonequilibrium: {MOLECULES_LIST_NONEQUILIBRIUM}"
+                        + "\n\nNote that RADIS now has ExoMol support, but not all ExoMol molecules are referenced in RADIS. If a molecule is available in ExoMol but does not appear in RADIS yet, please contact the RADIS team or write on https://github.com/radis/radis/issues/319"
                     )
-                    + "\n- under nonequilibrium: {0}".format(
-                        MOLECULES_LIST_NONEQUILIBRIUM
-                    )
-                    + "\n\nNote that RADIS now has ExoMol support, but not all ExoMol molecules are referenced in RADIS. If a molecule is available in ExoMol but does not appear in RADIS yet, please contact the RADIS team or write on https://github.com/radis/radis/issues/319"
-                )
+                self.input.isatom = False
+                self.input.isneutral = None  # irrelevant for molecules
+                if isinstance(diluent, Default):
+                    diluent = "air"
+            else:
+                self.input.isatom = True
+                self.input.isneutral = is_neutral(molecule)
+                if isinstance(diluent, Default):
+                    diluent = "H"
 
         # Store isotope identifier in str format (list wont work in database queries)
         if not isinstance(isotope, str):
@@ -525,21 +611,25 @@ class SpectrumFactory(BandFactory):
             isinstance(diluent, dict) and molecule in diluent.keys()
         ):
             raise KeyError(
-                "{0} is being called as molecule and diluent, please remove it from diluent.".format(
-                    molecule
-                )
+                f"{molecule} is being called as molecule and diluent, please remove it from diluent."
             )
 
         # Initialize input conditions
+        import astropy.units as u
+
         self.input.wavenum_min = wavenum_min
         self.input.wavenum_max = wavenum_max
         self.input.Tref = convert_and_strip_units(Tref, u.K)
-        self.input.pressure_mbar = convert_and_strip_units(pressure, u.bar) * 1e3
+        self.input.pressure = convert_and_strip_units(pressure, u.bar)
         self.input.mole_fraction = mole_fraction
+        if config["DATAFRAME_ENGINE"] in ["pandas", "vaex"]:
+            self.dataframe_engine = config["DATAFRAME_ENGINE"]
+        else:
+            raise NotImplementedError
 
         self.input.path_length = convert_and_strip_units(path_length, u.cm)
-        self.input.molecule = (
-            molecule  # if None, will be overwritten after reading database
+        self.input.species = (
+            species  # if None, will be overwritten after reading database
         )
         self.input.state = "X"  # for the moment only ground-state is used
         # (but the code is electronic state aware)
@@ -547,6 +637,9 @@ class SpectrumFactory(BandFactory):
             isotope  # if 'all', will be overwritten after reading database
         )
         self.input.self_absorption = self_absorption
+        self.input.potential_lowering = potential_lowering
+        self.input.medium = medium
+        self.input.pfsource = pfsource
 
         # Initialize computation variables
         self.params.wstep = wstep
@@ -582,15 +675,15 @@ class SpectrumFactory(BandFactory):
                 truncation = None
             elif truncation is not None and broadening_method == "fft":
                 raise NotImplementedError(
-                    "Lines cannot be truncated with `broadening_method='fft'`. Use `broadening_method='voigt'`"
+                    "Lines cannot be truncated with `broadening_method='fft'`. Use `broadening_method='voigt_poly'`"
                 )
         elif (
-            broadening_method == "voigt"
+            broadening_method == "voigt_poly"
             and truncation is None
             and optimization is not None
         ):
             raise NotImplementedError(
-                "Currently `broadening_method='voigt'` doesn't support computation of lineshape on the full spectral range, use `broadening_method='fft'` instead or use a truncation value > 0"
+                "Currently `broadening_method='voigt_poly'` doesn't support computation of lineshape on the full spectral range, use `broadening_method='fft'` instead or use a truncation value > 0"
             )
 
         if isinstance(truncation, Default):
@@ -613,10 +706,15 @@ class SpectrumFactory(BandFactory):
         self.params.broadening_method = broadening_method
         self.params.optimization = optimization
         self.params.folding_thresh = folding_thresh
+        self.params.chi_correction = chi_correction
+        self.params.xi_factor = xi_factor
         self.misc.zero_padding = zero_padding
+        self.params.lbfunc = lbfunc
 
         # used to split lines into blocks not too big for memory
         self.misc.chunksize = chunksize
+        # parallel loading of database chunks (bool or int number of workers)
+        self.misc.parallel = parallel
         # Other parameters:
         self.save_memory = save_memory
         self.autoupdatedatabase = False  # a boolean to automatically store calculated
@@ -628,10 +726,11 @@ class SpectrumFactory(BandFactory):
         self.SpecDatabase = None  # the database to store spectra. Not to be confused
         # with the databank where lines are stored
         self.database = None  # path to previous database
+
         # Warnings
         # --------
 
-        # Add cutoff / threshold warning values for the different optimisations
+        # Add cutoff / threshold warning values for the different optimizations
         # (linestrength cutoff, broadening cutoff). These cannot be changed
         # from the Factory input, but can still be modified manually afterwards
         # TODO: replace everything with 'auto' modes.
@@ -646,13 +745,10 @@ class SpectrumFactory(BandFactory):
         elif warnings in [False, "ignore"]:
             self.warnings["default"] = "ignore"
         else:
-            raise ValueError("Unexpected value for warnings: {0}".format(warnings))
+            raise ValueError(f"Unexpected value for warnings: {warnings}")
         # Set default values for warnings thresholds
         self.misc.warning_linestrength_cutoff = 1e-2
         self.misc.warning_broadening_threshold = 1e-2
-        
-        self.params.chi_correction = chi_correction
-        self.params.xi_factor = xi_factor
 
         return
 
@@ -746,6 +842,8 @@ class SpectrumFactory(BandFactory):
             )
 
         # Convert units
+        import astropy.units as u
+
         Tgas = convert_and_strip_units(Tgas, u.K)
         path_length = convert_and_strip_units(path_length, u.cm)
         pressure = convert_and_strip_units(pressure, u.bar)
@@ -756,21 +854,13 @@ class SpectrumFactory(BandFactory):
         if mole_fraction is not None:
             self.input.mole_fraction = mole_fraction
         if pressure is not None:
-            self.input.pressure_mbar = pressure * 1e3
+            self.input.pressure = pressure
         if not is_float(Tgas):
-            raise ValueError(
-                "Tgas should be float or Astropy unit. Got {0}".format(Tgas)
-            )
-        self.input.rot_distribution = "boltzmann"  # equilibrium
-        self.input.vib_distribution = "boltzmann"  # equilibrium
-
-        # Get temperatures
+            raise ValueError(f"Tgas should be float or Astropy unit. Got {Tgas}")
         self.input.Tgas = Tgas
-        self.input.Tvib = Tgas  # just for info
-        self.input.Trot = Tgas  # just for info
 
         # Init variables
-        pressure_mbar = self.input.pressure_mbar
+        pressure = self.input.pressure
         mole_fraction = self.input.mole_fraction
         path_length = self.input.path_length
         verbose = self.verbose
@@ -793,9 +883,6 @@ class SpectrumFactory(BandFactory):
         self.profiler.start("spectrum_calculation", 1)
         self.profiler.start("spectrum_calc_before_obj", 2)
 
-        if verbose:
-            self.print_conditions("Calculating Equilibrium Spectrum")
-
         # Check database, reset populations, create line dataframe to be scaled
         # --------------------------------------------------------------------
         self._check_line_databank()
@@ -809,9 +896,6 @@ class SpectrumFactory(BandFactory):
 
         # ----------------------------------------------------------------------
 
-        # Calculate line shift
-        self.calc_lineshift()  # scales wav to shiftwav (equivalent to v0)
-
         # ----------------------------------------------------------------------
         # Line broadening
 
@@ -820,6 +904,9 @@ class SpectrumFactory(BandFactory):
 
         # ... calculate broadening  HWHM
         self._calc_broadening_HWHM()
+
+        # Calculate line shift
+        self.calc_lineshift()  # scales wav to shiftwav (equivalent to v0) - done after _calc_broadening_HWHM as atomic lineshift depends on VdW HWHM
 
         # ... generates all wstep related entities
         self._generate_wavenumber_arrays()
@@ -840,7 +927,7 @@ class SpectrumFactory(BandFactory):
         self.profiler.start("calc_other_spectral_quan", 2)
 
         # incorporate density of molecules (see equation (A.16) )
-        density = mole_fraction * ((pressure_mbar * 100) / (k_b * Tgas)) * 1e-6
+        density = mole_fraction * ((pressure * 1e5) / (k_b * Tgas)) * 1e-6
         #  :
         # (#/cm3)
 
@@ -852,8 +939,12 @@ class SpectrumFactory(BandFactory):
         #                absorbance `A` being `A = tau/ln(10)` )
         absorbance = abscoeff * path_length
         # Generate output quantities
-        transmittance_noslit = exp(-absorbance)
-        emissivity_noslit = 1 - transmittance_noslit
+        # transmittance_noslit = exp(-absorbance)
+        # emissivity_noslit = 1 - transmittance_noslit
+        emissivity_noslit = -expm1(-absorbance)  # to handle small values of absorbance
+        transmittance_noslit = (
+            1 - emissivity_noslit
+        )  # still 1 for small values of emissivity_noslit
         radiance_noslit = calc_radiance(
             wavenumber, emissivity_noslit, Tgas, unit=self.units["radiance_noslit"]
         )
@@ -869,6 +960,10 @@ class SpectrumFactory(BandFactory):
         self.profiler.stop(
             "spectrum_calc_before_obj", "Spectrum calculated (before object generation)"
         )
+
+        if verbose:  # if wstep='auto' must be after wstep is calculated
+            self.print_conditions("Calculating Equilibrium Spectrum")
+
         self.profiler.start("generate_spectrum_obj", 2)
 
         # Get conditions
@@ -884,11 +979,7 @@ class SpectrumFactory(BandFactory):
                 "thermal_equilibrium": True,
                 "diluents": self._diluent,
                 "radis_version": version,
-                "spectral_points": (
-                    self.params.wavenum_max_calc - self.params.wavenum_min_calc
-                )
-                / self.params.wstep,
-                "profiler": dict(self.profiler.final),
+                "spectral_points": len(self.wavenumber),
             }
         )
         if self.params.optimization != None:
@@ -937,6 +1028,7 @@ class SpectrumFactory(BandFactory):
             name=name,
             references=dict(self.reftracker),
         )
+        s.profiler = dict(self.profiler.final)
         # OPTION 2.  Change a posteriori using a Spectrum.method. More universal. Can it be slower?
 
         # update database if asked so
@@ -946,7 +1038,7 @@ class SpectrumFactory(BandFactory):
             # generated with eq_spectrum are consistent with names
             # in one generated with non_eq_spectrum
 
-        # Get generation & total calculation time
+        # Get generation and total calculation time
         self.profiler.stop("generate_spectrum_obj", "Generated Spectrum object")
 
         #  In the less verbose case, we print the total calculation+generation time:
@@ -962,15 +1054,13 @@ class SpectrumFactory(BandFactory):
         path_length=None,
         pressure=None,
         name=None,
-        emulate=False,
+        backend="vulkan",
+        device_id=0,
+        exit_gpu=False,
+        verbose=None,
     ) -> Spectrum:
         """Generate a spectrum at equilibrium with calculation of lineshapes
         and broadening done on the GPU.
-
-        .. note::
-            This method requires CUDA compatible hardware to execute.
-            For more information on how to setup your system to run GPU-accelerated methods
-            using CUDA and Cython, check :ref:`GPU Spectrum Calculation on RADIS <label_radis_gpu>`
 
         Parameters
         ----------
@@ -989,19 +1079,32 @@ class SpectrumFactory(BandFactory):
 
         Other Parameters
         ----------------
-        emulate: bool
-            if ``True``, execute the GPU code on the CPU (useful for development)
+        device_id: int, str
+            Select the GPU device. If ``int``, specifies the device index, which is printed for convenience during GPU initialization with backend='vulkan' (default).
+            If ``str``, return the first device that includes the specified string (case-insensitive). If not found, return the device at index 0.
+            default = 0
+        exit_gpu: bool
+            Specifies whether the GPU app should be exited after producing the spectrum. Usually this is undesirable, because the GPU
+            computations start to benefit *after* the first spectrum is produced by calling s.recalc_gpu(). See also :meth:`~radis.spectrum.spectrum.Spectrum.recalc_gpu`
+            default = False
+        backend: str
+            Since version 0.16, only ``'vulkan'`` backend is supported.
+            In previous versions, ``'gpu-cuda'`` and ``'cpu-cuda'`` were available to switch to a CUDA backend,
+            but this has been deprecated in favor of the Vulkan backend.
+
+        .. warning::
+            The `backend` parameter is deprecated. Only the Vulkan backend is supported.
 
         Returns
         -------
         s : Spectrum
             Returns a :class:`~radis.spectrum.spectrum.Spectrum` object
 
-                Use the :meth:`~radis.spectrum.spectrum.Spectrum.get` method to get something
-                among ``['radiance', 'radiance_noslit', 'absorbance', etc...]``
+            Use the :meth:`~radis.spectrum.spectrum.Spectrum.get` method to get something
+            among ``['radiance', 'radiance_noslit', 'absorbance', etc...]``
 
-                Or directly the :meth:`~radis.spectrum.spectrum.Spectrum.plot` method
-                to plot it. See [1]_ to get an overview of all Spectrum methods
+            Or directly the :meth:`~radis.spectrum.spectrum.Spectrum.plot` method
+            to plot it. See [1]_ to get an overview of all Spectrum methods
 
         Examples
         --------
@@ -1020,6 +1123,11 @@ class SpectrumFactory(BandFactory):
         # --------------------------------------------------------------------
 
         # Check inputs
+        if self.input.isatom:
+            raise NotImplementedError(
+                "eq_spectrum_gpu hasn't been implemented for atomic spectra"
+            )
+
         if not self.input.self_absorption:
             raise ValueError(
                 "Use non_eq_spectrum(Tgas, Tgas) to calculate spectra "
@@ -1027,6 +1135,8 @@ class SpectrumFactory(BandFactory):
             )
 
         # Convert units
+        import astropy.units as u
+
         Tgas = convert_and_strip_units(Tgas, u.K)
         path_length = convert_and_strip_units(path_length, u.cm)
         pressure = convert_and_strip_units(pressure, u.bar)
@@ -1037,7 +1147,7 @@ class SpectrumFactory(BandFactory):
         if mole_fraction is not None:
             self.input.mole_fraction = mole_fraction
         if pressure is not None:
-            self.input.pressure_mbar = pressure * 1e3
+            self.input.pressure = pressure
         if not is_float(Tgas):
             raise ValueError("Tgas should be float.")
         self.input.rot_distribution = "boltzmann"  # equilibrium
@@ -1048,13 +1158,14 @@ class SpectrumFactory(BandFactory):
         self.input.Tvib = Tgas  # just for info
         self.input.Trot = Tgas  # just for info
 
-        verbose = self.verbose
+        if verbose is None:
+            verbose = self.verbose
 
         # New Profiler object
         self._reset_profiler(verbose)
 
         # Init variables
-        pressure_mbar = self.input.pressure_mbar
+        pressure = self.input.pressure
         mole_fraction = self.input.mole_fraction
         path_length = self.input.path_length
 
@@ -1067,7 +1178,7 @@ class SpectrumFactory(BandFactory):
             if s is not None:
                 return s  # exit function
 
-        ### GET ISOTOPE ABUNDANCE & MOLECULAR MASS ###
+        ### GET ISOTOPE ABUNDANCE and MOLECULAR MASS ###
 
         molpar = self.molparam
 
@@ -1082,8 +1193,8 @@ class SpectrumFactory(BandFactory):
 
             else:
                 mol_id = self.df0.attrs["id"]
-        except:
-            mol_id = get_molecule_identifier(self.input.molecule)
+        except (KeyError, AssertionError, AttributeError):
+            mol_id = get_molecule_identifier(self.input.species)
 
         molecule = get_molecule(mol_id)
         state = self.input.state
@@ -1095,6 +1206,7 @@ class SpectrumFactory(BandFactory):
             iso_list, dtype=np.float32
         )  # molar mass of each isotope
 
+        # T_max_parsum = float("inf")
         Q_interp_list = []
         for iso in iso_list:
             if iso in iso_set:
@@ -1102,6 +1214,9 @@ class SpectrumFactory(BandFactory):
                 molarmass_arr[iso] = params.molar_mass
                 parsum = self.get_partition_function_interpolator(molecule, iso, state)
                 Q_interp_list.append(parsum.at)
+                # T_max_parsum = np.min(
+                #     (T_max_parsum, parsum.Tmax)
+                # )  # from all the isotopologues partition function, the lowest maximum temperature
             else:
                 Q_interp_list.append(lambda T: 1.0)
 
@@ -1110,79 +1225,74 @@ class SpectrumFactory(BandFactory):
         self.profiler.start("spectrum_calculation", 1)
         self.profiler.start("spectrum_calc_before_obj", 2)
 
-        # generate the v_arr
-        v_arr = np.arange(
-            self.input.wavenum_min,
-            self.input.wavenum_max + self.params.wstep,
-            self.params.wstep,
-        )
+        self._generate_wavenumber_arrays(checks=False)
+        _Nlines_calculated = len(self.df0["wav"])
 
         # load the data
-        df = self.df0
-        v0 = df["wav"].to_numpy(dtype=np.float32)
-
         if len(iso_set) > 1:
-            iso = df["iso"].to_numpy(dtype=np.uint8)
+            iso = self.df0["iso"].to_numpy(dtype=np.uint32)
         elif len(iso_set) == 1:
-            iso = np.full(len(v0), iso_set[0], dtype=np.uint8)
+            iso = np.full(_Nlines_calculated, iso_set[0], dtype=np.uint32)
+        else:
+            warn("Zero isotopes found... Is the database empty?")
 
-        da = df["Pshft"].to_numpy(dtype=np.float32)
-        El = df["El"].to_numpy(dtype=np.float32)
-        na = df["Tdpair"].to_numpy(dtype=np.float32)
+        # gamma = np.array(
+        # self._get_lorentzian_broadening(mole_fraction), dtype=np.float32
+        # )
 
-        gamma = np.array(
-            self._get_lorentzian_broadening(mole_fraction), dtype=np.float32
-        )
+        gamma_arr = np.zeros((2, _Nlines_calculated), dtype=np.float32)
+        gamma_arr[0] = self.df0["selbrd"].to_numpy(dtype=np.float32)
+        gamma_arr[1] = self.df0["airbrd"].to_numpy(dtype=np.float32)
 
-        self.calc_S0()
-        S0 = self.df0["S0"].to_numpy(dtype=np.float32)
-
-        dxG = self.params.dxG
-        dxL = self.params.dxL
-
-        _Nlines_calculated = len(v0)
+        self.calc_S0(self.df0)
 
         if verbose >= 2:
             print("Initializing parameters...", end=" ")
 
-        try:
-            from radis.lbl.gpu import gpu_init, gpu_iterate
-        except (ModuleNotFoundError):
-            print("Failed to load GPU module, exiting!")
-            exit()
+        if backend == "vulkan":
+            from radis.gpu.gpu import gpuApp
+        elif backend in ["cpu-cuda", "gpu-cuda"]:
+            raise NotImplementedError(
+                "CUDA backend is deprecated. If you have a good reason you need CUDA in favor of Vulkan please open an issue on Github"
+            )
+            return
+        else:
+            raise NotImplementedError("Unknown GPU backend")
+            return
 
-        gpu_init(
-            v_arr,
-            dxG,
-            dxL,
+        gpu_app = gpuApp(
+            self.params.wavenum_min_calc,
+            len(self.wavenumber_calc),
+            self.params.wstep,
+            self.params.dxG,
+            self.params.dxL,
+            self.df0["wav"].to_numpy(dtype=np.float32),
+            self.df0["Pshft"].to_numpy(dtype=np.float32),
+            self.df0["Tdpair"].to_numpy(dtype=np.float32),
+            self.df0["S0"].to_numpy(dtype=np.float32),
+            self.df0["El"].to_numpy(dtype=np.float32),
+            gamma_arr,
             iso,
-            v0,
-            da,
-            gamma,
-            na,
-            S0,
-            El,
             molarmass_arr,
             Q_interp_list,
             verbose=verbose,
-            gpu=(not emulate),
+            device_id=device_id,
         )
-
         if verbose >= 2:
             print("Initialization complete!")
-
-        wavenumber = v_arr
 
         if verbose >= 2:
             print("Calculating spectra...", end=" ")
 
-        abscoeff, transmittance, iter_params = gpu_iterate(
-            pressure_mbar * 1e-3,
+        abscoeff_calc, times = gpu_app.iterate(
+            pressure,
             Tgas,
             mole_fraction,
             verbose=verbose,
-            gpu=(not emulate),
         )
+
+        iter_N_L, iter_N_G = gpu_app.get_griddims()
+
         # Calculate output quantities
         # ----------------------------------------------------------------------
 
@@ -1193,13 +1303,19 @@ class SpectrumFactory(BandFactory):
 
         # get absorbance (technically it's the optical depth `tau`,
         #                absorbance `A` being `A = tau/ln(10)` )
+        abscoeff = abscoeff_calc[self.woutrange[0] : self.woutrange[1]]
+
+        # TODO: this should is inconistent with eq_spectrum_gpu_interactive, where all quantities
+        #      are calculated on CPU. (here the transmittance comes from GPU)
+
         absorbance = abscoeff * path_length
         # Generate output quantities
-        transmittance_noslit = exp(-absorbance)
-        emissivity = 1 - transmittance
-        emissivity_noslit = 1 - transmittance_noslit
+        # transmittance_noslit = exp(-absorbance)
+        # emissivity_noslit = 1 - transmittance_noslit
+        emissivity_noslit = -expm1(-absorbance)  # to handle small values of absorbance
+        transmittance_noslit = 1 - emissivity_noslit
         radiance_noslit = calc_radiance(
-            wavenumber, emissivity_noslit, Tgas, unit=self.units["radiance_noslit"]
+            self.wavenumber, emissivity_noslit, Tgas, unit=self.units["radiance_noslit"]
         )
         assert self.units["abscoeff"] == "cm-1"
 
@@ -1218,8 +1334,16 @@ class SpectrumFactory(BandFactory):
         self.profiler.start("generate_spectrum_obj", 2)
 
         # Get lines (intensities + populations)
-
         conditions = self.get_conditions(add_config=True)
+
+        # Add warning for GEISA database format
+        if conditions.get("dbformat") == "geisa":
+            warn(
+                "GPU spectra were validated for CO and not for other molecules. "
+                "Please check https://github.com/radis/radis/pull/890/",
+                UserWarning,
+                stacklevel=2,
+            )
         conditions.update(
             {
                 "calculation_time": self.profiler.final[list(self.profiler.final)[-1]][
@@ -1229,19 +1353,18 @@ class SpectrumFactory(BandFactory):
                 "thermal_equilibrium": True,
                 "diluents": self._diluent,
                 "radis_version": version,
-                "emulate_gpu": emulate,
-                "spectral_points": (
-                    self.params.wavenum_max_calc - self.params.wavenum_min_calc
-                )
-                / self.params.wstep,
-                "profiler": dict(self.profiler.final),
+                "gpu_backend": backend,
+                "spectral_points": len(self.wavenumber),
+                "add_at_used": "gpu-backend",
+                "NwL": iter_N_L,
+                "NwG": iter_N_G,
             }
         )
         if self.params.optimization != None:
             conditions.update(
                 {
-                    "NwL": iter_params.N_L,
-                    "NwG": iter_params.N_G,
+                    "NwL": iter_N_L,
+                    "NwG": iter_N_G,
                 }
             )
         del self.profiler.final[list(self.profiler.final)[-1]][
@@ -1250,14 +1373,12 @@ class SpectrumFactory(BandFactory):
 
         # Spectral quantities
         quantities = {
-            "wavenumber": wavenumber,
+            "wavenumber": self.wavenumber,
             "abscoeff": abscoeff,
             "absorbance": absorbance,
-            "emissivity": emissivity,
             "emissivity_noslit": emissivity_noslit,
             "transmittance_noslit": transmittance_noslit,
             "radiance_noslit": radiance_noslit,
-            "transmittance": transmittance,
         }
         conditions["default_output_unit"] = self.input_wunit
 
@@ -1266,6 +1387,7 @@ class SpectrumFactory(BandFactory):
             quantities=quantities,
             units=self.units,
             conditions=conditions,
+            gpu_app=(None if exit_gpu else gpu_app),
             lines=lines,
             cond_units=self.cond_units,
             # dont check input (much faster, and Spectrum
@@ -1282,7 +1404,7 @@ class SpectrumFactory(BandFactory):
             # generated with eq_spectrum are consistent with names
             # in one generated with non_eq_spectrum
 
-        # Get generation & total calculation time
+        # Get generation and total calculation time
         self.profiler.stop("generate_spectrum_obj", "Generated Spectrum object")
 
         #  In the less verbose case, we print the total calculation+generation time:
@@ -1291,7 +1413,13 @@ class SpectrumFactory(BandFactory):
         return s
 
     def eq_spectrum_gpu_interactive(
-        self, var="transmittance", slit_FWHM=0.0, plotkwargs={}, *vargs, **kwargs
+        self,
+        var="transmittance",
+        slit_function=0.0,
+        mpl_backend="",
+        plotkwargs={},
+        *vargs,
+        **kwargs,
     ) -> Spectrum:
         """
 
@@ -1299,13 +1427,13 @@ class SpectrumFactory(BandFactory):
         ----------
         var : TYPE, optional
             DESCRIPTION. The default is "transmittance".
-        slit_FWHM : TYPE, optional
+        slit_function : TYPE, optional
             DESCRIPTION. The default is 0.0.
         *vargs : TYPE
             arguments forwarded to :py:meth:`~radis.lbl.factory.SpectrumFactory.eq_spectrum_gpu`
         **kwargs : dict
             arguments forwarded to :py:meth:`~radis.lbl.factory.SpectrumFactory.eq_spectrum_gpu`
-            In particular, see `emulate=`.
+            In particular, see `backend=`.
         plotkwargs : dict
             arguments forwarded to :py:meth:`~radis.spectrum.spectrum.Spectrum.plot`
 
@@ -1334,23 +1462,25 @@ class SpectrumFactory(BandFactory):
                                            pressure=0.2, #bar
                                            mole_fraction=0.1,
                                            path_length=ParamRange(0,10,2.0), #cm
-                                           slit_FWHM=ParamRange(0,1,0), #cm
-                                           emulate=False,  # if True, execute the GPU code on the CPU
+                                           slit_function=ParamRange(0,1,0), #cm
                                            )
 
         .. minigallery:: radis.lbl.factory.SpectrumFactory.eq_spectrum_gpu_interactive
             :add-heading:
 
         """
+        if self.input.isatom:
+            raise NotImplementedError(
+                "eq_spectrum_gpu hasn't been implemented for atomic spectra"
+            )
+
+        from matplotlib import use
+
+        if mpl_backend:
+            use(mpl_backend)
 
         import matplotlib.pyplot as plt
         from matplotlib.widgets import Slider
-
-        try:
-            from radis.lbl.gpu import gpu_iterate
-        except (ModuleNotFoundError):
-            print("Failed to load GPU module, exiting!")
-            exit()
 
         self.interactive_params = {}
 
@@ -1360,61 +1490,36 @@ class SpectrumFactory(BandFactory):
                 self.interactive_params[key] = param_range
                 param_range.name = key
                 kwargs[key] = param_range.valinit
+        kwargs["exit_gpu"] = False
 
         s = self.eq_spectrum_gpu(*vargs, **kwargs)
 
-        if is_range(slit_FWHM):
-            self.interactive_params["slit_FWHM"] = slit_FWHM
-            slit_FWHM.name = "slit_FWHM"
-            slit_FWHM = slit_FWHM.valinit
+        if is_range(slit_function):
+            self.interactive_params["slit_function"] = slit_function
+            slit_function.name = "slit_function"
+            slit_function = slit_function.valinit
 
-        s.apply_slit(slit_FWHM, unit="cm-1")  # to create 'radiance', 'transmittance'
-        s.conditions["slit_FWHM"] = slit_FWHM
-
-        # TODO: this should be resolved; there should be only one pressure that is
-        # both used as keyword by the user and as input value for spectra.
-        s.conditions["pressure"] = s.conditions["pressure_mbar"] * 1e-3
+        s.apply_slit(
+            slit_function, unit="cm-1"
+        )  # to create 'radiance', 'transmittance'
+        s.conditions["slit_function"] = slit_function
 
         was_interactive = plt.isinteractive
         plt.ion()
 
-        line = s.plot(var, show=True, **plotkwargs)
-        fig = line.figure
+        _, ax = s.plot(var, show=False, **plotkwargs)
+        fig = ax.figure
+        line = ax.get_lines()[-1]
 
         def update_plot(val):
-            # TODO : refactor this function and the update() mechanism. Ensure conditions are correct.
-            # Update conditions
-            # ... at equilibirum, temperatures remain equal :
-            s.conditions["Tvib"] = s.conditions["Tgas"]
-            s.conditions["Trot"] = s.conditions["Tgas"]
-            s.conditions["slit_function"] = s.conditions["slit_FWHM"]
+            # We directly updated the s.conditions dict so params don't have to
+            # be passed to s.recalc_gpu() anymore
 
-            abscoeff, transmittance, iter_params = gpu_iterate(
-                s.conditions["pressure"],
-                s.conditions["Tgas"],
-                s.conditions["mole_fraction"],
-                l=s.conditions["path_length"],
-                slit_FWHM=s.conditions["slit_FWHM"],
-                verbose=False,
-                gpu=(not s.conditions["emulate_gpu"]),
-            )
-
-            # This happen inside a Spectrum() method
-            for k in list(s._q.keys()):  # reset all quantities
-                if k in ["wavespace", "wavelength", "wavenumber"]:
-                    pass
-                elif k == "abscoeff":
-                    s._q["abscoeff"] = abscoeff
-                else:
-                    del s._q[k]
-
-            _, new_y = s.get(
+            new_y = s.recalc_gpu(
                 var,
-                copy=False,  # copy = False saves some time & memory, it's a pointer/reference to the real data, which is fine here as data is just plotted
                 wunit=plotkwargs.get("wunit", "default"),
                 Iunit=plotkwargs.get("Iunit", "default"),
             )
-
             line.set_ydata(new_y)
             fig.canvas.draw_idle()
 
@@ -1433,6 +1538,9 @@ class SpectrumFactory(BandFactory):
             n_sliders += 1
 
         fig.subplots_adjust(bottom=0.05 * n_sliders + 0.15)
+        fig.canvas.mpl_connect("close_event", s.exit_gpu)
+
+        plt.show()
 
         if not was_interactive:
             plt.ioff()
@@ -1441,9 +1549,10 @@ class SpectrumFactory(BandFactory):
 
     def non_eq_spectrum(
         self,
-        Tvib,
-        Trot,
+        Tvib=None,
+        Trot=None,
         Ttrans=None,
+        Telec=None,
         mole_fraction=None,
         path_length=None,
         diluent=None,
@@ -1462,13 +1571,16 @@ class SpectrumFactory(BandFactory):
         Tvib: float
             vibrational temperature [K]
             can be a tuple of float for the special case of more-than-diatomic
-            molecules (e.g: CO2)
+            molecules (e.g: CO2); only applicable for molecules, not atoms
         Trot: float
-            rotational temperature [K]
+            rotational temperature [K]; only applicable for molecules, not atoms
         Ttrans: float
             translational temperature [K]. If None, translational temperature is
             taken as rotational temperature (valid at 1 atm for times above ~ 2ns
             which is the RT characteristic time)
+        Telec: float
+            electronic temperature [K]. For molecules, see
+            :py:class:`~radis.misc.warning.ElectronicSpectraWarning`
         mole_fraction: float
             database species mole fraction. If None, Factory mole fraction is used.
         diluent: str or dictionary
@@ -1523,7 +1635,7 @@ class SpectrumFactory(BandFactory):
             s2 = sf.non_eq_spectrum(Tvib=2000, Trot=600, path_length=1, pressure=0.1)
 
         Multi-vibrational temperature. Below we compare non-LTE spectra of CO2 where all
-        vibrational temperatures are equal, or where the bending & symmetric modes are in
+        vibrational temperatures are equal, or where the bending and symmetric modes are in
         equilibrium with rotation ::
 
             from radis import SpectrumFactory
@@ -1558,9 +1670,12 @@ class SpectrumFactory(BandFactory):
         # %% Preprocessing
         # --------------------------------------------------------------------
         # Convert units
+        import astropy.units as u
+
         Tvib = convert_and_strip_units(Tvib, u.K)
         Trot = convert_and_strip_units(Trot, u.K)
         Ttrans = convert_and_strip_units(Ttrans, u.K)
+        Telec = convert_and_strip_units(Telec, u.K)
         path_length = convert_and_strip_units(path_length, u.cm)
         pressure = convert_and_strip_units(pressure, u.bar)
 
@@ -1570,41 +1685,47 @@ class SpectrumFactory(BandFactory):
         if mole_fraction is not None:
             self.input.mole_fraction = mole_fraction
         if pressure is not None:
-            self.input.pressure_mbar = pressure * 1e3
-        if isinstance(Tvib, tuple):
-            Tvib = tuple([convert_and_strip_units(T, u.K) for T in Tvib])
-        elif not is_float(Tvib):
-            raise TypeError(
-                "Tvib should be float, or tuple (got {0})".format(type(Tvib))
-            )
-        singleTvibmode = is_float(Tvib)
-        if not is_float(Trot):
-            raise ValueError("Trot should be float")
-        if overpopulation is None:
-            overpopulation = {}
-        assert vib_distribution in ["boltzmann", "treanor"]
-        assert rot_distribution in ["boltzmann"]
-        self.input.overpopulation = overpopulation
-        self.input.rot_distribution = rot_distribution
-        self.input.vib_distribution = vib_distribution
-        # Get translational temperature
+            self.input.pressure = pressure
+        if self.input.isatom:
+            self.input.Telec = Telec
+            singleTvibmode = True  # to trigger calc_populations_noneq below
+        else:
+            if isinstance(Tvib, tuple):
+                Tvib = tuple([convert_and_strip_units(T, u.K) for T in Tvib])
+            elif not is_float(Tvib):
+                raise TypeError(f"Tvib should be float, or tuple (got {type(Tvib)})")
+            singleTvibmode = is_float(Tvib)
+            if not is_float(Trot):
+                raise ValueError("Trot should be float")
+            if overpopulation is None:
+                overpopulation = {}
+            assert vib_distribution in ["boltzmann", "treanor"]
+            assert rot_distribution in ["boltzmann"]
+            self.input.overpopulation = overpopulation
+            self.input.rot_distribution = rot_distribution
+            self.input.vib_distribution = vib_distribution
+            self.input.Tvib = Tvib
+            self.input.Trot = Trot
+            # Get translational temperature
         Tgas = Ttrans
         if Tgas is None:
-            Tgas = Trot  # assuming Ttrans = Trot
+            Tgas = Trot or Telec  # assuming Ttrans = Trot
         self.input.Tgas = Tgas
-        self.input.Tvib = Tvib
-        self.input.Trot = Trot
 
         # Init variables
         path_length = self.input.path_length
         mole_fraction = self.input.mole_fraction
-        pressure_mbar = self.input.pressure_mbar
+        pressure = self.input.pressure
         verbose = self.verbose
 
         # New Profiler object
         self._reset_profiler(verbose)
         # Check variables
-        self._check_inputs(mole_fraction, max(flatten(Tgas, Tvib, Trot)))
+        if self.input.isatom:
+            Tmax = None  # irrelevant
+        else:
+            Tmax = max(flatten(Tgas, Tvib, Trot))
+        self._check_inputs(mole_fraction, Tmax)
 
         # Retrieve Spectrum from database if it exists
         if self.autoretrievedatabase:
@@ -1614,6 +1735,19 @@ class SpectrumFactory(BandFactory):
 
         # %% Start
         # --------------------------------------------------------------------
+
+        # Warn about electronic spectra accuracy for molecules
+        if not self.input.isatom and Telec is not None:
+            self.warn(
+                "Non-equilibrium electronic spectra for molecules is work in "
+                "progress in RADIS. Validation against Specair for OH(A-X) shows "
+                "~20%% discrepancy in integrated radiance - likely due to. "
+                "differences between the two databases. "
+                "See the 'plot_compare_OH_AX_radis_specair' example and "
+                "radis.test.validation.test_validation_vs_specair_OH_AX "
+                "for current validation status.",
+                "ElectronicSpectraWarning",
+            )
 
         self.profiler.start("spectrum_calculation", 1)
         self.profiler.start("spectrum_calc_before_obj", 2)
@@ -1627,6 +1761,7 @@ class SpectrumFactory(BandFactory):
         # add nonequilibrium energies if needed (this may be a bottleneck
         # for a first calculation):
         self._calc_noneq_parameters(vib_distribution, singleTvibmode)
+        # self.df0.Aul = 1e7 # SpectraPlot default
         self._reinitialize()  # creates scaled dataframe df1 from df0
 
         # ----------------------------------------------------------------------
@@ -1635,6 +1770,7 @@ class SpectrumFactory(BandFactory):
             self.calc_populations_noneq(
                 Tvib,
                 Trot,
+                Telec,
                 vib_distribution=vib_distribution,
                 rot_distribution=rot_distribution,
                 overpopulation=overpopulation,
@@ -1657,11 +1793,6 @@ class SpectrumFactory(BandFactory):
 
         # ----------------------------------------------------------------------
 
-        # Calculate lineshift
-        self.calc_lineshift()
-
-        # ----------------------------------------------------------------------
-
         # Line broadening
 
         # ... generates molefraction for diluents
@@ -1669,6 +1800,11 @@ class SpectrumFactory(BandFactory):
 
         # ... calculate broadening  HWHM
         self._calc_broadening_HWHM()
+
+        # ----------------------------------------------------------------------
+
+        # Calculate lineshift
+        self.calc_lineshift()
 
         # ... generates all wstep related entities
         self._generate_wavenumber_arrays()
@@ -1692,7 +1828,7 @@ class SpectrumFactory(BandFactory):
         self.profiler.start("calc_other_spectral_quan", 2)
 
         # incorporate density of molecules (see Rothman 1996 equation (A.16) )
-        density = mole_fraction * ((pressure_mbar * 100) / (k_b * Tgas)) * 1e-6
+        density = mole_fraction * ((pressure * 1e5) / (k_b * Tgas)) * 1e-6
         #  :
         # (#/cm3)
 
@@ -1712,7 +1848,9 @@ class SpectrumFactory(BandFactory):
             b = abscoeff == 0  # optically thin mask
             radiance_noslit = np.zeros_like(emisscoeff)
             radiance_noslit[~b] = (
-                emisscoeff[~b] / abscoeff[~b] * (1 - transmittance_noslit[~b])
+                emisscoeff[~b]
+                / abscoeff[~b]
+                * -expm1(-absorbance[~b])  # (1 - transmittance_noslit[~b])
             )
             radiance_noslit[b] = emisscoeff[b] * path_length
         else:
@@ -1766,11 +1904,7 @@ class SpectrumFactory(BandFactory):
                 "thermal_equilibrium": False,  # dont even try to guess if it's at equilibrium
                 "diluents": self._diluent,
                 "radis_version": version,
-                "spectral_points": (
-                    self.params.wavenum_max_calc - self.params.wavenum_min_calc
-                )
-                / self.params.wstep,
-                "profiler": dict(self.profiler.final),
+                "spectral_points": len(self.wavenumber),
             }
         )
         if self.params.optimization != None:
@@ -1822,6 +1956,7 @@ class SpectrumFactory(BandFactory):
             name=name,
             references=dict(self.reftracker),
         )
+        s.profiler = dict(self.profiler.final)
 
         # update database if asked so
         if self.autoupdatedatabase:
@@ -1832,7 +1967,7 @@ class SpectrumFactory(BandFactory):
                 if_exists_then="increment",
             )
 
-        # Get generation & total calculation time
+        # Get generation and total calculation time
         self.profiler.stop("generate_spectrum_obj", "Generated Spectrum object")
 
         #  In the less verbose case, we print the total calculation+generation time:
@@ -1840,7 +1975,7 @@ class SpectrumFactory(BandFactory):
 
         return s
 
-    def _generate_wavenumber_arrays(self):
+    def _generate_wavenumber_arrays(self, checks=True):
         """define wavenumber grid vectors
 
         `SpectrumFactory.wavenumber` is the output spectral range and
@@ -1850,22 +1985,29 @@ class SpectrumFactory(BandFactory):
         import radis
 
         self.profiler.start("generate_wavenumber_arrays", 2)
-        # calculates minimum FWHM of lines
-        self._calc_min_width(self.df1)
 
-        # Setting wstep to optimal value and rounding it to a degree 3
-        if self._wstep == "auto" or type(self.params.wstep) == list:
+        if checks:
+            # calculates minimum FWHM of lines
+            self._calc_min_width(self.df1)
 
-            wstep_calc = round_off(
-                self.min_width / radis.config["GRIDPOINTS_PER_LINEWIDTH_WARN_THRESHOLD"]
+            # Setting wstep to optimal value and rounding it to a degree 3
+            if self._wstep == "auto" or type(self.params.wstep) == list:
+                wstep_calc = round_off(
+                    self.min_width
+                    / radis.config["GRIDPOINTS_PER_LINEWIDTH_WARN_THRESHOLD"]
+                )
+
+                if type(self.params.wstep) == list:
+                    self.params.wstep = min(self.params.wstep[1], wstep_calc)
+                else:
+                    self.params.wstep = wstep_calc
+
+                self.warnings["AccuracyWarning"] = "ignore"
+
+        elif self._wstep == "auto" or type(self.params.wstep) == list:
+            self.warn(
+                "Current configuration incompatible with wstep='auto', please provide value for wstep"
             )
-
-            if type(self.params.wstep) == list:
-                self.params.wstep = min(self.params.wstep[1], wstep_calc)
-            else:
-                self.params.wstep = wstep_calc
-
-            self.warnings["AccuracyWarning"] = "ignore"
 
         truncation = self.params.truncation
         neighbour_lines = self.params.neighbour_lines
@@ -1902,20 +2044,22 @@ class SpectrumFactory(BandFactory):
         self.woutrange = woutrange
 
         # AccuracyWarning. Check there are enough gridpoints per line.
-        self._check_accuracy(self.params.wstep)
+        if checks:
+            self._check_accuracy(self.params.wstep)
 
         # Set sparse waverange mode
 
         # Setting wstep to optimal value and rounding it to a degree 3
-        if self._sparse_ldm == "auto":
-            sparsity = len(wavenumber_calc) / len(self.df1)
-            self.params["sparse_ldm"] = (
-                sparsity > 1.0
-            )  # works ; TODO : set a threshold based on more data
-            if self.verbose >= 2:
-                print(
-                    f"Sparsity (grid points/lines) = {sparsity:.1f}. Set sparse_ldm to {self.params['sparse_ldm']}"
-                )
+        if checks:
+            if self._sparse_ldm == "auto":
+                sparsity = len(wavenumber_calc) / len(self.df1)
+                self.params["sparse_ldm"] = (
+                    sparsity > 1.0
+                )  # works ; TODO : set a threshold based on more data
+                if self.verbose >= 2:
+                    print(
+                        f"Sparsity (grid points/lines) = {sparsity:.1f}. Set sparse_ldm to {self.params['sparse_ldm']}"
+                    )
 
         self.profiler.stop("generate_wavenumber_arrays", "Generated Wavenumber Arrays")
 
@@ -1927,15 +2071,13 @@ class SpectrumFactory(BandFactory):
     def _generate_diluent_molefraction(self, mole_fraction, diluent):
         from radis.misc.warning import MoleFractionError
 
-        molecule = self.input.molecule
+        molecule = self.input.species
         # Check if diluent is same as molecule or not
         if (isinstance(diluent, str) and diluent == molecule) or (
             isinstance(diluent, dict) and molecule in diluent.keys()
         ):
             raise KeyError(
-                "{0} is being called as molecule and diluent, please remove it from diluent.".format(
-                    molecule
-                )
+                f"{molecule} is being called as molecule and diluent, please remove it from diluent."
             )
 
         # Using Spectrum Factory values of diluents
@@ -1953,19 +2095,12 @@ class SpectrumFactory(BandFactory):
 
         # Checking mole_fraction of molecule and diluent
         total_mole_fraction = mole_fraction + sum(list(diluents.values()))
-        if total_mole_fraction > 1:
-            raise MoleFractionError(
-                "Total molefraction = {0} of molecule and diluents greater than 1. Please set appropriate molefraction value of molecule and diluents.".format(
-                    total_mole_fraction
-                )
-            )
-        elif total_mole_fraction < 1:
-            raise MoleFractionError(
-                "Total molefraction = {0} of molecule and diluents less than 1. Please set appropriate molefraction value of molecule and diluents".format(
-                    total_mole_fraction
-                )
-            )
-
+        if not np.isclose(total_mole_fraction, 1):
+            if total_mole_fraction > 1:
+                message = f"Total molefraction = {total_mole_fraction} of molecule and diluents greater than 1. Please set appropriate molefraction value of molecule and diluents."
+            else:
+                message = f"Total molefraction = {total_mole_fraction} of molecule and diluents less than 1. Please set appropriate molefraction value of molecule and diluents"
+            raise MoleFractionError(message)
         self._diluent = diluents
 
     def predict_time(self):
@@ -1988,20 +2123,18 @@ class SpectrumFactory(BandFactory):
         """
 
         def _is_at_equilibrium():
-            try:
-                assert self.input.Tvib is None or self.input.Tvib == self.input.Tgas
-                assert self.input.Trot is None or self.input.Trot == self.input.Tgas
-                assert (
+            if "Tvib" in self.input:
+                if not (self.input.Tvib is None or self.input.Tvib == self.input.Tgas):
+                    return False
+            if "Trot" in self.input:
+                if not (self.input.Trot is None or self.input.Trot == self.input.Tgas):
+                    return False
+            if "overpopulation" in self.input:
+                if not (
                     self.input.overpopulation is None or self.input.overpopulation == {}
-                )
-                try:
-                    if self.input.self_absorption:
-                        assert self.input.self_absorption  # == True
-                except KeyError:
-                    pass
-                return True
-            except AssertionError:
-                return False
+                ):
+                    return False
+            return True
 
         factor = 1
 
@@ -2011,9 +2144,7 @@ class SpectrumFactory(BandFactory):
         wstep = self.params.wstep
         n_lines = self.misc.total_lines
         truncation = self.params.truncation
-        spectral_points = (
-            self.params.wavenum_max_calc - self.params.wavenum_min_calc
-        ) / self.params.wstep
+        spectral_points = len(self.wavenumber)
 
         optimization = self.params.optimization
         broadening_method = self.params.broadening_method
@@ -2021,7 +2152,7 @@ class SpectrumFactory(BandFactory):
         if optimization in ("simple", "min-RMS"):
             NwL = self.NwL
             NwG = self.NwG
-            if broadening_method == "voigt":
+            if broadening_method == "voigt_poly":
                 estimated_time = (
                     2.096e-07 * n_lines
                     + 7.185e-09
@@ -2047,7 +2178,7 @@ class SpectrumFactory(BandFactory):
             else:
                 raise NotImplementedError("broadening_method not implemented")
         elif optimization is None:
-            if broadening_method == "voigt":
+            if broadening_method == "voigt_poly":
                 estimated_time = 6.6487e-08 * n_lines * truncation / wstep
             elif broadening_method == "convolve":  # Not benchmarked
                 estimated_time = (
@@ -2073,36 +2204,6 @@ class SpectrumFactory(BandFactory):
         gamma = x * gamma_self + (1 - x) * gamma_air
         return gamma
 
-    ##    def _get_S0(self, Ia_arr):
-    ##        """Returns S0 if it already exists, otherwise computes the value using
-    ##        abundance, upper level degeneracy and Einstein's number."""
-    ##        df = self.df0
-    ##
-    ##        # if the column already exists, then return it
-    ##        if "S0" in df.columns:
-    ##            return df["S0"]
-    ##
-    ##        ## TO-DO: I don't think 'int' and 'S0' are the same quantity!
-    ##        ##elif "int" in df.columns:
-    ##        ##    return df["int"]
-    ##
-    ##        try:
-    ##            v0 = df["wav"].to_numpy()
-    ##            iso = df["iso"].to_numpy()
-    ##            A21 = df["A"].to_numpy()
-    ##            Jl = df["jl"].to_numpy()
-    ##            DJ = df["branch"].to_numpy()
-    ##            Ju = Jl + DJ
-    ##            gu = 2 * Ju + 1  # g_up
-    ##            S0 = Ia_arr.take(iso) * gu * A21 / (8 * pi * c_cm * v0 ** 2)
-    ##            df["S0"] = S0
-    ##            return S0
-    ##
-    ##        except KeyError as err:
-    ##            raise KeyError(
-    ##                "Could not find wavenumber, Einstein's coefficient, lower state energy or S0 in the dataframe. PLease check the database"
-    ##            ) from err
-
     def optically_thin_power(
         self,
         Tgas=None,
@@ -2123,7 +2224,7 @@ class SpectrumFactory(BandFactory):
 
             this is a fast implementation that doesnt take into account
             the contribution of lines outside the given spectral range. It is valid for spectral ranges
-            surrounded by no lines, and spectral ranges much broaded than the typical
+            surrounded by no lines, and spectral ranges much broadened than the typical
             line broadening (~ 1-10 cm-1 in the infrared)
 
         If what you're looking for is an accurate simulation on a narrow spectral range
@@ -2197,7 +2298,7 @@ class SpectrumFactory(BandFactory):
         # Init variables
         path_length = self.input.path_length
         mole_fraction = self.input.mole_fraction
-        pressure_mbar = self.input.pressure_mbar
+        pressure = self.input.pressure
         verbose = self.verbose
 
         # New Profiler object
@@ -2245,11 +2346,10 @@ class SpectrumFactory(BandFactory):
             )
         else:
             self.calc_populations_eq(Tgas)
-            self.df1["Aul"] = self.df1.A  # update einstein coefficients
         self.calc_emission_integral()
 
         #        # ----------------------------------------------------------------------
-        #        # Cutoff linestrength  (note that cuting linestrength doesnt make this
+        #        # Cutoff linestrength  (note that cutting linestrength doesnt make this
         #        # process faster here, but we still give this option to be consistent
         #        # with spectra)
         #        self._cutoff_linestrength()
@@ -2263,7 +2363,7 @@ class SpectrumFactory(BandFactory):
         P = self.df1["Ei"][b].sum()  # Ei  >> (mW/sr)
 
         # incorporate density of molecules (see equation (A.16) )
-        density = mole_fraction * ((pressure_mbar * 100) / (k_b * Tgas)) * 1e-6
+        density = mole_fraction * ((pressure * 1e5) / (k_b * Tgas)) * 1e-6
         Pv = P * density  # (mW/sr/cm3)
 
         # Optically thin case (no self absorption):
@@ -2275,7 +2375,7 @@ class SpectrumFactory(BandFactory):
 
         return conv2(Ptot, "mW/cm2/sr", unit)
 
-    def fit_spectrum(
+    def fit_legacy(
         self,
         s_exp,
         model,
@@ -2286,14 +2386,15 @@ class SpectrumFactory(BandFactory):
         **kwargs,
     ) -> Union[Spectrum, OptimizeResult]:
         """Fit an experimental spectrum with an arbitrary model and an arbitrary
-        number of fit parameters.
+        number of fit parameters. This method calls :py:func:`~radis.tools.fitting.fit_legacy`
+        which is still functional. However, we recommend using :py:func:`~radis.tools.new_fitting.fit_spectrum`.
 
         Parameters
         ----------
         s_exp : Spectrum
             experimental spectrum. Should have only spectral array only. Use
             :py:meth:`~radis.spectrum.spectrum.Spectrum.take`, e.g::
-                sf.fit_spectrum(s_exp.take('transmittance'))
+                sf.fit_legacy(s_exp.take('transmittance'))
         model : func -> Spectrum
             a line-of-sight model returning a Spectrum. Example :
             :py:func:`~radis.tools.fitting.LTEModel, `:py:func:`~radis.tools.fitting.Tvib12Tvib3Trot_NonLTEModel`
@@ -2336,7 +2437,7 @@ class SpectrumFactory(BandFactory):
         See a :ref:`one-temperature fit example <example_one_temperature_fit>`
         and a :ref:`non-LTE fit example <example_multi_temperature_fit>`
 
-        .. minigallery:: radis.lbl.factory.SpectrumFactory.fit_spectrum
+        .. minigallery:: radis.lbl.factory.SpectrumFactory.fit_legacy
 
         More advanced tools for interactive fitting of multi-dimensional, multi-slabs
         spectra can be found in :py:mod:`fitroom`.
@@ -2348,9 +2449,9 @@ class SpectrumFactory(BandFactory):
         :py:mod:`fitroom`
 
         """
-        from radis.tools.fitting import fit_spectrum
+        from radis.tools.fitting import fit_legacy
 
-        return fit_spectrum(
+        return fit_legacy(
             self,
             s_exp,
             model,

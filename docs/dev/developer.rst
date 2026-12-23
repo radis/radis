@@ -6,52 +6,71 @@ Developer Guide
 
 .. _label_developer_contribute:
 
-Contribute
-==========
-
 RADIS is an open-source project, and therefore anyone can contribute, whether you already
-know spectroscopy or not.
+know spectroscopy or not. The project is organized around a
+`GitHub repository <https://github.com/radis/radis/>`__.
 
-You want to become a `contributor <https://github.com/radis/radis/graphs/contributors>`__ ? Welcome !
-First step is to read the `Contributing Guide <https://github.com/radis/radis/blob/develop/CONTRIBUTING.md>`__ .
+Installation for developers
+=======
+.. include:: _install.rst
 
-If you want to contribute and have no specific project in mind, have a look at the
-`GitHub opened issues <https://github.com/radis/radis/issues>`__.
-For a First Time contribution, you can tackle one of the Issues displayed as
-`Good First Issue <https://github.com/radis/radis/contribute>`__.
 
-Also, join the community chat, where you'll get a lot of help :
+GitHub repository
+=======
+.. include:: _github.rst
 
-.. image:: https://img.shields.io/badge/slack-join-green.svg?logo=slack
-    :target: https://radis.github.io/slack-invite/
-    :alt: Slack
+
+AI Policy
+=========
+.. include:: _ai_policy.rst
+
+
+Dependency Management
+===================
+
+RADIS uses modern Python packaging with ``pyproject.toml`` for pip installations and ``environment.yml`` for conda installations.
+These files are kept in sync through automated tests.
+
+Adding Dependencies
+-----------------
+
+When adding new dependencies:
+
+1. Add them to both ``pyproject.toml`` and ``environment.yml``
+2. Run the sync test locally: ``python radis/test/test_sync_dependencies.py``
+3. Choose the appropriate dependency group:
+
+   - Core dependencies: Add to both files' main section
+   - Development tools: Add to ``[project.optional-dependencies].dev`` in ``pyproject.toml``
+   - Documentation tools: Add to ``[project.optional-dependencies].docs`` in ``pyproject.toml``
+
+Testing RADIS
+=============
+.. include:: _test.rst
+
+Architecture
+============
+.. include:: _architecture.rst
+
+Help
+===================
+
+If you encounter any problem:
+
+1. Check if it's a known issue in our `GitHub Issues <https://github.com/radis/radis/issues>`__
+2. If not, please `open a new issue <https://github.com/radis/radis/issues/new/choose>`__ with:
+
+   - A quick summary
+   - Steps to reproduce
+   - Expected vs actual behavior
+   - Any relevant notes or attempted solutions
+
+You can also ask for advice on the community chat:
 
 .. image:: https://badges.gitter.im/Join%20Chat.svg
     :target: https://gitter.im/radis-radiation/community
     :alt: Gitter
 
-Finally, you can also suggest or vote for new features below:
-
-.. image:: https://feathub.com/radis/radis?format=svg
-   :target: https://feathub.com/radis/radis
-
-
-Sources
-=======
-
-To modify RADIS, you will need to clone the Git repository.
-See the :ref:`detailed installation procedure <label_install>` below.
-
-For a First Time contribution, you can tackle one of the Issues displayed as
-`Good First Issue <https://github.com/radis/radis/contribute>`__.
-Learn more in the :ref:`Contribute <label_developer_contribute>` section.
-
-
-.. include:: _install.rst
-
-
-.. include:: _architecture.rst
-
-
-.. include:: _test.rst
-
+.. image:: https://img.shields.io/badge/slack-join-green.svg?logo=slack
+    :target: https://radis.github.io/slack-invite/
+    :alt: Slack

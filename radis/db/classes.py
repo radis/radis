@@ -37,15 +37,21 @@ Or::
 
 Routine Listing
 ---------------
-
+- :func:`~radis.db.classes.is_atom`
+- :func:`~radis.db.classes.is_neutral`
+- :func:`~radis.db.classes.roman_to_int`
+- :func:`~radis.db.classes.int_to_roman`
+- :func:`~radis.db.classes.get_ielem_charge`
+- :func:`~radis.db.classes.to_conventional_name`
 - :func:`~radis.db.classes.get_molecule`
 - :func:`~radis.db.classes.get_molecule_identifier`
 
--------------------------------------------------------------------------------
 """
 
 import re
 from os.path import dirname, exists, join
+
+import periodictable
 
 from radis.db.conventions import get_convention
 from radis.db.utils import (
@@ -57,6 +63,9 @@ from radis.db.utils import (
 from radis.levels.dunham import EvJ, Fv, Gv
 
 # %% Hitran groups and classes
+# From the appendix of Gordon et al., "The HITRAN2020 molecular spectroscopic database", 10.1016/j.jqsrt.2021.107949
+
+# Initial version:
 # As defined in Rothman et al, "The HITRAN 2004 molecular spectroscopic database"
 # Tables 3 and 4
 # Groups and classes are needed to compute energy in nonequilibrium mode.
@@ -79,6 +88,10 @@ HITRAN_GROUP1 = [
     "ClONO2",
     "HOBr",
     "C2H4",
+    "COCl2",
+    "COFCl",
+    "HONO",
+    "ClNO2",
 ]
 """str: asymmetric rotors"""
 
@@ -95,62 +108,114 @@ HITRAN_GROUP2 = [
     "HCN",
     "C2H2",
     "NO+",
+    "HC3N",
+    "H2",
+    "CS",
+    "C2N2",
+    "CS2",
+    "C4H2",
 ]
 """str: diatomic and linear molecules"""
 
-HITRAN_GROUP3 = ["SF6", "CH4"]
+HITRAN_GROUP3 = [
+    "SF6",
+    "CH4",
+    "CF4",
+    "GeH4",
+]
 """str: Spherical rotors"""
 
-HITRAN_GROUP4 = ["CH3D", "CH3Cl", "C2H6", "NH3", "PH3", "CH3OH"]
+HITRAN_GROUP4 = [
+    "CH3D",
+    "CH3Cl",
+    "C2H6",
+    "NH3",
+    "PH3",
+    "CH3OH",
+    "CH3Br",
+    "CH3CN",
+    "CH3F",
+    "CH3I",
+    "NF3",
+]
 """str: symmetric rotors"""
 
-HITRAN_GROUP5 = ["O2"]
+HITRAN_GROUP5 = ["SO3", "CH3", "H3+"]
+"""str: Planar symmetric molecules"""
+
+HITRAN_GROUP6 = ["O2", "SO", "S2"]  # Was GROUP5 in HITRAN2004
 """str: Triplet-Sigma ground electronic states"""
 
-HITRAN_GROUP6 = ["NO", "OH", "ClO"]
+HITRAN_GROUP7 = ["NO", "OH", "ClO"]
 """str: Doublet-Pi ground electronic states"""
 
 # Classes (define global quanta)
 
-HITRAN_CLASS1 = ["CO", "HF", "HCl", "HBr", "HI", "N2", "NO+"]
-"""str: Diatomic molecules with ? """
+HITRAN_CLASS1 = [
+    "CO",
+    "HF",
+    "HCl",
+    "HBr",
+    "HI",
+    "N2",
+    "NO+",
+    "H2",
+    "CS",
+    "O2",
+    "NO",
+    "OH",
+    "ClO",
+    "SO",
+    "S2",
+]
+"""str: Diatomic molecules"""
 
-HITRAN_CLASS2 = ["O2"]
-"""str: Diatomic molecules with different electronic levels"""
+HITRAN_CLASS2 = ["CO2", "N2O", "OCS", "HCN", "CS2"]
+"""str: Linear triatomic molecules"""
 
-HITRAN_CLASS3 = ["NO", "OH", "ClO"]
-"""str: Diatomic molecules with doublet-Pi electronic state"""
-
-HITRAN_CLASS4 = ["N2O", "OCS", "HCN"]
-"""str: Linear triatomic"""
-
-HITRAN_CLASS5 = ["CO2"]
-"""str: Linear triatomic with large Fermi resonance"""
-
-HITRAN_CLASS6 = ["H2O", "O3", "SO2", "NO2", "HOCl", "H2S", "HO2", "HOBr"]
+# HITRAN_CLASS3 = ["NO", "OH", "ClO"]
+# """str: Diatomic molecules with doublet-Pi electronic state"""
+HITRAN_CLASS3 = ["H2O", "O3", "SO2", "NO2", "HOCl", "H2S", "HO2", "HOBr"]
 """str: Non-linear triatomic"""
 
-HITRAN_CLASS7 = ["C2H2"]
-"""str: Linear tetratomic"""
+HITRAN_CLASS4 = ["NH3", "PH3", "NF3"]
+"""str: Pyramidal tetratomic molecules"""
 
-HITRAN_CLASS8 = ["NH3", "PH3"]
-"""str: Pyramidal tetratomic"""
+HITRAN_CLASS5 = ["C2H2", "C4H2", "HC3N", "C2N2"]
+"""str: Linear polyatomic molecules"""
 
-HITRAN_CLASS9 = ["H2CO", "H2O2", "COF2"]
-"""str: Non-linear tetratomic"""
+HITRAN_CLASS6 = ["H2CO", "H2O2", "COF2", "COCl2"]
+"""str: Asymmetric top molecules"""
 
-HITRAN_CLASS10 = [
+HITRAN_CLASS7 = ["SO3", "CH3", "H3+"]
+"""str: Planar symmetric molecules"""
+
+HITRAN_CLASS8 = [
     "CH4",
+    "CF4",
+    "GeH4",
+]
+"""str: pherical top molecules/isotopologues"""
+
+HITRAN_CLASS9 = [
+    "CH3D",
+    "HNO3",
     "CH3Cl",
     "C2H6",
-    "HNO3",
     "SF6",
     "HCOOH",
     "ClONO2",
     "C2H4",
     "CH3OH",
+    "CH3Br",
+    "CH3CN",
+    "CH3F",
+    "CH3I",
+    "COFCl",
+    "HONO",
+    "ClNO2",
 ]
-"""str: Pentatomic or greater polyatomic"""
+"""str: The following molecules/isotopologues have explicit global quantum number notation"""
 # 0.9.22: Removed CH3D has no HITRAN identifier
 
 
@@ -212,9 +277,156 @@ trans = {
     "53": "CS2",
     "54": "CH3I",
     "55": "NF3",
+    "56": "H3+",
+    "57": "CH3",
+    "58": "S2",
+    "59": "COFCl",
+    "60": "HONO",
+    "61": "ClNO2",
 }
 HITRAN_MOLECULES = list(trans.values())
 """ str: list of [HITRAN-2020]_ molecules. """
+
+
+def is_atom(species):
+    """
+    determine whether the input species is atomic
+    """
+    return species.split("_")[0] in map(str, periodictable.elements)
+
+
+def is_neutral(species):
+    """
+    determine whether the input species is a neutral atom
+    """
+    return species.endswith("_I")
+
+
+roman_numerals = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
+
+
+def roman_to_int(roman):
+    """
+    A function to convert a `str` of roman numerals to an `int`
+
+    Should support 'Standard form', 'Other additive forms', and 'Other subtractive forms' mentioned here: https://en.wikipedia.org/wiki/Roman_numerals
+    """
+    roman = roman.upper()
+    total = 0
+    current_max = 0  # the current largest 'digit'
+    for i in range(len(roman) - 1, -1, -1):  # in reverse, from last character to first
+        current_max = max(roman_numerals[roman[i]], current_max)
+        if roman_numerals[roman[i]] < current_max:
+            total -= roman_numerals[roman[i]]
+        else:
+            total += roman_numerals[roman[i]]
+    return total
+
+
+invert_roman_numerals = dict(
+    (v, k) for k, v in sorted(roman_numerals.items(), key=lambda x: x[1], reverse=True)
+)
+
+
+def int_to_roman(num):
+    """
+    A function to convert an `int` to a `str` of roman numerals
+    """
+    count = {}
+    for factor in invert_roman_numerals:
+        count[factor] = num // factor
+        num = num % factor
+    string = count[1000] * "M"
+    nums = list(invert_roman_numerals)
+    i = 0
+    while i < len(invert_roman_numerals) - 2:
+        if count[nums[i + 2]] == 4:
+            if count[nums[i + 1]] == 1:  # so overall i+2 digit is 9
+                addstring = (
+                    invert_roman_numerals[nums[i + 2]] + invert_roman_numerals[nums[i]]
+                )
+            else:  # overall i+2 digit is 4
+                addstring = (
+                    invert_roman_numerals[nums[i + 2]]
+                    + invert_roman_numerals[nums[i + 1]]
+                )
+        else:
+            addstring = (
+                count[nums[i + 1]] * invert_roman_numerals[nums[i + 1]]
+                + count[nums[i + 2]] * invert_roman_numerals[nums[i + 2]]
+            )
+        string += addstring
+        i += 2
+    return string
+
+
+def get_ielem_charge(species):
+    """return the atomic number xx and the charge yy of a positive or neutral atomic species input in the form of a `str` 'xx.yy'"""
+    ielemstr, chargem1str = species.split(".")
+    ielem = int(ielemstr)
+    charge = int(chargem1str)
+    return ielem, charge
+
+
+def to_conventional_name(species):
+    """
+    To convert an atomic species given in any of the following forms to spectroscopic notation (with an underscore rather than whitespace):
+
+    - as a ``str`` in spectroscopic notation with a space separating the symbol and ionisation level (e.g. 'O II' for singly ionised oxygen)
+
+    - as an ``int`` composed of the atomic number xx multiplied by 100 and then added to the charge (801 for O_II, 2600 for Fe_I)
+
+    - as a **``str``** (not a float) in the form 'xx.yy', i.e. the charge divided by 100 and then added to the atomic number
+
+    - For neutrals, as a ``str`` with just the atomic symbol
+
+    - For ions, as a ``str`` composed of the atomic symbol followed by a string of + signs the number of which matches the charge on the ion
+
+    If given a molecule name or HITRAN ID, it is returned unchanged
+    """
+    if isinstance(species, float):
+        raise Exception(
+            "If you are trying to input the species in the form xx.yy, input as a string, not a float"
+        )
+    if isinstance(species, int):
+        atomic_number = species // 100
+        if (
+            atomic_number == 0
+        ):  # looks like it's just the molecule ID of a molecule instead
+            return species
+        symbol = periodictable.elements[atomic_number]
+        roman = int_to_roman(species % 100 + 1)
+        return f"{symbol}_{roman}"
+    if "." in species:
+        ielem, charge = get_ielem_charge(species)
+        symbol = periodictable.elements[ielem]
+        roman = int_to_roman(charge + 1)
+        return f"{symbol}_{roman}"
+    if "+" in species:
+        # Only treat as an atomic species if the part before '+' looks like
+        # an atomic symbol (1-2 letters, first uppercase, optional second lowercase)
+        # and is present in the periodictable module. Otherwise treat as a
+        # molecular cation and return unchanged (e.g., 'NO+' stays 'NO+').
+        base = species.split("+")[0]
+        if base == "NO":  # Known exception for nitric oxide cation (HITRAN)
+
+            return species  # Not an element symbol: treat as molecule (leave unchanged)
+        if re.fullmatch(r"[A-Z][a-z]?", base):
+            # Count the number of positive charges and convert to roman notation
+            chargeplus1 = species.count("+") + 1
+            chargeplus1_in_roman = int_to_roman(chargeplus1)
+            return f"{base}_{chargeplus1_in_roman}"
+    if " " in species.strip():
+        species = species.replace(" ", "_")
+    atomic_symbol = species.split("_")[0]
+    if atomic_symbol == species:
+        try:  # confirm it actually is an atom
+            getattr(periodictable, atomic_symbol)
+        except AttributeError:
+            return species
+        else:
+            return f"{species}_I"
+    return species
 
 
 def get_molecule_identifier(molecule_name):
@@ -236,7 +448,7 @@ def get_molecule_identifier(molecule_name):
     ----------
     .. [1] `HITRAN 1996, Rothman et al., 1998 <https://www.sciencedirect.com/science/article/pii/S0022407398000788>`__
 
-    Function is from from https://github.com/nzhagen/hitran/blob/master/hitran.py
+    Function is from https://github.com/nzhagen/hitran/blob/master/hitran.py
 
     """
 
@@ -247,9 +459,7 @@ def get_molecule_identifier(molecule_name):
         return int(trans2[molecule_name])
     except KeyError:
         raise NotImplementedError(
-            "Molecule '{0}' not supported. Choose one of {1}".format(
-                molecule_name, sorted(list(trans2.keys()))
-            )
+            f"Molecule '{molecule_name}' not supported. Choose one of {sorted(list(trans2.keys()))}"
         )
 
 
@@ -271,13 +481,13 @@ def get_molecule(molecule_id):
     """
 
     # assert str
-    id = "{:d}".format(int(molecule_id))
+    id = f"{int(molecule_id):d}"
 
     try:
         return trans[id]
     except KeyError:
         raise NotImplementedError(
-            "Molecule ID '{0}' unknown. Choose one of {1}".format(molecule_id, trans)
+            f"Molecule ID '{molecule_id}' unknown. Choose one of {trans}"
         )
 
 
@@ -307,20 +517,25 @@ EXOMOL_MOLECULES = [
     "AlH",
     "AlO",
     "AsH3",
+    "BH",
     "BeH",
     "C2",
     "C2H2",
     "C2H4",
+    "C3",
     "CH",
     "CH3",
     "CH3Cl",
     "CH3F",
     "CH4",
+    "CH_p",
     "CN",
     "CO",
     "CO2",
+    "CO_p",
     "CP",
     "CS",
+    "CaCl",
     "CaF",
     "CaH",
     "CaO",
@@ -336,19 +551,24 @@ EXOMOL_MOLECULES = [
     "H2_p",
     "H3O_p",
     "H3_p",
-    "HCN",
+    "HBO",
+    "HBr",
     "HCl",
+    "HCN",
     "HF",
     "HNO3",
     "HeH_p",
+    # "K", #not anymore since 01/07/2024
     "KCl",
     "KF",
+    "KH",
     "KOH",
     "LaO",
     "LiCl",
     "LiF",
     "LiH",
     "LiH_p",
+    "LiOH",
     "MgF",
     "MgH",
     "MgO",
@@ -357,7 +577,9 @@ EXOMOL_MOLECULES = [
     "NH",
     "NH3",
     "NO",
+    "NO_p",
     "NS",
+    # "Na",  #not anymore since 01/07/2024
     "NaCl",
     "NaF",
     "NaH",
@@ -374,10 +596,13 @@ EXOMOL_MOLECULES = [
     "PN",
     "PO",
     "PS",
+    "S2",
     "SH",
+    "SO",
     "SO2",
     "SO3",
     "ScH",
+    "ScO",
     "SiH",
     "SiH2",
     "SiH4",
@@ -389,6 +614,7 @@ EXOMOL_MOLECULES = [
     "TiO",
     "VO",
     "YO",
+    "ZrO",
     "cis-P2H2",
     "trans-P2H2",
 ]
@@ -484,9 +710,7 @@ class Isotope(Molecule):
         # Check input
         if not isinstance(isotope, int):
             raise TypeError(
-                "Wrong format for isotope {0}: expected int, got {1}".format(
-                    isotope, type(isotope)
-                )
+                f"Wrong format for isotope {isotope}: expected int, got {type(isotope)}"
             )
 
         # Store
@@ -566,10 +790,10 @@ class ElectronicState(Isotope):
     vmax, vmax_morse: int, or ``None``
         maximum vibrational number (required for partition function calculation)
         to be calculated with Dunham expansion, and Morse potential
-        If None, number will be infered from dissociation energy
+        If None, number will be inferred from dissociation energy
     Jmax: int, or ``None``
         maximum rotational number (required for partition function calculation)
-        If None, number will be infered from dissociation energy
+        If None, number will be inferred from dissociation energy
     Ediss: cm-1
         dissociation energy. Required for partition function calculation
         if neither vmax nor Jmax are given
@@ -596,7 +820,7 @@ class ElectronicState(Isotope):
     # built-in Symmetry / species class, Sigma / Pi / Delta etc... where the energy
     # is calculated appropriately.  (ex: Rigid Rotor, Symmetric Top etc.)
 
-    # (major code rewritting ahead...)
+    # (major code rewriting ahead...)
     # That should be part of RADIS extension to non Sigma electronic states.
 
     def __init__(
@@ -614,7 +838,7 @@ class ElectronicState(Isotope):
         vmax_morse=None,
         Jmax=None,
         Ediss=None,
-        **kwargs
+        **kwargs,
     ):
 
         super(ElectronicState, self).__init__(
@@ -726,9 +950,7 @@ class ElectronicState(Isotope):
                 )
             else:
                 raise ValueError(
-                    "Unexpected spectroscopic constant type: {0}".format(
-                        spectroscopic_constants_type
-                    )
+                    f"Unexpected spectroscopic constant type: {spectroscopic_constants_type}"
                 )
 
         # Clean keys
@@ -777,14 +999,12 @@ class ElectronicState(Isotope):
             )
 
         if Erovib is not None:
-            # overwrite energy calculation
+            # override energy calculation
             self.Erovib = Erovib
             self.Ehaj = Ehaj
             if self.verbose >= 2:
                 print(
-                    "{0}: overwritting Energy calculation with {1}".format(
-                        self.get_fullname(), Erovib
-                    )
+                    f"{self.get_fullname()}: overriding Energy calculation with {Erovib}"
                 )
         else:
             # Autofind which energy model to use for the given molecule
@@ -792,7 +1012,7 @@ class ElectronicState(Isotope):
             if len(c) == 0:
                 pass  # keep the default function, that will raise an error on first call.
                 if self.verbose >= 2:
-                    print("{0}: No rovibconstants found".format(self.get_fullname()))
+                    print(f"{self.get_fullname()}: No rovibconstants found")
             else:
                 convention = get_convention(c)  # Herzberg or Dunham
 
@@ -802,34 +1022,30 @@ class ElectronicState(Isotope):
                         self.Ehaj = None  # NotImplemented
                         if self.verbose >= 2:
                             print(
-                                "{0}: using Herzberg coefficients for Energy calculation".format(
-                                    self.get_fullname()
-                                )
+                                f"{self.get_fullname()}: using Herzberg coefficients for Energy calculation"
                             )
                     else:
                         self.Erovib = self._E_Dunham
                         self.Ehaj = None  # NotImplemented
                         if self.verbose >= 2:
                             print(
-                                "{0}: using Dunham coefficients for Energy calculation".format(
-                                    self.get_fullname()
-                                )
+                                f"{self.get_fullname()}: using Dunham coefficients for Energy calculation"
                             )
                         # TODO: reformat these methods as external functions, but keep docstrings
-                elif self.name in HITRAN_CLASS5:
+                elif self.name in HITRAN_CLASS2:
                     if convention == "herzberg":
                         from radis.levels.energies_co2 import EvJ_co2, EvJah_co2
 
                         self._Erovib = EvJ_co2
                         self._Ehaj = EvJah_co2
-                        self.Erovib = self._Erovib_default_coefs
+                        self.Erovib = self._Erovib_default_coeffs
                         #                        self.Erovib.__doc__ == EvJ_co2.__doc__
-                        self.Ehaj = self._Ehaj_default_coefs
+                        self.Ehaj = self._Ehaj_default_coeffs
                     #                        self.Ehaj.__doc__ == EvJah_co2.__doc__
                     else:
                         raise NotImplementedError(
                             "Only Herzberg convention spectroscopic "
-                            + "constants defined for {0}. ".format(self.name)
+                            + f"constants defined for {self.name}. "
                             + "You still define your own Erovib function "
                             + "and overwrite the ElectronicState class one."
                         )
@@ -881,10 +1097,10 @@ class ElectronicState(Isotope):
         """
 
         raise NotImplementedError(
-            "Rovibrational energy not implemented for {0}".format(self.get_fullname)
+            f"Rovibrational energy not implemented for {self.get_fullname}"
         )  # @dev: see radis.db.classes.ElectronicState._assign_E
 
-    def _Erovib_default_coefs(self, *args, **kwargs):
+    def _Erovib_default_coeffs(self, *args, **kwargs):
         r"""Calculate rovibrational energy of molecule
 
         .. math::
@@ -933,8 +1149,8 @@ class ElectronicState(Isotope):
 
         return self._Erovib(*args, **kwargs)
 
-    def _Ehaj_default_coefs(self, *args, **kwargs):
-        """Call default _Ehaj() function with default rovib_constants
+    def _Ehaj_default_coeffs(self, *args, **kwargs):
+        r"""Call default _Ehaj() function with default rovib_constants
         coefficients."""
 
         assert "coeff_dict" not in kwargs
@@ -1045,8 +1261,8 @@ class ElectronicState(Isotope):
 
         except KeyError as err:
             raise KeyError(
-                "Mandatory spectroscopic constant `{0}` ".format(err.args[0])
-                + "not defined for electronic state {0}".format(self.get_fullname())
+                f"Mandatory spectroscopic constant `{err.args[0]}` "
+                + f"not defined for electronic state {self.get_fullname()}"
                 + ". Check your ElectronicState definition"
             )
 
@@ -1103,9 +1319,9 @@ class ElectronicState(Isotope):
             if we is None:
                 raise KeyError(
                     "Mandatory spectroscopic constant `we` "
-                    + "not defined for electronic state {0}".format(self.get_fullname())
+                    + f"not defined for electronic state {self.get_fullname()}"
                     + ". Check your ElectronicState definition. Given "
-                    + "constants: {0}".format(list(c.keys()))
+                    + f"constants: {list(c.keys())}"
                 )
 
         else:
@@ -1120,10 +1336,10 @@ class ElectronicState(Isotope):
 
             except KeyError as err:
                 raise KeyError(
-                    "Mandatory spectroscopic constant `{0}` ".format(err.args[0])
-                    + "not defined for electronic state {0}".format(self.get_fullname())
+                    f"Mandatory spectroscopic constant `{err.args[0]}` "
+                    + f"not defined for electronic state {self.get_fullname()}"
                     + ". Check your ElectronicState definition. Given "
-                    + "constants: {0}".format(list(c.keys()))
+                    + f"constants: {list(c.keys())}"
                 )
 
         return morse_increment(
@@ -1138,9 +1354,7 @@ class ElectronicState(Isotope):
         )
 
     def get_fullname(self):
-        return r"{0}({1}{2})(iso{3})".format(
-            self.name, self.state, _print_term_symbol(self.term_symbol), self.iso
-        )
+        return f"{self.name}({self.state}{_print_term_symbol(self.term_symbol)})(iso{self.iso})"
 
     def get_statename_utf(self):
         r"""Returns Electronic state name in UTF format, used in the standard
@@ -1165,3 +1379,13 @@ if __name__ == "__main__":
     from radis.test.db.test_molecules import _run_testcases
 
     print(("Testing molecules.py", _run_testcases()))
+
+
+def get_element_symbol(species):
+    """
+    Extracts the element symbol from the species given in spectroscopic notation
+    """
+
+    atomic_symbol = species.split("_")[0]
+    el = getattr(periodictable, atomic_symbol)
+    return el

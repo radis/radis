@@ -20,9 +20,8 @@ a few seconds only)::
     cd radis/test
     pytest -m fast
 
--------------------------------------------------------------------------------
-"""
 
+"""
 
 import os
 from os.path import dirname, exists, join
@@ -74,10 +73,9 @@ def getTestFile(file, force=False):
     path = join(TEST_FOLDER_PATH, "files", file)
 
     if not exists(path) and not force:
+        choices = "\n- ".join(os.listdir(join(TEST_FOLDER_PATH, "validation")))
         raise FileNotFoundError(
-            "Test file `{0}` does not exist. Choose one of: \n- {1} or use force=True".format(
-                file, "\n- ".join(os.listdir(join(TEST_FOLDER_PATH, "files")))
-            )
+            f"Validation case `{file}` does not exist. Choose one of: \n- {choices} or use force=True"
         )
 
     return path
@@ -133,9 +131,10 @@ def getValidationCase(file, force=False):
 
     if not exists(path) and not force:
         raise FileNotFoundError(
-            "Validation case `{0}` does not exist. Choose one of: \n- {1} or use force=True".format(
+            "Validation case `{}` does not exist. Choose one of: \n- {}".format(
                 file, "\n- ".join(os.listdir(join(TEST_FOLDER_PATH, "validation")))
             )
+            + " or use force=True"
         )
 
     return path
@@ -146,46 +145,6 @@ getTestFile.__annotations__["file"] = os.listdir(join(TEST_FOLDER_PATH, "files")
 getValidationCase.__annotations__["file"] = os.listdir(
     join(TEST_FOLDER_PATH, "validation")
 )
-
-
-# %% Convenience function
-
-
-def test_spectrum(**kwargs):
-    """Generate the :ref:`first example spectrum <label_first_example>` with ::
-
-        import radis
-        s = radis.test_spectrum()
-        s.plot()
-
-    Other Parameters
-    ----------------
-    kwargs: sent to :py:func:`~radis.lbl.calc.calc_spectrum`
-
-
-    """
-    from radis import calc_spectrum
-
-    conditions = {
-        "wavenum_min": 1900,
-        "wavenum_max": 2300,
-        "molecule": "CO",
-        "isotope": "1,2,3",
-        "pressure": 1.01325,  # bar
-        "Tgas": 700,  # K
-        "mole_fraction": 0.1,
-        "path_length": 1,  # cm
-        "databank": "hitran",
-    }
-
-    conditions.update(kwargs)
-
-    if "wmin" in kwargs and "wmax" in kwargs:
-        conditions.pop("wavenum_min")
-        conditions.pop("wavenum_max")
-
-    s = calc_spectrum(**conditions)
-    return s
 
 
 # %% Comparison functions
@@ -206,7 +165,6 @@ TEST_DATABASES = {
         + "2380-2398 cm-1 (4165-4200 nm)",
         "path": [getTestFile(r"hitran_co2_626_bandhead_4165_4200nm.par")],
         "format": "hitran",
-        "parfuncfmt": "hapi",
         "levelsfmt": "radis",
     },
     "HITRAN-CO-TEST": {
@@ -214,7 +172,6 @@ TEST_DATABASES = {
         + "2000-2300 cm-1",
         "path": [getTestFile(r"hitran_co_3iso_2000_2300cm.par")],
         "format": "hitran",
-        "parfuncfmt": "hapi",
         "levelsfmt": "radis",
     },
     "HITEMP-CO2-TEST": {
@@ -222,7 +179,6 @@ TEST_DATABASES = {
         + "2283.7-2285.1 cm-1",
         "path": [getTestFile(r"cdsd_hitemp_09_fragment.txt")],
         "format": "cdsd-hitemp",  # CDSD-HITEMP version (same lines as HITEMP-2010).
-        "parfuncfmt": "hapi",
         "levelsfmt": "radis",
     },
     "HITEMP-CO2-HAMIL-TEST": {
@@ -231,7 +187,6 @@ TEST_DATABASES = {
         "path": [getTestFile(r"cdsd_hitemp_09_fragment.txt")],
         "format": "cdsd-hitemp",  # CDSD-HITEMP version (same lines as HITEMP-2010).
         "parfunc": getFile("CO2", "partition_functions.txt"),
-        "parfuncfmt": "cdsd",
         "levels": {1: getTestFile(r"co2_cdsd_hamiltonian_fragment.levels")},
         "levelsfmt": "cdsd-hamil",
     },
@@ -290,7 +245,6 @@ def setup_test_line_databases(verbose=True):
         >>> {'info': 'HITEMP-2010, CO2, 3 main isotope (CO2-626, 636, 628), 2283.7-2285.1 cm-1',
         >>> 'path': ['/USER/PATH/TO\\radis\\radis\\test\\files\\cdsd_hitemp_09_fragment.txt'],
         >>> 'format': 'cdsd-hitemp'
-        >>> 'parfuncfmt': 'hapi'
         >>> 'levelsfmt': 'radis'
 
 
@@ -319,15 +273,15 @@ def setup_test_line_databases(verbose=True):
                 getDatabankEntries(dbname), dbentries, verbose=False
             )
             if diff is not None:
+                entries = getDatabankEntries(dbname)
                 raise ValueError(
-                    "{0}".format(diff)
-                    + "\nIn ~/radis.json\n----------\n{0}".format(
-                        getDatabankEntries(dbname)
-                    )
-                    + "\n\nExpected\n---------\n{0}\n\n".format(dbentries)
-                    + "Test Database {0} doesnt match expected ".format(dbname)
-                    + "entries for key `{0}`. See comparison above. ".format(diff)
-                    + "To regenerate test databases just delete the {0} ".format(dbname)
+                    f"{diff}"
+                    + "\nIn ~/radis.json\n----------\n"
+                    + f"{entries}"
+                    + f"\n\nExpected\n---------\n{dbentries}\n\n"
+                    + f"Test Database {dbname} doesnt match expected "
+                    + f"entries for key `{diff}`. See comparison above. "
+                    + f"To regenerate test databases just delete the {dbname} "
                     + "entry in your ~/radis.json"
                 )
 
@@ -385,8 +339,16 @@ def define_Evib_as_min_of_polyad(levels, keys):
         grp["Erot"] = grp.E - Evib0
         return grp
 
-    levels = levels.groupby(keys).apply(fill_EvibErot)
-    levels.reset_index()
+    # With pandas >=2.2 (enforced), pass include_groups=False so groupby().apply()
+    # excludes the grouping keys from its output on BOTH pandas 2.x and 3.x.
+    # This keeps the result identical across versions, and lets reset_index()
+    # promote the grouping keys ('p','c','N') back to real columns without
+    # creating duplicate columns (avoiding the pandas<3 vs pandas>=3 divergence).
+    levels = (
+        levels.groupby(keys, sort=False)
+        .apply(fill_EvibErot, include_groups=False)
+        .reset_index()
+    )
 
     return levels
 
@@ -429,13 +391,56 @@ def _failsafe_if_no_db(testcase, *args, **kwargs):
         print((sys.exc_info()))
         print(
             (
-                "Testing {0}: Database not defined. \n".format(testcase.__name__)
+                f"Testing {testcase.__name__}: Database not defined. \n"
                 + "Ignoring the test"
             )
         )
         return True
 
 
+# %%
+class EmulateMatlab:
+    def __init__(self):
+        r"""Creates a class that allows to use Matlab syntax in Radis,
+        in order to show & run valid Matlab syntax code directly from the
+        Python documentation and tests.
+        ::
+
+            py = EmulateMatlab()
+            py.radis.calc_spectrum()
+
+        It is used in the :ref:`Run from Matlab example <example_run_from_matlab>`
+
+        .. minigallery:: radis.test.utils.EmulateMatlab
+
+        Successful Radis in Matlab screenshots can be found in https://github.com/radis/radis/pull/547
+
+        """
+
+        import radis as py_radis
+
+        self.radis = py_radis
+
+    # Overload the __getattr__ method to catch all undefined methods
+    def __getattr__(self, name):
+        r"""catch all undefined methods and redirect to radis"""
+        return getattr(self.radis, name)
+
+    def __call__(self, *args, **kwargs):
+        r"""catch all undefined methods and redirect to radis"""
+        return self.radis(*args, **kwargs)
+
+    def __repr__(self):
+        return self.radis.__repr__()
+
+    def __str__(self):
+        return self.radis.__str__()
+
+    def __dir__(self):
+        return self.radis.__dir__()
+
+
+# %%
 if __name__ == "__main__":
     #    run_tests()
     setup_test_line_databases()

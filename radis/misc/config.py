@@ -30,11 +30,9 @@ Routine Listing
 - :func:`~radis.misc.config.printDatabankEntries`
 - :func:`~radis.misc.config.printDatabankList`
 
--------------------------------------------------------------------------------
 
 
 """
-
 
 import configparser
 import json
@@ -45,9 +43,11 @@ from os.path import dirname, exists, expanduser, join
 
 import hjson
 
-from radis.misc.basics import compare_dict, compare_lists, stdpath
-from radis.misc.utils import DatabankNotFound, getProjectRoot
-from radis.misc.warning import DatabaseAlreadyExists
+import radis
+
+from ..misc.basics import compare_dict, compare_lists, stdpath
+from ..misc.utils import DatabankNotFound, getProjectRoot
+from ..misc.warning import DatabaseAlreadyExists
 
 # %% Functions to parse radis/config.json
 
@@ -74,12 +74,14 @@ def get_config(configpath=CONFIG_PATH_JSON):
             # two-way JSON editor with comments. See https://github.com/radis/radis/issues/328
         except JSONDecodeError as err:
             raise JSONDecodeError(
-                "Error reading '{0}' (line {2} col {3}): \n{1}".format(
-                    jsonfile, err.msg, err.lineno, err.colno
-                ),
+                f"Error reading '{jsonfile}' (line {err.lineno} col {err.colno}): \n{err.msg}",
                 err.doc,
                 err.pos,
             ) from err
+
+    # Add default for plotting_library if missing
+    if "plotting_library" not in config:
+        config["plotting_library"] = "auto"
 
     user_config = get_user_config(configpath)
 
@@ -103,18 +105,10 @@ path =                           #  no "", multipath allowed
 format = hitran                  #  'hitran' (HITRAN/HITEMP), 'cdsd-hitemp', 'cdsd-4000'
                                  # databank text file format. More info in
                                  # SpectrumFactory.load_databank function.
-parfuncfmt:                      #  'cdsd', 'hapi', etc.
-                                 # format to read tabulated partition function
-                                 # file. If `hapi`, then HAPI (HITRAN Python
-                                 # interface) is used to retrieve them (valid if
-                                 # your databank is HITRAN data). HAPI is embedded
-                                 # into RADIS. Check the version.
 # Optional
 # ----------
 parfunc:                         #  path to tabulated partition function to use.
-                                 # If `parfuncfmt` is `hapi` then `parfunc`
-                                 # should be the link to the hapi.py file. If
-                                 # not given, then the hapi.py embedded in RADIS
+                                 # If not given, then the hapi.py embedded in RADIS
                                  # is used (check version)
 levels_iso1                      #  path to energy levels (needed for non-eq
                                  # calculations). Default None
@@ -142,19 +136,10 @@ r"""str: Typical expected format of a ~/.radis entry::
                                      # formats in :py:data:`~radis.lbl.loader.KNOWN_DBFORMAT`
                                      # More info in
                                      # :py:meth:`~radis.lbl.loader.DatabankLoader.load_databank` function.
-    parfuncfmt:                      #  'cdsd', 'hapi', etc.
-                                     # format to read tabulated partition function
-                                     # file. If `hapi`, then HAPI (HITRAN Python
-                                     # interface) is used to retrieve them (valid if
-                                     # your databank is HITRAN data). HAPI is embedded
-                                     # into RADIS. Check the version.
-                                     # List of all formats in :py:data:`~radis.lbl.loader.KNOWN_LVLFORMAT`
     # Optional
     # ----------
     parfunc:                         #  path to tabulated partition function to use.
-                                     # If `parfuncfmt` is `hapi` then `parfunc`
-                                     # should be the link to the hapi.py file. If
-                                     # not given, then the hapi.py embedded in RADIS
+                                     # If not given, then the hapi.py embedded in RADIS
                                      # is used (check version)
     levels_iso1                      #  path to energy levels (needed for non-eq
                                      # calculations). Default None
@@ -196,18 +181,10 @@ DBFORMATJSON = r"""
     "format": "hitran",             # 'hitran' (HITRAN/HITEMP), 'cdsd-hitemp', 'cdsd-4000'
                                     # databank text file format. More info in
                                     # SpectrumFactory.load_databank function.
-    "parfuncfmt":                   # 'cdsd', 'hapi', etc.
-                                    # format to read tabulated partition function
-                                    # file. If `hapi`, then HAPI (HITRAN Python
-                                    # interface) is used to retrieve them (valid if
-                                    # your databank is HITRAN data). HAPI is embedded
-                                    # into RADIS. Check the version.
     # Optional
     # ----------
     "parfunc":                      # path to tabulated partition function to use.
-                                    # If `parfuncfmt` is `hapi` then `parfunc`
-                                    # should be the link to the hapi.py file. If
-                                    # not given, then the hapi.py embedded in RADIS
+                                    # If not given, then the hapi.py embedded in RADIS
                                     # is used (check version)
     "levels_iso1":                  # path to energy levels (needed for non-eq
                                     # calculations). Default None
@@ -238,19 +215,10 @@ r"""str: Typical expected format of a ~/radis.json entry in "database" key::
                                     # formats in :py:data:`~radis.lbl.loader.KNOWN_DBFORMAT`
                                     # More info in
                                     # :py:meth:`~radis.lbl.loader.DatabankLoader.load_databank` function.
-    "parfuncfmt":                   # 'cdsd', 'hapi', etc.
-                                    # format to read tabulated partition function
-                                    # file. If `hapi`, then HAPI (HITRAN Python
-                                    # interface) is used to retrieve them (valid if
-                                    # your databank is HITRAN data). HAPI is embedded
-                                    # into RADIS. Check the version.
-                                    # List of all formats in :py:data:`~radis.lbl.loader.KNOWN_LVLFORMAT`
     # Optional
     # ----------
     "parfunc":                      # path to tabulated partition function to use.
-                                    # If `parfuncfmt` is `hapi` then `parfunc`
-                                    # should be the link to the hapi.py file. If
-                                    # not given, then the hapi.py embedded in RADIS
+                                    # If not given, then the hapi.py embedded in RADIS
                                     # is used (check version)
     "levels_iso1":                  # path to energy levels (needed for non-eq
                                     # calculations). Default None
@@ -278,25 +246,21 @@ See Also
 """
 
 
-def get_user_config_configformat():
+def get_user_config_configformat(config_path=CONFIG_PATH_OLD):
     r"""Read config file and returns it.
 
-    Config file name is harcoded: :ref:`~/.radis <label_lbl_config_file>`
+    Config file name is hardcoded: :ref:`~/.radis <label_lbl_config_file>`
     """
 
     config = configparser.ConfigParser()
-    configpath = CONFIG_PATH_OLD
-
     # Test ~/.radis exists
-    if not exists(configpath):
+    if not exists(config_path):
 
         raise FileNotFoundError(
-            "Create a `.radis` file in {0} to store links to ".format(
-                dirname(configpath)
-            )
-            + "your local databanks. Format must be:\n {0}".format(DBFORMAT)
+            f"Create a `.radis` file in {dirname(config_path)} to store links to "
+            + f"your local databanks. Format must be:\n {DBFORMAT}"
         )
-    config.read(configpath)
+    config.read(config_path)
 
     return config
 
@@ -312,7 +276,6 @@ def convertRadisToJSON(config_path_json, config_path_old=CONFIG_PATH_OLD):
         info = HITRAN 2016 database, CO2, 1 main isotope (CO2-626), bandhead: 2380-2398 cm-1 (4165-4200 nm)
         path = PATH_TO\radis\radis\test\files\hitran_co2_626_bandhead_4165_4200nm.par
         format = hitran
-        parfuncfmt = hapi
         levelsfmt = radis
 
     -----------
@@ -324,7 +287,6 @@ def convertRadisToJSON(config_path_json, config_path_old=CONFIG_PATH_OLD):
                 "info": "HITRAN 2016 database, CO2, 1 main isotope (CO2-626), bandhead: 2380-2398 cm-1 (4165-4200 nm)",
                 "path": "PATH_TO\\radis\\radis\\test\\files\\hitran_co2_626_bandhead_4165_4200nm.par",
                 "format": "hitran",
-                "parfuncfmt": "hapi",
                 "levelsfmt": "radis"
             }
           }
@@ -356,7 +318,7 @@ def convertRadisToJSON(config_path_json, config_path_old=CONFIG_PATH_OLD):
                 else:
                     temp[j] = config[i][j]
             else:
-                # Adding to `temp` dictionaru
+                # Adding to `temp` dictionary
                 temp[j] = config[i][j]
 
         config_json[i] = temp
@@ -406,9 +368,7 @@ def init_radis_json(config_path_json, config_path_old=CONFIG_PATH_OLD):
                 # two-way JSON editor with comments. See https://github.com/radis/radis/issues/328
             except JSONDecodeError as err:
                 raise JSONDecodeError(
-                    "Error reading '{0}' (line {2} col {3}): \n{1}".format(
-                        CONFIG_PATH_DEFAULT, err.msg, err.lineno, err.colno
-                    ),
+                    f"Error reading '{CONFIG_PATH_DEFAULT}' (line {err.lineno} col {err.colno}): \n{err.msg}",
                     err.doc,
                     err.pos,
                 ) from err
@@ -434,10 +394,8 @@ def init_radis_json(config_path_json, config_path_old=CONFIG_PATH_OLD):
     # Check it user file exists
     if not exists(config_path_json):
         raise FileNotFoundError(
-            "Create a `radis.json file in {0} to store links to ".format(
-                dirname(config_path_json)
-            )
-            + "your local databanks. Format must be:\n {0}".format(DBFORMATJSON)
+            f"Create a `radis.json file in {dirname(config_path_json)} to store links to "
+            + f"your local databanks. Format must be:\n {DBFORMATJSON}"
             + "\n(it can be empty too)"
         )
 
@@ -460,9 +418,7 @@ def get_user_config(configpath=CONFIG_PATH_JSON):
             config = json.load(f)
         except JSONDecodeError as err:
             raise JSONDecodeError(
-                "Error reading '{0}' (line {2} col {3}): \n{1}".format(
-                    configpath, err.msg, err.lineno, err.colno
-                ),
+                f"Error reading '{configpath}' (line {err.lineno} col {err.colno}): \n{err.msg}",
                 err.doc,
                 err.pos,
             ) from err
@@ -481,7 +437,7 @@ def createConfigFile(config_path, verbose=True):
     # generate ~/radis.json:
     open(config_path, "w").close()
     if verbose:
-        print("Created ~/radis.json in {0}".format(dirname(config_path)))
+        print(f"Created ~/radis.json in {dirname(config_path)}")
 
 
 def getDatabankEntries_configformat(dbname, get_extra_keys=[]):
@@ -518,11 +474,6 @@ def getDatabankEntries_configformat(dbname, get_extra_keys=[]):
                                          if your databank is HITRAN data). HAPI
                                          is embedded into RADIS. Check the version.
 
-        parfuncfmt:                      # 'cdsd'
-                                         # format to read tabulated partition function
-                                         # file. If `USE_HAPI` is given as `parfunc`
-                                         # parameter then this line should not be used.
-
         levels_iso1                      # path to energy levels (needed for non-eq)
                                          # calculations.
         levels_iso2                      # etc
@@ -546,9 +497,9 @@ def getDatabankEntries_configformat(dbname, get_extra_keys=[]):
         config.get(dbname, "format")
     except configparser.NoSectionError:
         msg = (
-            "{1}\nDBFORMAT\n{0}\n".format(DBFORMAT, dbname)
-            + "No databank named {0} in `{1}`. ".format(dbname, CONFIG_PATH_OLD)
-            + "Available databanks: {0}. ".format(getDatabankList_configformat())
+            f"{dbname}\nDBFORMAT\n{DBFORMAT}\n"
+            + f"No databank named {dbname} in `{CONFIG_PATH_OLD}`. "
+            + f"Available databanks: {getDatabankList_configformat()}. "
             + "See databank format above. More information in "
             + "https://radis.readthedocs.io/en/latest/lbl/lbl.html#configuration-file"
         )
@@ -570,7 +521,7 @@ def getDatabankEntries_configformat(dbname, get_extra_keys=[]):
     else:
         if "levels" in entries:
             raise SyntaxError(
-                "in {0}: `levels` replaced with ".format(CONFIG_PATH_OLD)
+                f"in {CONFIG_PATH_OLD}: `levels` replaced with "
                 + "`levels_iso#` where # is the isotope number"
             )
 
@@ -615,7 +566,6 @@ def addDatabankEntries_configformat(dbname, dict_entries, verbose=True):
                 "info": "HITEMP2020 CO2 lines with TIPS-2017 for partition functions (equilibrium) and RADIS for rovibrational energies (nonequilibrium) ",
                 "path": ["PATH/TO/HITEMP/CO2/*.par"],
                 "format": "hitran",
-                "parfuncfmt": "hapi",
                 "levelsfmt": "radis",
             })
     """
@@ -629,13 +579,11 @@ def addDatabankEntries_configformat(dbname, dict_entries, verbose=True):
         dbnames = []
         open(CONFIG_PATH_OLD, "a").close()
         if verbose:
-            print("Created ~/.radis in {0}".format(dirname(CONFIG_PATH_OLD)))
+            print(f"Created ~/.radis in {dirname(CONFIG_PATH_OLD)}")
 
     # Check database doesnt exist
     if dbname in dbnames:
-        raise DatabaseAlreadyExists(
-            "Database already exists: {0}".format(dbname) + ". Cant add it"
-        )
+        raise DatabaseAlreadyExists(f"Database already exists: {dbname}. Cant add it")
 
     # Add entries to parser
     config = configparser.ConfigParser()
@@ -651,7 +599,8 @@ def addDatabankEntries_configformat(dbname, dict_entries, verbose=True):
         config[dbname]["path"] = "\n       ".join(dict_entries.pop("path"))
 
     config[dbname]["format"] = dict_entries.pop("format")
-    config[dbname]["parfuncfmt"] = dict_entries.pop("parfuncfmt")
+    if "parfuncfmt" in dict_entries:
+        dict_entries.pop("parfuncfmt")
 
     # Optional:
     # ... partition functions:
@@ -661,20 +610,25 @@ def addDatabankEntries_configformat(dbname, dict_entries, verbose=True):
     # ... Split all isotopes in separate keys
     levels_dict = dict_entries.pop("levels", {})
     for iso, levels_iso in levels_dict.items():
-        config[dbname]["levels_iso{0}".format(iso)] = levels_iso
+        config[dbname][f"levels_iso{iso}"] = levels_iso
 
     if "levelsfmt" in dict_entries:
         config[dbname]["levelsfmt"] = dict_entries.pop("levelsfmt")
 
     # Allow some informative parameters
     # ... "download_url", "download_date", "wavenumber_min", "wavenumber_max" generated by fetch_hitemp
-    for entry in ["download_url", "download_date", "wavenumber_min", "wavenumber_max"]:
+    for entry in [
+        "download_url",
+        "download_date",
+        "wavenumber_min",
+        "wavenumber_max",
+    ]:
         if entry in dict_entries:
             config[dbname][entry] = dict_entries.pop(entry)
 
     # Check nothing is left
     if dict_entries != {}:
-        raise ValueError("Unexpected keys: {0}".format(list(dict_entries.keys())))
+        raise ValueError(f"Unexpected keys: {list(dict_entries.keys())}")
 
     # Write to ~/.radis
     # ... Note: what if there is a PermissionError here? Try/except pass?
@@ -682,7 +636,7 @@ def addDatabankEntries_configformat(dbname, dict_entries, verbose=True):
         configfile.write("\n")
         config.write(configfile)
     if verbose:
-        print("Added {0} database in {1}".format(dbname, CONFIG_PATH_OLD))
+        print(f"Added {dbname} database in {CONFIG_PATH_OLD}")
 
     return
 
@@ -698,6 +652,10 @@ def diffDatabankEntries(dict_entries1, dict_entries2, verbose=True):
 
     try:
         verbose_compare = "if_different" if verbose else False
+        # Filter out deprecated parfuncfmt key for backward compatibility
+        dict_entries1 = {k: v for k, v in dict_entries1.items() if k != "parfuncfmt"}
+        dict_entries2 = {k: v for k, v in dict_entries2.items() if k != "parfuncfmt"}
+
         assert len(dict_entries1) == len(dict_entries2)
         assert (
             compare_lists(
@@ -710,7 +668,7 @@ def diffDatabankEntries(dict_entries1, dict_entries2, verbose=True):
         for k in dict_entries1.keys():
             v1 = dict_entries1[k]
             v2 = dict_entries2[k]
-            if k in ["info", "format", "parfunc", "parfuncfmt", "levelsfmt"]:
+            if k in ["info", "format", "parfunc", "levelsfmt"]:
                 assert v1.lower() == v2.lower()
             elif k in ["path"]:
                 assert (
@@ -731,6 +689,9 @@ def diffDatabankEntries(dict_entries1, dict_entries2, verbose=True):
                     )
                     == 1
                 )
+            elif k == "parfuncfmt":
+                # Ignore deprecated parfuncfmt key for backward compatibility
+                pass
             else:
                 raise ValueError("Unexpected key:", k)
 
@@ -760,7 +721,7 @@ def printDatabankEntries_configformat(dbname, crop=200):
         args = []
         if k == "levelszpe":
             args.append("cm-1")
-        v = "{0}".format(v)
+        v = f"{v}"
         if len(v) > crop and crop > 0:
             v = v[:crop] + "..."
         # Print item
@@ -772,14 +733,14 @@ def printDatabankList_configformat():
     warnings.warn(DeprecationWarning("config format changed to JSON in radis 0.9.29"))
     try:
         print(
-            "Databanks in {0}: ".format(CONFIG_PATH_OLD),
+            f"Databanks in {CONFIG_PATH_OLD}: ",
             ",".join(getDatabankList_configformat()),
         )
         for dbname in getDatabankList_configformat():
             print("\n")
             printDatabankEntries_configformat(dbname)
     except FileNotFoundError:
-        print("No config file {0}".format(CONFIG_PATH_OLD))
+        print(f"No config file {CONFIG_PATH_OLD}")
         # it's okay
 
 
@@ -818,11 +779,6 @@ def getDatabankEntries(dbname, get_extra_keys=[], configpath=CONFIG_PATH_JSON):
                                         if your databank is HITRAN data). HAPI
                                         is embedded into RADIS. Check the version.
 
-        "parfuncfmt":                   # 'cdsd'
-                                        # format to read tabulated partition function
-                                        # file. If `USE_HAPI` is given as `parfunc`
-                                        # parameter then this line should not be used.
-
         "levels_iso1":                  # path to energy levels (needed for non-eq)
                                         # calculations.
         "levels_iso2":                  # etc
@@ -850,11 +806,9 @@ def getDatabankEntries(dbname, get_extra_keys=[], configpath=CONFIG_PATH_JSON):
         config[dbname]["format"]
     except KeyError:
         msg = (
-            "{1}\nDBFORMAT\n{0}\n".format(DBFORMAT, dbname)
-            + "No databank named {0} in `{1}`. ".format(dbname, configpath)
-            + "Available databanks: {0}. ".format(
-                getDatabankList(configpath=configpath)
-            )
+            f"{dbname}\nDBFORMAT\n{DBFORMAT}\n"
+            + f"No databank named {dbname} in `{configpath}`. "
+            + f"Available databanks: {getDatabankList(configpath=configpath)}. "
             + "See databank format above. More information in "
             + "https://radis.readthedocs.io/en/latest/lbl/lbl.html#configuration-file"
         )
@@ -879,7 +833,7 @@ def getDatabankEntries(dbname, get_extra_keys=[], configpath=CONFIG_PATH_JSON):
     else:
         if "levels" in entries:
             raise SyntaxError(
-                "in {0}: `levels` replaced with ".format(configpath)
+                f"in {configpath}: `levels` replaced with "
                 + "`levels_iso#` where # is the isotope number"
             )
 
@@ -929,23 +883,12 @@ def addDatabankEntries(dbname, dict_entries, verbose=True, configpath=CONFIG_PAT
                 "info": "HITEMP2020 CO2 lines with TIPS-2017 for partition functions (equilibrium) and RADIS for rovibrational energies (nonequilibrium) ",
                 "path": ["PATH/TO/HITEMP/CO2/*.par"],
                 "format": "hitran",
-                "parfuncfmt": "hapi",
                 "levelsfmt": "radis",
             })
     """
 
-    # Get ~/radis.json if exists, else create it
-    dbnames = getDatabankList(configpath)
-
-    # Check database doesnt exist
-    if dbname in dbnames:
-        raise DatabaseAlreadyExists(
-            f"Database {dbname} already exists in {configpath}. Cant add it"
-        )
-
     # Loading `~/radis.json`
-    with open(configpath, "r") as json_file:
-        _config = json.load(json_file)
+    _config = get_user_config(configpath)
 
     try:
         # Accessing `database` key in file
@@ -954,6 +897,11 @@ def addDatabankEntries(dbname, dict_entries, verbose=True, configpath=CONFIG_PAT
         # Creating `database` key
         _config["database"] = {}
         config = _config["database"]
+
+    if dbname in config and not radis.config["ALLOW_OVERWRITE"]:
+        raise DatabaseAlreadyExists(
+            f"Database {dbname} already exists in {configpath}. Cant add it"
+        )
 
     # Adding entries in `config[dbname]`
     config[dbname] = {}
@@ -972,30 +920,37 @@ def addDatabankEntries(dbname, dict_entries, verbose=True, configpath=CONFIG_PAT
             config[dbname]["path"] = dict_entries.pop("path")
 
     config[dbname]["format"] = dict_entries.pop("format")
-    config[dbname]["parfuncfmt"] = dict_entries.pop("parfuncfmt")
 
     # Optional:
     # ... partition functions:
+    if "parfuncfmt" in dict_entries:
+        dict_entries.pop("parfuncfmt")
     if "parfunc" in dict_entries:
         config[dbname]["parfunc"] = dict_entries.pop("parfunc")
 
     # ... Split all isotopes in separate keys
     levels_dict = dict_entries.pop("levels", {})
     for iso, levels_iso in levels_dict.items():
-        config[dbname]["levels_iso{0}".format(iso)] = levels_iso
+        config[dbname][f"levels_iso{iso}"] = levels_iso
 
     if "levelsfmt" in dict_entries:
         config[dbname]["levelsfmt"] = dict_entries.pop("levelsfmt")
 
     # Allow some informative parameters
     # ... "download_url", "download_date", "wavenumber_min", "wavenumber_max" generated by fetch_hitemp
-    for entry in ["download_url", "download_date", "wavenumber_min", "wavenumber_max"]:
+    for entry in [
+        "download_url",
+        "download_date",
+        "wavenumber_min",
+        "wavenumber_max",
+        "files",
+    ]:
         if entry in dict_entries:
             config[dbname][entry] = dict_entries.pop(entry)
 
     # Check nothing is left
     if dict_entries != {}:
-        raise ValueError("Unexpected keys: {0}".format(list(dict_entries.keys())))
+        raise ValueError(f"Unexpected keys: {list(dict_entries.keys())}")
 
     # Write to `~/radis.json`
     with open(configpath, "w") as configfile:
@@ -1003,7 +958,7 @@ def addDatabankEntries(dbname, dict_entries, verbose=True, configpath=CONFIG_PAT
         configfile.close()
 
     if verbose:
-        print("Added {0} database in {1}".format(dbname, configpath))
+        print(f"Added {dbname} database in {configpath}")
 
     return
 
@@ -1019,7 +974,7 @@ def printDatabankEntries(dbname, crop=200, configpath=CONFIG_PATH_JSON):
         if > 0, cutoff entries larger than that
     """
     entries = getDatabankEntries(dbname, configpath=configpath)
-    print("'{0}':".format(dbname))
+    print(f"'{dbname}':")
     print(entries, "\n")
 
 
@@ -1027,14 +982,14 @@ def printDatabankList(configpath=CONFIG_PATH_JSON):
     """Print all databanks available in ~/radis.json"""
     try:
         print(
-            "Databanks in {0}: ".format(configpath),
+            f"Databanks in {configpath}: ",
             ",".join(getDatabankList(configpath=configpath)),
         )
         for dbname in getDatabankList(configpath=configpath):
             print("\n")
             printDatabankEntries(dbname, configpath=configpath)
     except FileNotFoundError:
-        print("No config file {0}".format(configpath))
+        print(f"No config file {configpath}")
         # it's okay
 
 

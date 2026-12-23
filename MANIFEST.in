@@ -1,19 +1,29 @@
-include README.rst
+include README.md
 include LICENSE
+include requirements.txt
 include radis/__version__.txt
-include radis/lbl/gpu.cpp
-include radis/lbl/gpu.h
+include radis/gpu/vulkan/shaders/*.comp
+include radis/gpu/vulkan/shaders/*.spv
+include radis/gpu/vulkan/bin/*.*
 include radis/phys/units.txt
-include radis/test/files/*.txt
-include radis/test/files/*.spec
-include radis/test/files/*.par
-include radis/test/files/*.levels
 include radis/db/molparam.txt
 include radis/db/molparams_extra.json
+include radis/db/offset_arr.npy
+include radis/db/wavenumber_arr.npy
+include radis/db/wav_index.json
 include radis/default_radis.json
+
+# Include hardcoded informations for databases
 recursive-include radis/db *.json
-include radis/test/validation/test_CO2_3Tvib_vs_klarenaar_data/*.csv
-include radis/test/validation/test_compare_torch_CO2_data/*.dat
-include radis/test/validation/test_validation_vs_specair_noneqCO_data/*.spec
-include radis/cython/*.pyx
-include radis/cython/*.pxd
+include radis/db/H2O/*.htm
+include radis/db/*.txt #Kurucz and NIST
+
+# Exclude test files and directories
+global-exclude */test/*
+global-exclude *test*.py
+
+# Exclude documentation
+prune docs
+
+# Exclude examples
+prune examples

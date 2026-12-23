@@ -12,15 +12,12 @@ Routine Listing
 
 :func:`~radis.lbl.calc.calc_spectrum`
 
--------------------------------------------------------------------------------
-
 """
-
 
 from copy import deepcopy
 from os.path import exists
 
-# from radis.db.classes import M
+import numpy as np
 
 try:  # Proper import
     from .base import get_wavenumber_range
@@ -29,6 +26,8 @@ except ImportError:  # if ran from here
     from radis.lbl.factory import SpectrumFactory
     from radis.lbl.base import get_wavenumber_range
 
+from radis import config
+from radis.db.utils import compare
 from radis.misc.basics import all_in
 from radis.misc.utils import Default
 from radis.spectrum.spectrum import Spectrum
@@ -42,11 +41,12 @@ def calc_spectrum(
     Tgas=None,
     Tvib=None,
     Trot=None,
+    Telec=None,
     pressure=1.01325,
-    molecule=None,
+    species=None,
     isotope="all",
     mole_fraction=1,
-    diluent="air",
+    diluent=Default(None),
     path_length=1,
     databank="hitran",
     medium="air",
@@ -57,7 +57,7 @@ def calc_spectrum(
     parsum_mode="full summation",
     optimization="simple",
     chunksize=None,
-    broadening_method="voigt",
+    broadening_method="voigt_poly",
     overpopulation=None,
     name=None,
     save_to="",
@@ -70,12 +70,12 @@ def calc_spectrum(
 ) -> Spectrum:
     r"""Calculate a :py:class:`~radis.spectrum.spectrum.Spectrum`.
 
-    Can automatically download databases (HITRAN/HITEMP) or use manually downloaded
+    Can automatically download databases or use manually downloaded
     local databases, under equilibrium or non-equilibrium, with or without overpopulation,
     using either CPU or GPU.
 
     It is a wrapper to :py:class:`~radis.lbl.factory.SpectrumFactory` class.
-    For advanced used, please refer to the aforementionned class.
+    For advanced used, please refer to the aforementioned class.
 
 
     Parameters
@@ -90,34 +90,49 @@ def calc_spectrum(
 
             import astropy.units as u
             calc_spectrum(2.5*u.um, 3.0*u.um, ...)
-    wunit: ``'nm'``, ``'cm-1'``
-        unit for ``wmin`` and ``wmax``. Default is ``"cm-1"``.
+    wunit: ``'nm'``, ``'cm-1'``, ``'nm_air'``, ``'nm_vac'``
+        unit for ``wmin`` and ``wmax``. ``'nm'`` uses the ``medium`` parameter
+        to determine air or vacuum conversion. ``'nm_air'`` and ``'nm_vac'``
+        are explicit and override the ``medium`` parameter.
+        Default is ``"cm-1"``.
     Tgas: float [:math:`K`]
         Gas temperature. If non equilibrium, is used for :math:`T_{translational}`.
         Default ``300`` K​
     Tvib, Trot: float [:math:`K`]
         Vibrational and rotational temperatures (for non-LTE calculations).
-        If ``None``, they are at equilibrium with ``Tgas`` ​.
+        If ``None``, they are at equilibrium with ``Tgas`` ​. Only applicable for molecules, not atoms.
+    Telec: float [:math:`K`]
+        Electronic temperature (for non-LTE calculations). If ``None``, it is at equilibrium with ``Tgas`` ​. Only implemented for atoms, not molecules.
     pressure: float [:math:`bar`] or `~astropy.units.quantity.Quantity`
         partial pressure of gas in bar. Default ``1.01325`` (1 atm)​. Use arbitrary units::
 
             import astropy.units as u
             calc_spectrum(..., pressure=20*u.mbar)
 
-    molecule: int, str, list or ``None``
-        molecule id (HITRAN format) or name. For multiple molecules, use a list.
-        The ``'isotope'``, ``'mole_fraction'``, ``'databank'`` and ``'overpopulation'`` parameters must then
-        be dictionaries.
-        If ``None``, the molecule can be infered
-        from the database files being loaded. See the list of supported molecules
-        in :py:data:`~radis.db.MOLECULES_LIST_EQUILIBRIUM`
-        and :py:data:`~radis.db.MOLECULES_LIST_NONEQUILIBRIUM`.
+    species: int, str, list or ``None``
+        For molecules:
+            molecule id (HITRAN format) or name. For multiple molecules, use a list.
+            The ``'isotope'``, ``'mole_fraction'``, ``'databank'`` and ``'overpopulation'`` parameters must then
+            be dictionaries.
+            If ``None``, the molecule can be inferred
+            from the database files being loaded. See the list of supported molecules
+            in :py:data:`~radis.db.MOLECULES_LIST_EQUILIBRIUM`
+            and :py:data:`~radis.db.MOLECULES_LIST_NONEQUILIBRIUM`.
+        For atoms:
+            The positive or neutral atomic species. It may be given in spectroscopic notation or any form that can be converted by :py:func:`~radis.db.classes.to_conventional_name`
         Default ``None``.​
     isotope: int, list, str of the form ``'1,2'``, or ``'all'``, or dict
-        isotope id (sorted by relative density: (eg: 1: CO2-626, 2: CO2-636 for CO2).
-        See [HITRAN-2020]_ documentation for isotope list for all species. If ``'all'``,
+        isotope id
+
+        For molecules, this is the isotopologue ID (sorted by relative density: (eg: 1: CO2-626, 2: CO2-636 for CO2) - see [HITRAN-2020]_ documentation for isotope list for all species.
+
+        For atoms, use the isotope number of the isotope (the total number of protons and neutrons in the nucleus) - use 0 to select rows where the isotope is unspecified, in which case the standard atomic weight from the ``periodictable`` module is used when mass is required.
+
+        If ``'all'``,
         all isotopes in database are used (this may result in larger computation
-        times!). Default ``'all'``.
+        times!).
+
+        Default ``'all'``.
 
         For multiple molecules, use a dictionary with molecule names as keys ::
 
@@ -141,6 +156,10 @@ def calc_spectrum(
 
                 diluent = { 'CO2': 0.6, 'H2O':0.2}
 
+            For free electrons, use the symbol 'e-'. Currently, only H, H2, H2, and e- are supported for atoms - any other diluents have no effect besides diluting the mole fractions of the other constituents.
+
+            If left as ``None``, it defaults to ``'air'`` for molecules and atomic hydrogen 'H' for atoms.
+
     path_length: float [:math:`cm`] or `~astropy.units.quantity.Quantity`
         slab size. Default ``1`` cm​. Use arbitrary units::
 
@@ -155,11 +174,12 @@ def calc_spectrum(
           only the required range). To use one mode or the other, use ::
 
             databank=('hitran', 'full')     # download and cache full database, all isotopes
-            databank=('hitran', 'range')    # download and cache required range, required isoope
+            databank=('hitran', 'range')    # download and cache required range, required isotope
 
         - ``'hitemp'``, to fetch the latest HITEMP version
           through :py:func:`~radis.io.hitemp.fetch_hitemp`. Downloads all lines
           and all isotopes.
+
         - ``'exomol'``, to fetch the latest ExoMol database
           through :py:func:`~radis.io.exomol.fetch_exomol`. To download a specific
           database use (more info in fetch_exomol) ::
@@ -169,11 +189,16 @@ def calc_spectrum(
         - ``'geisa'``, to fetch the GEISA 2020 database
           through :py:func:`~radis.io.geisa.fetch_geisa`. Downloads all lines
           and all isotopes.
-        - the name of a a valid database file, in which case the format is inferred.
+
+        - the name of a valid database file, in which case the format is inferred.
           For instance, ``'.par'`` is recognized as ``hitran/hitemp`` format.
           Accepts wildcards ``'*'`` to select multiple files ::
 
             databank='PATH/TO/co_*.par'
+
+        - ``'kurucz'`` to fetch the Kurucz linelists for atoms through :py:func:`~radis.io.kurucz.fetch_kurucz`. Downloads al lines and all isotopes.
+
+        - ``'NIST'`` to fetch the linelists for atoms through :py:func:`~radis.io.nist.fetch_nist`. Downloads al lines and all isotopes.
 
         - the name of a spectral database registered in your ``~/radis.json``
           :ref:`configuration file <label_lbl_config_file>` ::
@@ -210,11 +235,11 @@ def calc_spectrum(
         Half-width over which to compute the lineshape, i.e. lines are truncated
         on each side after ``truncation`` (:math:`cm^{-1}`) from the line center.
         If ``None``, use no truncation (lineshapes spread on the full spectral range).
-        Default is ``300`` :math:`cm^{-1}`
+        Default is ``50`` :math:`cm^{-1}`
 
         .. note::
                 Large values (> ``50``) can induce a performance drop (computation of lineshape
-                typically scale as :math:`~truncation ^2` ). The default ``300`` was
+                typically scale as :math:`~truncation ^2` ). The default ``50`` was
                 chosen to maintain a good accuracy, and still exhibit the sub-Lorentzian
                 behavior of most lines far (few hundreds :math:`cm^{-1}`) from the line center.
     neighbour_lines: float (:math:`cm^{-1}`)
@@ -234,7 +259,7 @@ def calc_spectrum(
 
         .. note::
             parsum_mode= 'tabulation'  is new in 0.9.30, and makes nonequilibrium
-            calculations of small spectra extremelly fast. Will become the default
+            calculations of small spectra extremely fast. Will become the default
             after 0.9.31.
     optimization : ``"simple"``, ``"min-RMS"``, ``None``
         If either ``"simple"`` or ``"min-RMS"`` LDM optimization for lineshape calculation is used:
@@ -273,21 +298,20 @@ def calc_spectrum(
         If ``False``, stays quiet. If ``True``, tells what is going on.
         If ``>=2``, gives more detailed messages (for instance, details of
         calculation times). Default ``True``.​
-    mode: ``'cpu'``, ``'gpu'``, ``'emulated_gpu'``
+    mode: ``'cpu'``, ``'gpu'``
         if set to ``'cpu'``, computes the spectra purely on the CPU. if set to ``'gpu'``,
         offloads the calculations of lineshape and broadening steps to the GPU
-        making use of parallel computations to speed up the process. Default ``'cpu'``.
-        Note that ``mode='gpu'`` requires CUDA compatible hardware to execute.
-        For more information on how to setup your system to run GPU-accelerated
-        methods using CUDA and Cython, check `GPU Spectrum Calculation on RADIS <https://radis.readthedocs.io/en/latest/lbl/gpu.html>`__
-        To try the GPU code without an actual GPU, you can use ``mode='emulated_gpu'``.
-        This will run the GPU equivalent code on the CPU.
+        making use of parallel computations to speed up the process. GPU computations
+        initiated in this way will use the Vulkan backend; use :py:class:`~radis.lbl.factory.SpectrumFactory` for more flexibility.
+        GPU spectra will be returned with exit_gpu=False, so the user should call Spectrum.gpu_exit() when they're done with GPU computations.
+        Only ``'cpu'`` is available for atoms.
+        Default ``'cpu'``.
     return_factory: bool
         if ``True``, return the :py:class:`~radis.lbl.factory.SpectrumFactory` that
         computes the spectrum. Useful to access computational parameters, the line database,
         or to start batch-computations from a first spectrum calculation. Ex::
 
-                s, sf = calc_spectrum(..., return_factory=True)
+                s, sf = calc_spectrum(..., return_factory=True, save_memory=False)
                 sf.df1  # see the lines calculated
                 sf.eq_spectrum(...)  #  new calculation without reloading the database
     **kwargs: other inputs forwarded to SpectrumFactory
@@ -305,8 +329,9 @@ def calc_spectrum(
         - Or the :py:meth:`~radis.spectrum.spectrum.Spectrum.plot` method to plot it
           directly.
         - See [1]_ to get an overview of all Spectrum methods
-    :py:class:`~radis.lbl.factory.SpectrumFactory` : if using ``return_factory=True``
-        if multiple molecules, a dictionary of factories is returned
+    :py:class:`~radis.lbl.factory.SpectrumFactory`
+        if using ``return_factory=True``, the Factory that generated the spectrum is returned.
+        if calculating multiple molecules, a dictionary of factories is returned
 
 
     References
@@ -327,6 +352,7 @@ def calc_spectrum(
                           Tgas=1000,
                           mole_fraction=0.1,
                           databank='hitran',  # or 'hitemp'
+                          diluent = "air"     # or {'CO2': 0.1, 'air':0.8}
                           )
         s.apply_slit(0.5, 'nm')
         s.plot('radiance')
@@ -339,21 +365,30 @@ def calc_spectrum(
 
     Calculate a CO2 spectrum from the CDSD-4000 database::
 
+        T_list = [1000.0, 1500.0, 2000.0]
         s = calc_spectrum(2200, 2400,   # cm-1
                           molecule='CO2',
                           isotope='1',
                           databank='/path/to/cdsd/databank/in/npy/format/',
                           pressure=0.1,  # bar
-                          Tgas=1000,
+                          Tgas=T_list[0],
                           mole_fraction=0.1,
-                          mode='gpu'
+                          mode='gpu',
                           )
+        s.plot('absorbance', show=False)
 
-        s.plot('absorbance')
+        for T in T_list[1:]:
+            s.recalc_gpu(Tgas=T)
+            show = (True if T == T_list[-1] else False)
+            s.plot("absorbance", show=show, nfig="same")
+
+        s.exit_gpu()
 
     This example uses the :py:meth:`~radis.lbl.factory.SpectrumFactory.eq_spectrum_gpu` method to calculate
     the spectrum on the GPU. The databank points to the CDSD-4000 databank that has been
     pre-processed and stored in ``numpy.npy`` format.
+    Consecutive spectra are calulated using the s.recalc_gpu() method, which uses the GPU to rapidly speed up calculations.
+    Without using consecutive s.recalc_gpu() calls, GPU computations do not provide significant advantage to CPU mode.
     ​
     Refer to the online :ref:`Examples <label_examples>` for more cases, and to
     the :ref:`Spectrum page <label_spectrum>` for details on post-processing methods.
@@ -361,6 +396,9 @@ def calc_spectrum(
     For more details on how to use the GPU method and process the database, refer to the examples
     linked above and the documentation on :ref:`GPU support for RADIS <label_radis_gpu>`.
     ​
+    Other Examples
+    --------------
+
     .. minigallery:: radis.calc_spectrum
 
     References
@@ -376,8 +414,20 @@ def calc_spectrum(
     """
 
     # Check inputs
-
-    # ... wavelengths / wavenumbers
+    if "molecule" in kwargs:
+        if species is not None:
+            if species != kwargs["molecule"]:
+                raise Exception(
+                    "Both `molecule` and `species` arguments have been given and aren't equal, but `molecule` is just an alias for `species`."
+                )
+        species = molecule = kwargs.pop("molecule")  # remove molecule from kwargs
+        # warn(
+        #     DeprecationWarning(
+        #         "`molecule` is deprected - use `species` instead"
+        #     )
+        # )
+    else:
+        molecule = species
 
     # Get wavenumber, based on whatever was given as input.
     wavenum_min, wavenum_max, input_wunit = get_wavenumber_range(
@@ -391,7 +441,6 @@ def calc_spectrum(
         medium,
         return_input_wunit=True,
     )
-
     # Deal with Multi-molecule mode:
 
     from radis.los.slabs import MergeSlabs
@@ -411,16 +460,10 @@ def calc_spectrum(
     # (dealt with separately because we cannot use them to guess what are the input molecules)
     DICT_INPUT_DICT_ARGUMENTS = {"overpopulation": overpopulation}
 
-    # Check if mole_fraction is dictionary of multiple molecules and have non air diluent, if yes then raise NotImplementedError
-    if isinstance(mole_fraction, dict) and isinstance(diluent, dict):
-        raise NotImplementedError(
-            "Spectrum calculation for multiple molecules in multiple diluents is not yet implemented."
-        )
-
     def _check_molecules_are_consistent(
         molecule_reference_set, reference_name, new_argument, new_argument_name
     ):
-        """Will test that molecules set are the same in molecule_reference_set
+        r"""Will test that molecules set are the same in molecule_reference_set
         and new_argument, if new_argument is a dict. molecule_reference_set is
         a set of molecules (yeah!). reference_name is the name of the argument
         from which we guessed the list of molecules (used to have a clear error
@@ -436,12 +479,7 @@ def calc_spectrum(
                 return set(new_argument.keys()), new_argument_name
             elif set(new_argument.keys()) != set(molecule_reference_set):
                 raise ValueError(
-                    "Keys of molecules in the {0} dictionary must be the same as given in `{1}=`, i.e: {2}. Instead, we got {3}".format(
-                        new_argument_name,
-                        reference_name,
-                        molecule_reference_set,
-                        set(new_argument.keys()),
-                    )
+                    f"Keys of molecules in the {new_argument_name} dictionary must be the same as given in `{reference_name}=`, i.e: {molecule_reference_set}. Instead, we got {set(new_argument.keys())}",
                 )
             else:
                 return (
@@ -459,12 +497,11 @@ def calc_spectrum(
             molecule_reference_set, reference_name, argument, argument_name
         )
 
-    # ... Now we are sure there are no contradctions. Just ensure we have molecules:
+    # ... Now we are sure there are no contradictions. Just ensure we have molecules:
     if molecule_reference_set is None:
+
         raise ValueError(
-            "Please enter the molecule(s) to calculate in the `molecule=` argument or as a dictionary in the following: {0}".format(
-                list(DICT_INPUT_ARGUMENTS.keys())
-            )
+            f"Please enter the molecule(s) to calculate in the `molecule=` argument or as a dictionary in the following: {list(DICT_INPUT_ARGUMENTS.keys())}"
         )
 
     # Stage 2. Now we have the list of molecules. Let's get the input arguments for each of them.
@@ -531,6 +568,14 @@ def calc_spectrum(
         # We add all of the DICT_INPUT_ARGUMENTS values:
         kwargs_molecule.update(**dict_arguments)
 
+        # getting diluents for this molecule
+        if isinstance(diluent, Default):
+            diluent_for_this_molecule = diluent
+        else:
+            diluent_for_this_molecule = diluents_for_molecule(
+                mole_fraction, diluent, molecule
+            )
+
         generated_spectrum = _calc_spectrum_one_molecule(
             wavenum_min=wavenum_min,
             wavenum_max=wavenum_max,
@@ -538,6 +583,7 @@ def calc_spectrum(
             Tgas=Tgas,
             Tvib=Tvib,
             Trot=Trot,
+            Telec=Telec,
             pressure=pressure,
             # overpopulation=overpopulation,  # now in dict_arguments
             molecule=molecule,
@@ -560,17 +606,18 @@ def calc_spectrum(
             mode=mode,
             export_lines=export_lines,
             return_factory=return_factory,
-            diluent=diluent,
+            diluent=diluent_for_this_molecule,
             **kwargs_molecule,
         )
+
         if return_factory:
             factory_dict[molecule] = generated_spectrum[1]
             generated_spectrum = generated_spectrum[0]  # the spectrum
         s_list.append(generated_spectrum)
 
-        if condition_multiple_wstep:
-            # Stores the minimum wstep value encountered
-            wstep[1] = generated_spectrum.get_conditions()["wstep"]
+        # if condition_multiple_wstep:
+        #     # Stores the minimum wstep value encountered
+        #     wstep[1] = generated_spectrum.get_conditions()["wstep"]
 
     # Stage 4: merge all molecules and return
     if condition_multiple_wstep:
@@ -589,6 +636,44 @@ def calc_spectrum(
         return s
 
 
+# %% Convenience function
+def spectrum_test(**kwargs):
+    """Generate the :ref:`first example spectrum <label_first_example>` with ::
+
+        import radis
+        s = radis.spectrum_test()
+        s.plot()
+
+    Other Parameters
+    ----------------
+    kwargs: sent to :py:func:`~radis.lbl.calc.calc_spectrum`
+
+
+    """
+    from radis import calc_spectrum
+
+    conditions = {
+        "wavenum_min": 1900,
+        "wavenum_max": 2300,
+        "molecule": "CO",
+        "isotope": "1,2,3",
+        "pressure": 1.01325,  # bar
+        "Tgas": 700,  # K
+        "mole_fraction": 0.1,
+        "path_length": 1,  # cm
+        "databank": "hitran",
+    }
+
+    conditions.update(kwargs)
+
+    if "wmin" in kwargs and "wmax" in kwargs:
+        conditions.pop("wavenum_min")
+        conditions.pop("wavenum_max")
+
+    s = calc_spectrum(**conditions)
+    return s
+
+
 def _calc_spectrum_one_molecule(
     wavenum_min,
     wavenum_max,
@@ -596,6 +681,7 @@ def _calc_spectrum_one_molecule(
     Tgas,
     Tvib,
     Trot,
+    Telec,
     pressure,
     overpopulation,
     molecule,
@@ -617,8 +703,8 @@ def _calc_spectrum_one_molecule(
     verbose,
     mode,
     export_lines,
+    diluent,
     return_factory=False,
-    diluent="air",
     **kwargs,
 ) -> Spectrum:
     """See :py:func:`~radis.lbl.calc.calc_spectrum`
@@ -659,7 +745,8 @@ def _calc_spectrum_one_molecule(
 
     def _is_at_equilibrium():
         try:
-            assert Tvib is None or Tvib == Tgas
+            assert Telec is None or Telec == Tgas
+            assert Tvib is None or (np.array(Tvib) == np.array(Tgas)).all()
             assert Trot is None or Trot == Tgas
             assert overpopulation is None
             if "self_absorption" in kwargs:
@@ -681,7 +768,7 @@ def _calc_spectrum_one_molecule(
         wavenum_min=wavenum_min,
         wavenum_max=wavenum_max,
         medium=medium,
-        molecule=molecule,
+        species=molecule,
         isotope=isotope,
         pressure=pressure,
         wstep=wstep,
@@ -708,61 +795,66 @@ def _calc_spectrum_one_molecule(
         else:
             diluent_other_than_air = True
     else:
-        diluent_other_than_air = len(diluent) > 1 or (
-            len(diluent) == 1 and "air" not in diluent
+        diluent_other_than_air = not isinstance(diluent, Default)
+        # diluent_other_than_air = len(diluent) > 1 or (
+        #     len(diluent) == 1 and "air" not in diluent
+        # )
+    if diluent_other_than_air and compare(databank, "exomol"):
+        raise NotImplementedError(
+            "Only air broadening is implemented in RADIS with ExoMol. Please reach out on https://github.com/radis/radis/issues"
         )
 
     # Load databank
     # -------------
+    sf.dataframe_type = config["DATAFRAME_ENGINE"]
 
     # Get databank
     if (
-        databank
-        in [
-            "fetch",
-            "hitran",
-            "hitemp",
-            "exomol",
-            "geisa",
-        ]
-        or (isinstance(databank, tuple) and databank[0] == "exomol")
-        or (isinstance(databank, tuple) and databank[0] == "hitran")
+        compare(
+            databank, ["fetch", "hitran", "hitemp", "exomol", "geisa", "kurucz", "nist"]
+        )
+        or compare(databank, "exomol")
+        or compare(databank, "hitran")
+        or compare(databank, "hitemp")
     ):  # mode to get databank without relying on  Line databases
         # Line database :
-        if databank in ["fetch", "hitran"]:
+        if compare(databank, ["fetch", "hitran"]):
             conditions = {
                 "source": "hitran",
-                "parfuncfmt": "hapi",  # use HAPI (TIPS) partition functions for equilibrium
             }
-        elif isinstance(databank, tuple) and databank[0] == "hitran":
+        elif compare(databank, "hitran"):
             conditions = {
                 "source": "hitran",
                 "database": databank[
                     1
                 ],  # 'full' or 'partial', cf LoaderFactory.fetch_databank()
-                "parfuncfmt": "hapi",  # use HAPI (TIPS) partition functions for equilibrium
             }
-        elif databank in ["hitemp"]:
+        elif compare(databank, ["hitemp"]):
             conditions = {
                 "source": "hitemp",
-                "parfuncfmt": "hapi",  # use HAPI (TIPS) partition functions for equilibrium}
             }
-        elif databank in ["exomol"]:
+        elif compare(databank, ["exomol"]):
             conditions = {
                 "source": "exomol",
-                "parfuncfmt": "exomol",  # download & use Exo partition functions for equilibrium}
             }
-        elif databank in ["geisa"]:
+        elif compare(databank, ["geisa"]):
             conditions = {
                 "source": "geisa",
-                "parfuncfmt": "hapi",
                 # TODO: replace with GEISA partition function someday.............
             }
-        elif isinstance(databank, tuple) and databank[0] == "exomol":
+        elif compare(databank, ["kurucz"]):
+            conditions = {"source": "kurucz"}
+        elif compare(databank, ["nist"]):
+            conditions = {"source": "nist"}
+        elif compare(databank, "exomol"):
             conditions = {
                 "source": "exomol",
                 "database": databank[1],
-                "parfuncfmt": "exomol",  # download & use Exo partition functions for equilibrium}
+            }
+        elif compare(databank, "hitemp"):
+            conditions = {
+                "source": "hitemp",
+                "database": databank[1],
             }
         # Partition functions :
         conditions.update(
@@ -798,18 +890,55 @@ def _calc_spectrum_one_molecule(
 
         # Finally, LOAD :
         sf.fetch_databank(**conditions)
-    elif exists(databank):
+    elif (
+        (isinstance(databank, str) and exists(databank))
+        or isinstance(databank, list)
+        or (isinstance(databank, str) and ("*" in databank or "?" in databank))
+    ):
         conditions = {
             "path": databank,
             "drop_columns": drop_columns,
-            "parfuncfmt": "hapi",  # use HAPI (TIPS) partition functions for equilibrium
             "levelsfmt": None,  # no need to load energies by default
             "db_use_cached": use_cached,
         }
         # Guess format
-        if databank.endswith(".par"):
+        if isinstance(databank, list) and not isinstance(databank[0], str):
+            # databank is likely a keyword list like ["hitemp", "2010"]
+            # This should have been caught by the previous block if compare() worked.
+            # But if it falls here, we should probably raise an error or handle it.
+            raise ValueError(f"Invalid databank format: {databank}")
+
+        databank_test = databank[0] if isinstance(databank, list) else databank
+        if isinstance(databank_test, str) and (
+            "*" in databank_test or "?" in databank_test
+        ):
+            import os
+
+            from radis.misc.utils import get_files_from_regex
+
+            directory = os.path.dirname(databank_test)
+            if not directory or not os.path.isdir(directory):
+                raise FileNotFoundError(
+                    f"Directory '{directory}' does not exist for pattern '{databank_test}'. "
+                    "Check that the path is correct."
+                )
+
+            matched_files = get_files_from_regex(databank_test)
+            if len(matched_files) == 0:
+                raise FileNotFoundError(
+                    f"No files found matching the pattern '{databank_test}'. "
+                    "Check that the wildcard pattern is correct."
+                )
+            databank_test = matched_files[0]
+
+        if not isinstance(databank_test, str):
+            raise ValueError(
+                f"Couldnt infer the format of the line database file: {databank}"
+            )
+
+        if databank_test.endswith(".par") or "HITEMP" in databank_test.upper():
             if verbose:
-                print("Infered {0} is a HITRAN-format file.".format(databank))
+                print(f"Inferred {databank} is a HITRAN-format file.")
             conditions["format"] = "hitran"
             # If non-equilibrium we'll also need to load the energy levels.
             if not _equilibrium:
@@ -817,21 +946,15 @@ def _calc_spectrum_one_molecule(
                 # constants (not all molecules are supported!)
                 conditions["levelsfmt"] = "radis"
                 conditions["lvl_use_cached"] = use_cached
-        elif databank.endswith(".h5") or databank.endswith(".hdf5"):
+        elif databank_test.endswith(".h5") or databank_test.endswith(".hdf5"):
             if verbose:
-                print(
-                    "Infered {0} is a HDF5 file with RADISDB columns format".format(
-                        databank
-                    )
-                )
+                print(f"Inferred {databank} is a HDF5 file with RADISDB columns format")
             conditions["format"] = "hdf5-radisdb"
             if not _equilibrium:
                 conditions["levelsfmt"] = "radis"
         else:
             raise ValueError(
-                "Couldnt infer the format of the line database file: {0}. ".format(
-                    databank
-                )
+                f"Couldnt infer the format of the line database file: {databank}. "
                 + "Create a user-defined database in your ~/radis.json file "
                 + "and define the format there. More information on "
                 + "https://radis.readthedocs.io/en/latest/lbl/lbl.html#configuration-file"
@@ -874,7 +997,7 @@ def _calc_spectrum_one_molecule(
             load_columns=load_columns,
         )
 
-    #    # Get optimisation strategies
+    #    # Get optimization strategies
     #    if lineshape_optimization == 'auto':        # NotImplemented: finally we use DLM all the time as default.
     #        if len(sf.df0) > 1e5:
     #            lineshape_optimization = 'DLM'
@@ -883,33 +1006,27 @@ def _calc_spectrum_one_molecule(
     #        sf.params['chunksize'] = lineshape_optimization
 
     if overpopulation is not None or overpopulation != {}:
-        sf.misc.export_rovib_fraction = True  # required to compute Partition fucntions with overpopulation being taken into account
+        sf.misc.export_rovib_fraction = True  # required to compute Partition functions with overpopulation being taken into account
 
     # Calculate Spectrum
     # ------------------
     # Use the standard eq_spectrum / non_eq_spectrum functions
     if _equilibrium:
-        if mode == "cpu":
-            s = sf.eq_spectrum(
-                Tgas=Tgas,
-                mole_fraction=mole_fraction,
-                path_length=path_length,
-                name=name,
-            )
 
-        elif mode in ("gpu", "emulated_gpu"):
-            s = sf.eq_spectrum_gpu(
-                Tgas=Tgas,
-                mole_fraction=mole_fraction,
-                pressure=pressure,
-                path_length=path_length,
-                name=name,
-                emulate=(True if mode == "emulated_gpu" else False),
-            )
-        else:
-            raise ValueError(
-                f"mode= should be one of 'cpu', 'gpu', 'emulated_gpu' (GPU code running on CPU). Got {mode}"
-            )
+        if mode not in ["cpu", "gpu"]:
+            raise ValueError(f"mode= should be 'cpu' or 'gpu'; got {mode}")
+            return
+
+        eq_spectrum_mode = sf.eq_spectrum if mode == "cpu" else sf.eq_spectrum_gpu
+
+        s = eq_spectrum_mode(
+            Tgas=Tgas,
+            pressure=pressure,
+            mole_fraction=mole_fraction,
+            path_length=path_length,
+            name=name,
+        )
+
     else:
         if mode != "cpu":
             raise NotImplementedError(mode)
@@ -917,6 +1034,8 @@ def _calc_spectrum_one_molecule(
             Tvib=Tvib,
             Trot=Trot,
             Ttrans=Tgas,
+            Telec=Telec,
+            pressure=pressure,
             overpopulation=overpopulation,
             mole_fraction=mole_fraction,
             path_length=path_length,
@@ -927,6 +1046,29 @@ def _calc_spectrum_one_molecule(
         return s, sf
     else:
         return s
+
+
+# Function to get diluent(s) for a molecule
+def diluents_for_molecule(mole_fraction, diluent, molecule):
+    diluent_for_this_molecule = {}
+    if isinstance(diluent, dict):
+        diluent_for_this_molecule = diluent.copy()
+    else:
+        if isinstance(mole_fraction, dict):
+            diluent_for_this_molecule[diluent] = 1 - sum(list(mole_fraction.values()))
+        else:
+            diluent_for_this_molecule[diluent] = 1 - mole_fraction
+
+    # Adding the other molecules from the gas mixture as diluent for the calculation of this particular molecule
+    if isinstance(mole_fraction, dict):
+        for other_molecule, other_fraction in mole_fraction.items():
+            if other_molecule != molecule:
+                if other_molecule in diluent_for_this_molecule:
+                    diluent_for_this_molecule[other_molecule] += other_fraction
+                else:
+                    diluent_for_this_molecule[other_molecule] = other_fraction
+
+    return diluent_for_this_molecule
 
 
 # --------------------------

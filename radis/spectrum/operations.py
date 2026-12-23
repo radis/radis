@@ -48,15 +48,13 @@ Most of these functions are implemented with the standard operators. Ex::
 
     ((s_exp - 0.1)*10).plot()   # works for a Spectrum s_exp
 
--------------------------------------------------------------------------------
+
 
 
 """
 
-
 from warnings import warn
 
-import astropy.units as u
 from numpy import hstack, ones_like
 
 from radis.phys.convert import (
@@ -298,7 +296,7 @@ def PerfectAbsorber(s: Spectrum) -> Spectrum:
     # Deactivate equilibrium conditions (so Kirchoff's law cannot be used anymore)
     s_tr.conditions["thermal_equilibrium"] = False
 
-    s_tr.name = "PureAbsorber({0})".format(s.get_name())
+    s_tr.name = f"PureAbsorber({s.get_name()})"
 
     return s_tr
 
@@ -325,7 +323,7 @@ def crop(s: Spectrum, wmin=None, wmax=None, wunit=None, inplace=False) -> Spectr
     Other Parameters
     ----------------
     inplace: bool
-        if ``True``, modifiy ``s`` directly. Else, returns a copy.
+        if ``True``, modify ``s`` directly. Else, returns a copy.
 
     Returns
     -------
@@ -344,6 +342,8 @@ def crop(s: Spectrum, wmin=None, wmax=None, wunit=None, inplace=False) -> Spectr
     """
 
     stored_waveunit = s.get_waveunit()
+
+    import astropy.units as u
 
     wlunit_list = {
         "km": u.km,
@@ -369,21 +369,19 @@ def crop(s: Spectrum, wmin=None, wmax=None, wunit=None, inplace=False) -> Spectr
 
     if wunit is None:
         raise ValueError("Please precise unit for wmin and wmax with `unit=`")
-    elif wunit not in ["nm", "cm-1"]:
+    elif wunit not in ["nm", "cm-1", "nm_vac", "nm_air"]:
         if wunit in wlunit_list:
             wmin = convert_and_strip_units(wmin * wlunit_list[wunit], u.nm)
             wmax = convert_and_strip_units(wmax * wlunit_list[wunit], u.nm)
             wunit = "nm"
         else:
             raise ValueError(
-                f"Unsupported wunit, should be cm-1, nm or {wlunit_list.keys}"
+                f"Unsupported wunit, should be cm-1, nm, nm_vac, nm_air or {list(wlunit_list.keys())}"
             )
-    # assert wunit in ["nm", "cm-1"]
+    # assert wunit in ["nm", "cm-1", "nm_vac", "nm_air"]
 
     if (wmin is not None and wmax is not None) and wmin >= wmax:
-        raise ValueError(
-            "wmin should be < wmax (Got: {0:.2f}, {1:.2f})".format(wmin, wmax)
-        )
+        raise ValueError(f"wmin should be < wmax (Got: {wmin:.2f}, {wmax:.2f})")
 
     if not inplace:
         s = s.copy()
@@ -395,14 +393,14 @@ def crop(s: Spectrum, wmin=None, wmax=None, wunit=None, inplace=False) -> Spectr
     if stored_waveunit == "cm-1":
         # convert wmin, wmax to wavenumber
         if wunit == "nm":
-            if wmax0:
+            if wmax0 is not None:
                 wmin = nm_air2cm(wmax0)  # note: min/max inverted
-            if wmin0:
+            if wmin0 is not None:
                 wmax = nm_air2cm(wmin0)  # note: min/max inverted
         elif wunit == "nm_vac":
-            if wmax0:
+            if wmax0 is not None:
                 wmin = nm2cm(wmax0)  # note: min/max inverted
-            if wmin0:
+            if wmin0 is not None:
                 wmax = nm2cm(wmin0)  # note: min/max inverted
         elif wunit == "cm-1":
             pass
@@ -413,30 +411,30 @@ def crop(s: Spectrum, wmin=None, wmax=None, wunit=None, inplace=False) -> Spectr
         if wunit == "nm":
             pass
         elif wunit == "nm_vac":
-            if wmin0:
+            if wmin0 is not None:
                 wmin = vacuum2air(wmin0)
-            if wmax0:
+            if wmax0 is not None:
                 wmax = vacuum2air(wmax0)
         elif wunit == "cm-1":
-            if wmax0:
+            if wmax0 is not None:
                 wmin = cm2nm_air(wmax0)  # note: min/max inverted
-            if wmin0:
+            if wmin0 is not None:
                 wmax = cm2nm_air(wmin0)  # note: min/max inverted
         else:
             raise ValueError(wunit)
     elif stored_waveunit == "nm_vac":
         # convert wmin, wmax to wavelength vacuum
         if wunit == "nm":
-            if wmin0:
+            if wmin0 is not None:
                 wmin = air2vacuum(wmin0)
-            if wmax0:
+            if wmax0 is not None:
                 wmax = air2vacuum(wmax0)
         elif wunit == "nm_vac":
             pass
         elif wunit == "cm-1":
-            if wmax0:
+            if wmax0 is not None:
                 wmin = cm2nm(wmax0)  # note: min/max inverted
-            if wmin0:
+            if wmin0 is not None:
                 wmax = cm2nm(wmin0)  # note: min/max inverted
         else:
             raise ValueError(wunit)
@@ -446,9 +444,9 @@ def crop(s: Spectrum, wmin=None, wmax=None, wunit=None, inplace=False) -> Spectr
     # Crop
     if len(s._q) > 0:
         b = ones_like(s._q["wavespace"], dtype=bool)
-        if wmin:
+        if wmin is not None:
             b *= wmin <= s._q["wavespace"]
-        if wmax:
+        if wmax is not None:
             b *= s._q["wavespace"] <= wmax
         for k, v in s._q.items():
             s._q[k] = v[b]
@@ -456,7 +454,7 @@ def crop(s: Spectrum, wmin=None, wmax=None, wunit=None, inplace=False) -> Spectr
     return s
 
 
-# %% Algebric operations on Spectra
+# %% Algebraic operations on Spectra
 
 
 def _get_unique_var(s, var, inplace):
@@ -470,7 +468,7 @@ def _get_unique_var(s, var, inplace):
     if inplace and len(s.get_vars()) > 1:
         raise ValueError(
             "Cant modify inplace one spectral quantity of a Spectrum "
-            + "that contains several ({0}). Use 'inplace=False'".format(s.get_vars())
+            + f"that contains several ({s.get_vars()}). Use 'inplace=False'"
         )
     return var
 
@@ -505,12 +503,12 @@ def multiply(s, coef, unit=None, var=None, inplace=False):
     var = _get_unique_var(s, var, inplace)
 
     # Case where a is dimensioned
+    import astropy.units as u
+
     if isinstance(coef, u.quantity.Quantity):
         if unit is not None:
             raise ValueError(
-                "Cannot use unit= when giving a dimensioned array ({0})".format(
-                    coef.unit
-                )
+                f"Cannot use unit= when giving a dimensioned array ({coef.unit})"
             )
         unit = coef.unit
         coef = coef.value
@@ -638,10 +636,12 @@ def add_array(s, a, unit=None, var=None, inplace=False):
     var = _get_unique_var(s, var, inplace)
 
     # Case where a is dimensioned
+    import astropy.units as u
+
     if isinstance(a, u.quantity.Quantity):
         if unit is not None:
             raise ValueError(
-                "Cannot use unit= when giving a dimensioned array ({0})".format(a.unit)
+                f"Cannot use unit= when giving a dimensioned array ({a.unit})"
             )
         unit = a.unit
         a = a.value
@@ -666,7 +666,7 @@ def add_array(s, a, unit=None, var=None, inplace=False):
 
 
 def sub_baseline(s, left, right, unit=None, var=None, inplace=False):
-    """Return a new spectrum with a baseline substracted to s[var]
+    """Return a new spectrum with a baseline subtracted to s[var]
 
     Parameters
     ----------
@@ -691,7 +691,7 @@ def sub_baseline(s, left, right, unit=None, var=None, inplace=False):
     -------
 
     s: Spectrum
-        Spectrum object where the baseline was substracted to intensity of s['var']
+        Spectrum object where the baseline was subtracted to intensity of s['var']
         If ``inplace=True``, ``s`` has been modified directly.
 
     Notes
@@ -709,12 +709,12 @@ def sub_baseline(s, left, right, unit=None, var=None, inplace=False):
     var = _get_unique_var(s, var, inplace)
 
     # Case where left, right are dimensioned
+    import astropy.units as u
+
     if isinstance(left, u.quantity.Quantity) or isinstance(right, u.quantity.Quantity):
         if unit is not None:
             raise ValueError(
-                "Cannot use unit= when giving a dimensioned array ({0})".format(
-                    left.unit
-                )
+                f"Cannot use unit= when giving a dimensioned array ({left.unit})"
             )
         if not isinstance(left, u.quantity.Quantity) or not isinstance(
             right, u.quantity.Quantity
@@ -742,7 +742,7 @@ def sub_baseline(s, left, right, unit=None, var=None, inplace=False):
     if not inplace:
         s = s.copy(quantity=var)
 
-    # Substract inplace       ( @dev: we have copied already if needed )
+    # Subtract inplace       ( @dev: we have copied already if needed )
     w, I = s.get(var, wunit=s.get_waveunit(), Iunit=s.units[var], copy=False)
     I -= np.linspace(left, right, num=np.size(I))
     # @dev: updates the Spectrum directly because of copy=False
@@ -757,7 +757,7 @@ def add_spectra(s1, s2, var=None, force=False):
         s1 + s2
 
     .. warning::
-        we are just algebrically adding the quantities. If you want to merge
+        we are just algebraically adding the quantities. If you want to merge
         spectra while preserving the radiative transfer equation, see
         :func:`~radis.los.slabs.MergeSlabs` and :func:`~radis.los.slabs.SerialSlabs`
 
@@ -798,9 +798,9 @@ def add_spectra(s1, s2, var=None, force=False):
             # if it fails, let it fail
     # Make sure it is in both Spectra
     if var not in s1.get_vars():
-        raise KeyError("Variable {0} not in Spectrum {1}".format(var, s1.get_name()))
+        raise KeyError(f"Variable {var} not in Spectrum {s1.get_name()}")
     if var not in s2.get_vars():
-        raise KeyError("Variable {0} not in Spectrum {1}".format(var, s1.get_name()))
+        raise KeyError(f"Variable {var} not in Spectrum { s1.get_name()}")
 
     if var in ["transmittance_noslit", "transmittance"] and not force:
         raise ValueError(
@@ -828,7 +828,7 @@ def add_spectra(s1, s2, var=None, force=False):
 
 
 def substract_spectra(s1, s2, var=None):
-    """Return a new spectrum with ``s2`` substracted from ``s1``.
+    """Return a new spectrum with ``s2`` subtracted from ``s1``.
     Equivalent to::
 
         s1 - s2
@@ -869,9 +869,9 @@ def substract_spectra(s1, s2, var=None):
             # if it fails, let it fail
     # Make sure it is in both Spectra
     if var not in s1.get_vars():
-        raise KeyError("Variable {0} not in Spectrum {1}".format(var, s1.get_name()))
+        raise KeyError(f"Variable {var} not in Spectrum {s1.get_name()}")
     if var not in s2.get_vars():
-        raise KeyError("Variable {0} not in Spectrum {1}".format(var, s1.get_name()))
+        raise KeyError(f"Variable {var} not in Spectrum {s1.get_name()}")
 
     # Use same units
     Iunit1 = s1.units[var]
@@ -880,7 +880,7 @@ def substract_spectra(s1, s2, var=None):
     # Resample s2 on s1
     s2 = s2.resample(s1, inplace=False)
 
-    # Substract
+    # Subtract
     w1, I1 = s1.get(var=var, Iunit=Iunit1, wunit=wunit1)
     w2, I2 = s2.get(var=var, Iunit=Iunit1, wunit=wunit1)
 
@@ -945,9 +945,9 @@ def concat_spectra(s1, s2, var=None):
             # if it fails, let it fail
     # Make sure it is in both Spectra
     if var not in s1.get_vars():
-        raise KeyError("Variable {0} not in Spectrum {1}".format(var, s1.get_name()))
+        raise KeyError(f"Variable {var} not in Spectrum {s1.get_name()}")
     if var not in s2.get_vars():
-        raise KeyError("Variable {0} not in Spectrum {1}".format(var, s1.get_name()))
+        raise KeyError(f"Variable {var} not in Spectrum {s1.get_name()}")
 
     if var in ["transmittance_noslit", "transmittance"]:
         warn(
@@ -968,9 +968,7 @@ def concat_spectra(s1, s2, var=None):
     if not (w1.max() < w2.min() or w2.max() > w1.min()):
         raise ValueError(
             "You cannot use concat_spectra for overlapping spectral ranges. "
-            + "Got: {0:.2f}-{1:.2f} and {2:.2f}-{3:.2f} {4}. ".format(
-                w1.min(), w1.max(), w2.min(), w2.max(), wunit1
-            )
+            + f"Got: {w1.min():.2f}-{w1.max():.2f} and {w2.min():.2f}-{w2.max():.2f} {wunit1}. "
             + "Use MergeSlabs instead, with the correct `out=` parameter "
             + "for your case"
         )
@@ -1099,12 +1097,12 @@ def get_baseline(
     Returns
     -------
     baseline: Spectrum
-        Spectrum object where intenisity is the baseline of s is computed by peakutils
+        Spectrum object where intensity is the baseline of s is computed by peakutils
 
     Examples
     --------
 
-    .. minigallery:: radis.spectrum.spectrum.Spectrum.get_baseline
+    .. minigallery:: radis.Spectrum.get_baseline
 
     See Also
     --------

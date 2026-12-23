@@ -7,12 +7,13 @@ Classes to deal with multi-slabs configurations:
 - :func:`~radis.los.slabs.MergeSlabs` for several species at the same spatial position
 - :func:`~radis.los.slabs.SerialSlabs` to add several spectra along the line-of-path
 One Slab is just a :class:`~radis.spectrum.spectrum.Spectrum` object
+
 Examples
 --------
 See more examples in the
 `RADIS line-of-sight module <https://radis.readthedocs.io/en/latest/los/index.html>`__
--------------------------------------------------------------------------------
 """
+
 # Todo:
 #
 # - transport emisscoeff too
@@ -139,12 +140,10 @@ def SerialSlabs(*slabs, **kwargs) -> Spectrum:
     out_of_bounds = kwargs.pop("out", "nan")  # default 'nan'
     modify_inputs = kwargs.pop("modify_inputs", False)  # type: bool
     if len(kwargs) > 0:
-        raise ValueError("Unexpected input: {0}".format(list(kwargs.keys())))
+        raise ValueError(f"Unexpected input: {list(kwargs.keys())}")
     if resample_wavespace not in ["never", "intersect", "full"]:
         raise ValueError(
-            "resample should be one of: {0}".format(
-                ", ".join(["never", "intersect", "full"])
-            )
+            f"resample should be one of: {', '.join(['never', 'intersect', 'full'])}"
         )
 
     if len(slabs) == 0:
@@ -154,7 +153,7 @@ def SerialSlabs(*slabs, **kwargs) -> Spectrum:
         if not isinstance(slabs[0], Spectrum):
             raise TypeError(
                 "SerialSlabs takes an unfolded list of Spectrum as "
-                + "argument: *list (got {0})".format(type(slabs[0]))
+                + f"argument: *list (got {type(slabs[0])})"
             )
         return slabs[0]
 
@@ -169,7 +168,7 @@ def SerialSlabs(*slabs, **kwargs) -> Spectrum:
             *slabs,
             resample=resample_wavespace,
             out=out_of_bounds,
-            modify_inputs=modify_inputs
+            modify_inputs=modify_inputs,
         )
 
         # Now calculate sn and s in Serial
@@ -198,7 +197,7 @@ def SerialSlabs(*slabs, **kwargs) -> Spectrum:
         except KeyError:
             raise KeyError(
                 "Cannot calculate the RTE if non convoluted quantities "
-                + "are not defined. Got: {0}".format(s.get_vars())
+                + f"are not defined. Got: {s.get_vars()}"
             )
 
         # Get all data
@@ -280,7 +279,7 @@ def SerialSlabs(*slabs, **kwargs) -> Spectrum:
                 conditions[cond] = s.conditions[cond] + sn.conditions[cond]
                 if cond in s.cond_units and cond in sn.cond_units:
                     assert s.cond_units == sn.cond_units
-        # ... for the parmaeters below, if N/A, remove the value
+        # ... for the parameters below, if N/A, remove the value
         for cond in ["default_output_unit"]:
             if cond in conditions and conditions[cond] == "N/A":
                 conditions.pop(cond)
@@ -310,10 +309,10 @@ def _serial_slab_names(s, sn):
     name_s = s.get_name()
     name_sn = sn.get_name()
     if "//" in name_s and not ">>" in name_s:
-        name_s = "({0})".format(name_s)
+        name_s = f"({name_s})"
     if "//" in name_sn:
-        name_sn = "({0})".format(name_sn)
-    return "{0}>>{1}".format(name_s, name_sn)
+        name_sn = f"({name_sn})"
+    return f"{name_s}>>{name_sn}"
 
 
 def _check_valid(s):
@@ -330,15 +329,13 @@ def _check_valid(s):
     """
 
     if not isinstance(s, Spectrum):
-        raise TypeError(
-            "All inputs must be Spectrum objects (got: {0})".format(type(s))
-        )
+        raise TypeError(f"All inputs must be Spectrum objects (got: {type(s)})")
     for k, v in s._q.items():
         if (
             k in ["transmittance_noslit", "radiance_noslit", "abscoeff", "emisscoeff"]
         ) and anynan(v):
             warn(
-                "Nans detected in Spectrum object for multi-slab operation. "
+                "NaNs detected in Spectrum object for multi-slab operation. "
                 + "Results may be wrong!"
             )
 
@@ -360,10 +357,10 @@ def resample_slabs(
     out_of_bounds="nan",
     modify_inputs=False,
     copy_lines=False,
-    *slabs
+    *slabs,
 ):
     # type: (str, str, str, *Spectrum) -> *Spectrum
-    """Resample slabs on the same wavespace: if the range are differents,
+    """Resample slabs on the same wavespace: if the range are different,
     depending on the mode we may fill with optically thin media, or raise an
     error
 
@@ -413,7 +410,7 @@ def resample_slabs(
             if all([allclose(w, wl[0]) for w in wl[1:]]):
                 return True
             return False
-        except:  # ex:  different lengths
+        except Exception:  # ex:  different lengths
             return False
         else:
             return True
@@ -465,8 +462,8 @@ def resample_slabs(
                 # note: s.resample() fills with 0 when out of bounds
             elif resample_wavespace == "intersect":
                 # ... get bounds
-                wmin = max([w.min() for w in wl])  # maximum of all
-                wmax = min([w.max() for w in wl])  # minimum of all
+                wmin = max([w.min() for w in wl])  # minimum of all
+                wmax = min([w.max() for w in wl])  # maximum of all
                 dw = min([abs(diff(w)).min() for w in wl])  # highest density
                 wnew = arange(wmin, wmax + dw, dw)
                 if wnew[-1] > wmax:  # sometimes arange doesnt work as expected
@@ -610,17 +607,14 @@ def MergeSlabs(*slabs, **kwargs) -> Spectrum:
     out_of_bounds = kwargs.pop("out", "nan")  # default 'nan'
     optically_thin = kwargs.pop("optically_thin", False)  # default False
     verbose = kwargs.pop("verbose", False)  # type: bool
-    kwargs.pop("debug", False)  # type: bool
     modify_inputs = kwargs.pop("modify_inputs", False)  # type: bool
     if len(kwargs) > 0:
-        raise ValueError("Unexpected input: {0}".format(list(kwargs.keys())))
+        raise ValueError(f"Unexpected input: {list(kwargs.keys())}")
 
     # Check inputs
     if resample_wavespace not in ["never", "intersect", "full"]:
         raise ValueError(
-            "'resample' should be one of: {0}".format(
-                ", ".join(["never", "intersect", "full"])
-            )
+            f"'resample' should be one of: {', '.join(['never', 'intersect', 'full'])}"
         )
 
     if len(slabs) == 0:
@@ -630,7 +624,7 @@ def MergeSlabs(*slabs, **kwargs) -> Spectrum:
         if not isinstance(slabs[0], Spectrum):
             raise TypeError(
                 "MergeSlabs takes an unfolded list of Spectrum as "
-                + "argument: (got {0})".format(type(slabs[0]))
+                + f"argument: (got {type(slabs[0])})"
             )
         return slabs[0]
 
@@ -653,7 +647,7 @@ def MergeSlabs(*slabs, **kwargs) -> Spectrum:
         if not all([L == path_lengths[0] for L in path_lengths[1:]]):
             raise ValueError(
                 "path_length must be equal for all MergeSlabs inputs"
-                + "  (got {0})".format(path_lengths)
+                + f"  (got {path_lengths})"
             )
 
         # Save lines if lines are given in all input spectra
@@ -670,7 +664,7 @@ def MergeSlabs(*slabs, **kwargs) -> Spectrum:
             out_of_bounds,
             modify_inputs,
             export_lines,
-            *slabs
+            *slabs,
         )
         w_noconv = slabs[0]._get_wavespace()
 
@@ -685,13 +679,13 @@ def MergeSlabs(*slabs, **kwargs) -> Spectrum:
         for s in slabs[1:]:
             conditions = intersect(conditions, s.conditions)
             cond_units = intersect(cond_units, s.cond_units)
-            # units = intersect(units0, s.units)  # we're actually using [slabs0].units insteads
-        # ... for the parmaeters below, if N/A, remove the value
+            # units = intersect(units0, s.units)  # we're actually using [slabs0].units instead
+        # ... for the parameters below, if N/A, remove the value
         for cond in ["default_output_unit"]:
             if cond in conditions and conditions[cond] == "N/A":
                 conditions.pop(cond)
         # ... Add extensive parameters
-        for cond in ["molecule"]:  # list of all
+        for cond in ["species"]:  # list of all
             if in_all(cond, [s.conditions for s in slabs]):
                 conditions[cond] = set([s.conditions[cond] for s in slabs])
         for cond in [
@@ -740,7 +734,7 @@ def MergeSlabs(*slabs, **kwargs) -> Spectrum:
                             from radis.db.molecules import get_molecule_id
 
                             s.lines["id"] = get_molecule_id(s.c["molecule"])
-                        except:
+                        except (KeyError, ValueError):
                             s.lines["id"] = s.c["molecule"]
             import pandas as pd
 
@@ -757,6 +751,8 @@ def MergeSlabs(*slabs, **kwargs) -> Spectrum:
         if "abscoeff" in recompute and "path_length" in conditions:
             recompute.append("absorbance")
             recompute.append("transmittance_noslit")
+        if "xsection" in requested and "abscoeff" not in recompute:
+            recompute.append("abscoeff")
 
         # %% Calculate total emisscoeff and abscoeff
         # To make it easier, we start from abscoeff and emisscoeff of all slabs
@@ -827,9 +823,9 @@ def MergeSlabs(*slabs, **kwargs) -> Spectrum:
                 )
 
         # Add the rest of the spectral quantities afterwards:
+        s.conditions["self_absorption"] = not optically_thin
         s.update(
             [k for k in requested if k not in ["emisscoeff", "abscoeff"]],
-            optically_thin=optically_thin,
             verbose=verbose,
         )
 

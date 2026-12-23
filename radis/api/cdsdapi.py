@@ -12,7 +12,6 @@ References
 
 CDSD-4000 manual
 
--------------------------------------------------------------------------------
 """
 
 # TODO: remove wangl2  after loading database (wangl is enough, with 1=e and 2=f)
@@ -136,6 +135,7 @@ def cdsd2df(
     load_wavenum_min=None,
     load_wavenum_max=None,
     engine="pytables",
+    output="pandas",
 ):
     """Convert a CDSD-HITEMP [1]_ or CDSD-4000 [2]_ file to a Pandas dataframe.
 
@@ -174,7 +174,7 @@ def cdsd2df(
 
     Returns
     -------
-    df: pandas Dataframe
+    df: pandas Dataframe or Vaex Dataframe
         dataframe containing all lines and parameters
 
     Notes
@@ -215,8 +215,8 @@ def cdsd2df(
 
     Storage::
 
-        %timeit df.to_hdf("cdsd_02069_02070.h5", "df", format="fixed")  337ms
-        %timeit df.to_hdf("cdsd_02069_02070.h5", "df", format="table")  1.03s
+        %timeit df.to_hdf("cdsd_02069_02070.h5", key="df", format="fixed")  337ms
+        %timeit df.to_hdf("cdsd_02069_02070.h5", key="df", format="table")  1.03s
 
     References
     ----------
@@ -240,19 +240,15 @@ def cdsd2df(
         assert load_wavenum_min < load_wavenum_max
 
     if verbose >= 2:
-        print(
-            "Opening file {0} (format=CDSD {1}, cache={2})".format(
-                fname, version, cache
-            )
-        )
-        print("Last Modification time: {0}".format(metadata["last_modification"]))
+        print(f"Opening file {fname} (format=CDSD {version}, cache={cache})")
+        print(f"Last Modification time: {metadata['last_modification']}")
 
     if version == "hitemp":
         columns = columns_cdsdhitemp
     elif version == "4000":
         columns = columns_4000
     else:
-        raise ValueError("Unknown CDSD version: {0}".format(version))
+        raise ValueError(f"Unknown CDSD version: {version}")
 
     # Use cache file if possible
     fcache = str(DataFileManager(engine).cache_file(fname))
@@ -280,7 +276,7 @@ def cdsd2df(
 
     # %% Start reading the full file
 
-    df = parse_hitran_file(fname, columns)
+    df = parse_hitran_file(fname, columns, output=output)
 
     # Remove non numerical attributes
     if drop_non_numeric:
@@ -296,11 +292,7 @@ def cdsd2df(
             "wavenum_max": df.wav.max(),
         }
         if verbose:
-            print(
-                "Generating cache file {0} with metadata :\n{1}".format(
-                    fcache, new_metadata
-                )
-            )
+            print(f"Generating cache file {fcache} with metadata :\n{new_metadata}")
         try:
             save_to_hdf(
                 df,
@@ -314,7 +306,9 @@ def cdsd2df(
             )
         except PermissionError:
             if verbose:
-                print("An error occured in cache file generation. Lookup access rights")
+                print(
+                    "An error occurred in cache file generation. Lookup access rights"
+                )
             pass
 
     # TODO : get only wavenum above/below 'load_only_wavenum_above', 'load_only_wavenum_below'

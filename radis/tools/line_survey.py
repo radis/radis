@@ -3,11 +3,10 @@
 Functions to plot line surveys
 
 
--------------------------------------------------------------------------------
+
 
 
 """
-
 
 from warnings import warn
 
@@ -15,10 +14,9 @@ import numpy as np
 
 from radis.api.cdsdapi import columns_4000 as cdsd4000columns
 from radis.api.cdsdapi import columns_cdsdhitemp as cdsdhitempcolumns
-from radis.api.hitranapi import (  # HITRAN_CLASS2,; HITRAN_CLASS3,; HITRAN_CLASS6,; HITRAN_CLASS7,; HITRAN_CLASS8,; HITRAN_CLASS9,; HITRAN_CLASS10,
+from radis.api.hitranapi import (  # HITRAN_CLASS2,; HITRAN_CLASS3,; HITRAN_CLASS6,; HITRAN_CLASS7,; HITRAN_CLASS8,; HITRAN_CLASS9,;
     HITRAN_CLASS1,
-    HITRAN_CLASS4,
-    HITRAN_CLASS5,
+    HITRAN_CLASS2,
 )
 from radis.api.hitranapi import columns_2004 as hitrancolumns
 from radis.db.classes import get_molecule, get_molecule_identifier
@@ -95,7 +93,7 @@ def LineSurvey(
         show wavelength either in air or vacuum. Default ``'air'``
     plot: str
         what to plot. Default ``'S'`` (scaled line intensity). But it can be
-        any key in the lines, such as population (``'nu'``), or Einstein coefficient (``'Aul'``)
+        any key in the lines, such as population (``'nu'``), or Einstein coefficient (``'A'``)
     lineinfo: list, or ``'all'``
         extra line information to plot. Should be a column name in the databank
         (s.lines). For instance: ``'int'``, ``'selbrd'``, etc... Default [``'int'``]
@@ -116,6 +114,13 @@ def LineSurvey(
         if ``str``, uses the column as width. Example ::
 
             barwidth = 'hwhm_voigt'
+
+        uses the Voigt half-width at half-maximum so each bar reflects the
+        actual physical linewidth. If ``'hwhm_voigt'`` is not already in the
+        lines DataFrame, it will be computed from ``'hwhm_lorentz'`` and
+        ``'hwhm_gauss'`` using the Olivero (1977) approximation. When
+        ``wunit='nm'``, the barwidth is automatically converted from cm-1 to nm
+        using the wavenumber-to-wavelength derivative.
 
     Returns
     -------
@@ -143,7 +148,7 @@ def LineSurvey(
         sf.load_databank('HITRAN-CO2-TEST')
         s = sf.eq_spectrum(Tgas=1500)
         s.apply_slit(0.5)
-        s.line_survey(overlay='radiance_noslit', barwidth=0.01, lineinfo="all")
+        s.line_survey(overlay='radiance_noslit', barwidth=0.01, lineinfo="all")  # or barwidth='hwhm_voigt'
 
     See the output in :ref:`Examples <label_examples>`
 
@@ -152,6 +157,7 @@ def LineSurvey(
         <iframe id="igraph" src="//plotly.com/~erwanp/6.embed" width="650" height="420" seamless="seamless" scrolling="no"></iframe>
 
     .. minigallery:: radis.spectrum.spectrum.Spectrum.line_survey
+        :add-heading: Examples using Line Survey
 
     References
     ----------
@@ -191,19 +197,17 @@ def LineSurvey(
 
     # Get input
     # T = spec.conditions["Tgas"]
-    # P = spec.conditions["pressure_mbar"] / 1000  # bar1013.25 # atm
+    # P = spec.conditions["pressure"]  # bar1.01325 # atm
     # Xi = spec.conditions["mole_fraction"]
     sp = spec.lines.copy()
 
     if not plot in list(sp.keys()):
         raise KeyError(
-            "Key {0} is not in line database: {1}. Change `plot=` parameter of line_survey".format(
-                plot, list(sp.keys())
-            )
+            f"Key {plot} is not in line database: {list(sp.keys())}. Change `plot=` parameter of line_survey"
         )
 
     def hitran2splot(S, T):
-        """convert Linestrength in HITRAN units (cm-1/(molecules.cm-2)) to
+        r"""convert Linestrength in HITRAN units (cm-1/(molecules.cm-2)) to
         SpectraPlot units (cm-2/atm)"""
 
         return S / (k_b * T) / 10
@@ -226,6 +230,25 @@ def LineSurvey(
     else:
         columndescriptor = {}
 
+    def _fmt_val(k, v):
+        """Format a value depending on column type."""
+        if not is_float(v):
+            return f"{v}"
+        if k == "wav":
+            return f"{v:.2f}"
+        if k == "El":
+            return f"{v:.0f}"
+        return f"{v:.3g}"
+
+    def _superscript_unit(unit):
+        """Convert plain-text unit exponents to HTML superscripts.
+
+        e.g. 'cm-1/(molecule/cm-2)' -> 'cm<sup>-1</sup>/(molecule/cm<sup>-2</sup>)'
+        """
+        import re
+
+        return re.sub(r"(-?\d+)", r"<sup>\1</sup>", unit)
+
     # Apply cutoff, get ylabel
     if plot == "S":
         if Iunit == "hitran":
@@ -244,13 +267,13 @@ def LineSurvey(
                 sp = sp[(sp.S > cutoff)]
             Iunit_str = "cm-1/atm"
         else:
-            raise ValueError("Unknown Iunit: {0}".format(Iunit))
-        ylabel = "Linestrength ({0})".format(Iunit_str)
+            raise ValueError(f"Unknown Iunit: {Iunit}")
+        ylabel = f"Linestrength ({_superscript_unit(Iunit_str)})"
     else:
         cutoff = 0
         try:  # to find units and real name (if columndescriptor is known exists in initial databank)
             _, _, name, unit = columndescriptor[plot]
-            ylabel = "{0} - {1} [{2}]".format(name, plot, unit)
+            ylabel = f"{name} - {plot} ({_superscript_unit(unit)})"
         except KeyError:
             ylabel = plot
 
@@ -261,7 +284,7 @@ def LineSurvey(
     # %% Plot - Plotly version
 
     def get_x(w):
-        """w (input) is supposed to be in vacuum wavenumbers in the lines
+        r"""w (input) is supposed to be in vacuum wavenumbers in the lines
         database."""
 
         # Convert wavelength / wavenumber
@@ -276,16 +299,34 @@ def LineSurvey(
             elif medium == "vacuum":
                 pass
             else:
-                raise ValueError("Unknown medium: {0}".format(medium))
+                raise ValueError(f"Unknown medium: {medium}")
         else:
-            raise ValueError("Unknown wunit: {0}".format(wunit))
+            raise ValueError(f"Unknown wunit: {wunit}")
         return x
 
     # Parse databank to get relevant information on each line
     # (one function per databank format)
 
+    # Display name mapping for common spectroscopic quantities
+    _display_names = {
+        "int": "S",
+        "El": "E\u2032\u2032",
+        "wav": "\U0001d708",
+    }
+
+    # Units for common columns (used for unknown/ExoMol formats)
+    _display_units = {
+        "wav": "cm<sup>-1</sup>",
+        "int": "cm<sup>-1</sup>/(molecule/cm<sup>-2</sup>)",
+        "El": "cm<sup>-1</sup>",
+        "A": "s<sup>-1</sup>",
+        "airbrd": "cm<sup>-1</sup>/atm",
+        "selbrd": "cm<sup>-1</sup>/atm",
+        "S": "cm<sup>-1</sup>/(molecule/cm<sup>-2</sup>)",
+    }
+
     def add_details(row, details):
-        """Add details in string; add on 2 columns if "upper" and "lower" value follow"
+        r"""Add details in string; add on 2 columns if "upper" and "lower" value follow"
 
         Example :  keep "gu", "gl" on the same line
 
@@ -293,34 +334,27 @@ def LineSurvey(
         """
         label = ""
         for k in details:
-            name, _, unit = details[k]
+            _, _, unit = details[k]
             if k[-1] == "u" and k[:-1] + "l" in details:
                 continue  #  don't show "upper" value. Will be shown on same line as lower
 
-            name = f"({name})" if name else name
-            if is_float(row[k]):
-                val = f"{row[k]:.3g}"
-            else:
-                val = f"{row[k]}"
-            label += f"<br>{k} {name}: {val} {unit}"
+            display = _display_names.get(k, k)
+            val = _fmt_val(k, row[k])
+            label += f"<br><b>{display}</b>: {val} {unit}"
             # If lower value, also show upper value on same line
             if k[-1] == "l" and k[:-1] + "u" in details:
                 k_up = k[:-1] + "u"
-                if is_float(row[k_up]):
-                    label += (
-                        "&nbsp;" * (30 - len(k) - len(val))
-                        + f"{k_up} {name}: {row[k_up]:.3g} {unit}"
-                    )
-                else:
-                    label += (
-                        "&nbsp;" * (30 - len(k) - len(val))
-                        + f"{k_up} {name}: {row[k_up]} {unit}"
-                    )
+                display_up = _display_names.get(k_up, k_up)
+                val_up = _fmt_val(k_up, row[k_up])
+                label += (
+                    "&nbsp;" * (30 - len(display) - len(val))
+                    + f"<b>{display_up}</b>: {val_up} {unit}"
+                )
 
         return label
 
     def get_label_hitran(row, details, attrs):
-        """
+        r"""
         Todo
         -------
 
@@ -353,46 +387,13 @@ def LineSurvey(
                 add = ["vu", "vl", "jl"]
 
                 if "iso" in row:
-                    iso = row["iso"]
+                    iso = int(row["iso"])
                 elif "isotope" in spec.conditions:
-                    iso = spec.conditions["isotope"]
+                    iso = int(spec.conditions["isotope"])
                 else:
                     iso = "?"
 
-                label = (
-                    "{molec}[iso{iso}] [{branch}{jl:.0f}]({vl:.0f})->({vu:.0f})".format(
-                        **dict(
-                            [(k, row[k]) for k in add]
-                            + [
-                                ("iso", iso),
-                                ("molec", molecule),
-                                ("branch", _fix_branch_format[row["branch"]]),
-                            ]
-                        )
-                    )
-                )
-            elif molecule in HITRAN_CLASS4:  #  ["N2O", "OCS", "HCN"]
-
-                add = [
-                    "v1u",
-                    "v2u",
-                    "l2u",
-                    "v3u",
-                    "v1l",
-                    "v2l",
-                    "l2l",
-                    "v3l",
-                    "jl",
-                ]
-
-                if "iso" in row:
-                    iso = row["iso"]
-                elif "isotope" in spec.conditions:
-                    iso = spec.conditions["isotope"]
-                else:
-                    iso = "?"
-
-                label = "{molec} [{branch}{jl:.0f}]({v1l:.0f}{v2l:.0f}`{l2l:.0f}`{v3l:.0f})->({v1u:.0f}{v2u:.0f}`{l2u:.0f}`{v3u:.0f})".format(
+                label = "{molec}[iso{iso}] {branch}({vl:.0f},{jl:.0f})".format(
                     **dict(
                         [(k, row[k]) for k in add]
                         + [
@@ -402,7 +403,7 @@ def LineSurvey(
                         ]
                     )
                 )
-            elif molecule in HITRAN_CLASS5:  # ["CO2"]
+            elif molecule in HITRAN_CLASS2:  #  ["CO2", "N2O", "OCS", "HCN", "CS2"]
 
                 add = [
                     "v1u",
@@ -419,13 +420,16 @@ def LineSurvey(
                 ]
 
                 if "iso" in row:
-                    iso = row["iso"]
+                    iso = int(row["iso"])
                 elif "isotope" in spec.conditions:
-                    iso = spec.conditions["isotope"]
+                    iso = int(spec.conditions["isotope"])
                 else:
                     iso = "?"
 
-                label = "{molec} [{branch}{jl:.0f}]({v1l:.0f}{v2l:.0f}{l2l}{v3l:.0f} r={rl})->({v1u:.0f}{v2u:.0f}{l2u}{v3u:.0f} r={ru})"
+                if molecule == "CO2":  # only CO2 has the ranking number r
+                    label = "{molec}[iso{iso}] {branch}({v1l:.0f}{v2l:.0f}{l2l}{v3l:.0f},{jl:.0f} r={rl})->({v1u:.0f}{v2u:.0f}{l2u}{v3u:.0f} r={ru})"
+                else:
+                    label = "{molec}[iso{iso}] {branch}({v1l:.0f}{v2l:.0f}{l2l}{v3l:.0f},{jl:.0f})->({v1u:.0f}{v2u:.0f}{l2u}{v3u:.0f})"
                 label = label.format(
                     **dict(
                         [
@@ -458,13 +462,11 @@ def LineSurvey(
 
             else:
                 raise NotImplementedError(
-                    "No customized label for {0}. Please add it!".format(molecule)
+                    f"No customized label for {molecule}. Please add it!"
                 )
 
             # Add details about some line properties
             label += add_details(row, details)
-
-            label += f"<br>s.lines index: {row.name}"
 
         except KeyError as err:
             print(
@@ -494,13 +496,13 @@ def LineSurvey(
         ]
 
         if "iso" in row:
-            iso = row["iso"]
+            iso = int(row["iso"])
         elif "isotope" in spec.conditions:
-            iso = spec.conditions["isotope"]
+            iso = int(spec.conditions["isotope"])
         else:
             iso = "?"
 
-        label = "CO2 [{branch}{jl:.0f}](p{polyl:.0f}c{wangl:.0f}n{rankl:.0f})->(p{polyu:.0f}c{wangu:.0f}n{ranku:.0f})".format(
+        label = "CO2[iso{iso}] {branch}(p{polyl:.0f}c{wangl:.0f}n{rankl:.0f},{jl:.0f})->(p{polyu:.0f}c{wangu:.0f}n{ranku:.0f})".format(
             **dict(
                 [(k, row[k]) for k in add]
                 + [("iso", iso), ("branch", _fix_branch_format[row["branch"]])]
@@ -513,13 +515,13 @@ def LineSurvey(
 
     def get_label_cdsd_hitran(row, details):
         if "iso" in row:
-            iso = row["iso"]
+            iso = int(row["iso"])
         elif "isotope" in spec.conditions:
-            iso = spec.conditions["isotope"]
+            iso = int(spec.conditions["isotope"])
         else:
             iso = "?"
 
-        label = "CO2 [{branch}{jl:.0f}]({v1l:.0f}{v2l:.0f}`{l2l:.0f}`{v3l:.0f})->({v1u:.0f}{v2u:.0f}`{l2u:.0f}`{v3u:.0f})".format(
+        label = "CO2[iso{iso}] {branch}({v1l:.0f}{v2l:.0f}`{l2l:.0f}`{v3l:.0f},{jl:.0f})->({v1u:.0f}{v2u:.0f}`{l2u:.0f}`{v3u:.0f})".format(
             **dict(
                 [
                     (k, row[k])
@@ -540,8 +542,6 @@ def LineSurvey(
         )
 
         label += add_details(row, details)
-
-        label += f"<br>s.lines index: {row.name}"
 
         return label
 
@@ -564,10 +564,57 @@ def LineSurvey(
 
         return label
 
-    def get_label_all(row):
-        """print all lines details"""
-        # label = row.__repr__()
-        label = "<br>".join([f"{k}: {v}" for k, v in row.items()])
+    def get_label_all(row, columns=None):
+        r"""Print line details, optionally filtered to certain columns.
+
+        Parameters
+        ----------
+        row : pandas.Series
+            Line data row
+        columns : list, optional
+            If provided, only show these columns. Otherwise show all.
+        """
+        # Build molecule name
+        molec = ""
+        try:
+            molec = spec.conditions.get("molecule", "") or spec.conditions.get(
+                "species", ""
+            )
+            if "iso" in row:
+                molec += f"[iso{int(row['iso'])}]"
+            elif "isotope" in spec.conditions:
+                molec += f"[iso{int(spec.conditions['isotope'])}]"
+        except (ValueError, TypeError, KeyError):
+            pass
+
+        # Build a spectroscopic header if branch/vl/jl columns are available
+        header = ""
+        branch_col = "branch" if "branch" in row else "PQR" if "PQR" in row else None
+        if branch_col and "jl" in row:
+            try:
+                branch = _fix_branch_format.get(row[branch_col], row[branch_col])
+                if "vl" in row:
+                    header = f"{branch}({row['vl']:.0f},{row['jl']:.0f})"
+                else:
+                    header = f"{branch}({row['jl']:.0f})"
+            except (ValueError, TypeError):
+                pass
+
+        if molec or header:
+            label = f"{molec} {header}".strip() + "<br>"
+        else:
+            label = ""
+        if columns is not None:
+            items = [(k, row[k]) for k in columns if k in row.index]
+        else:
+            items = row.items()
+        label += "<br>".join(
+            [
+                f"<b>{_display_names.get(k, k)}</b>: {_fmt_val(k, v)}"
+                + (f" {_display_units[k]}" if k in _display_units else "")
+                for k, v in items
+            ]
+        )
         return label
 
     def get_label_none(row):
@@ -581,16 +628,15 @@ def LineSurvey(
         for k in lineinfo:
             if not k in sp.columns:
                 raise KeyError(
-                    "{0} not a {1} databank entry ({2} format)".format(
-                        k, columndescriptor, dbformat.upper()
-                    )
+                    f"{k} not a {columndescriptor} databank entry ({dbformat.upper()} format)"
                 )
             try:  # to find units and real name (if exists in initial databank)
                 _, ktype, name, unit = columndescriptor[k]
             except KeyError:
-                details[k] = ("", None, "")  # keep short name
+                fallback_unit = _display_units.get(k, "")
+                details[k] = ("", None, f" {fallback_unit}" if fallback_unit else "")
             else:
-                details[k] = (name, ktype, " [{0}]".format(unit))
+                details[k] = (name, ktype, f" {_superscript_unit(unit)}")
 
     # Get label
     if dbformat in ["hitran", "hitemp", "hitemp-radisdb", "radisdb-hitemp", "geisa"]:
@@ -603,29 +649,66 @@ def LineSurvey(
     elif dbformat in ["nist"]:
         sp["label"] = sp.apply(lambda r: get_label_nist(r, sp.attrs), axis=1)
     else:
-        sp["label"] = sp.apply(get_label_all, axis=1)
-        # TODO: add an option to print only certain columns?
+        sp["label"] = sp.apply(lambda r: get_label_all(r, lineinfo), axis=1)
 
         # sp["label"] = sp.apply(get_label_none, axis=1)
+
+    # Add hint text to each tooltip
+    _hint = (
+        "<br><span style='color:#888;font-size:11px'>"
+        "Click on a line to copy data to clipboard.</span>"
+    )
+    sp["label"] = sp["label"] + _hint
 
     # from plotly.graph_objs import Scatter, Figure, Layout
 
     if wunit == "nm":
-        xlabel = "Wavelength (nm) [{0}]".format(medium)
+        xlabel = f"Wavelength (nm) [{medium}]"
         x_range = spec.get_wavelength()
     elif wunit == "cm-1":
         xlabel = "Wavenumber (cm-1)"
         x_range = spec.get_wavenumber()
     else:
-        raise ValueError("unknown wunit: {0}".format(wunit))
+        raise ValueError(f"unknown wunit: {wunit}")
 
-    # TODO : implement barwidth -->  if ``hwhm_voigt``, bars are one half-width at half-maximum (in cm-1)
+    # Compute barwidth for each line
     if isinstance(barwidth, str):
-        if not barwidth in sp.columns:
+        if barwidth == "hwhm_voigt" and barwidth not in sp.columns:
+            # Compute hwhm_voigt from component widths if not already present
+            if "hwhm_lorentz" in sp.columns and "hwhm_gauss" in sp.columns:
+                from radis.lbl.broadening import olivero_1977
+
+                sp["hwhm_voigt"] = (
+                    olivero_1977(2 * sp["hwhm_gauss"], 2 * sp["hwhm_lorentz"]) / 2
+                )
+            elif "fwhm_lorentz" in sp.columns and "fwhm_gauss" in sp.columns:
+                # Older spectra may store FWHM instead of HWHM
+                from radis.lbl.broadening import olivero_1977
+
+                sp["hwhm_voigt"] = (
+                    olivero_1977(sp["fwhm_gauss"], sp["fwhm_lorentz"]) / 2
+                )
+            else:
+                raise ValueError(
+                    "`hwhm_voigt` not in the lines DataFrame columns and "
+                    "cannot be computed (need `hwhm_lorentz` and `hwhm_gauss`, "
+                    "or `fwhm_lorentz` and `fwhm_gauss`). "
+                    "Make sure the spectrum was computed with broadening enabled, "
+                    "or set `barwidth` to a float or another column name."
+                )
+        elif barwidth not in sp.columns:
             raise ValueError(
-                f"`{barwidth}` not in the lines Dataframe columns. Use one of the column names ({sp.columns}) or set `barwidth=[a 0-1 number]` to plot bars with widths as a fraction of the total range, ex : `barwidth=0.01`"
+                f"`{barwidth}` not in the lines Dataframe columns. "
+                f"Use one of the column names ({list(sp.columns)}) or set "
+                "`barwidth=[a 0-1 number]` to plot bars with widths as a "
+                "fraction of the total range, ex : `barwidth=0.01`"
             )
         barwidth = sp[barwidth]
+
+        # Convert barwidth from cm-1 to nm if needed
+        # Using |dλ/dν| = 1e7 / ν², where ν is the line position in cm-1
+        if wunit == "nm":
+            barwidth = 1e7 / (sp["shiftwav"] ** 2) * barwidth
     else:
         barwidth = (x_range.max() - x_range.min()) * barwidth
     l = [
@@ -633,6 +716,7 @@ def LineSurvey(
             x=get_x(sp.shiftwav),
             y=sp[plot],
             text=sp.label,
+            hoverinfo="text",
             width=barwidth,
             name="linestrength",
         )
@@ -653,16 +737,20 @@ def LineSurvey(
         #    **{"T": T, "P": P, "Xi": Xi}
         # ),
         hovermode="closest",
+        hoverlabel=dict(
+            bgcolor="white",
+            font=dict(color="#333", size=13, family="Arial, sans-serif"),
+            bordercolor="#ccc",
+        ),
         xaxis=dict(
             title=xlabel,
             range=(x_range.min(), x_range.max()),
         ),
         yaxis=dict(
-            title=ylabel,
+            title={"text": ylabel, "font": {"color": "#1f77b4"}},
             # note: LaTeX doesnt seem to work in Offline mode yet.
             type=yscale,
             range=plot_range,
-            titlefont=dict(color="#1f77b4"),
             tickfont=dict(color="#1f77b4"),
         ),
         showlegend=False,
@@ -688,14 +776,15 @@ def LineSurvey(
         )
 
         layout["yaxis2"] = dict(
-            title="{0} ({1})".format(
-                over_name.capitalize(), over_units
-            ),  # note: LaTeX doesnt seem to
+            title={
+                "text": f"{over_name.capitalize()} ({over_units})",
+                "font": {"color": "#ff7f0e"},
+            },
+            # note: LaTeX doesnt seem to
             # work in Offline mode yet.
             overlaying="y",
             type="log",
             side="right",
-            titlefont=dict(color="#ff7f0e"),
             tickfont=dict(color="#ff7f0e"),
         )
 
@@ -713,6 +802,39 @@ def LineSurvey(
 
     if writefile:
         py.plot(fig, filename=writefile, auto_open=True)
+
+        # Inject copy-to-clipboard JS + hint text into the HTML file
+        _clipboard_js = (
+            "\n<script>\n"
+            "document.addEventListener('DOMContentLoaded', function() {\n"
+            "    var plot = document.querySelector('.plotly-graph-div');\n"
+            "    if (plot) {\n"
+            "        plot.on('plotly_click', function(data) {\n"
+            "            var text = data.points[0].text;\n"
+            "            if (text) {\n"
+            "                var plain = text.replace(/<br>/g, '\\n').replace(/<[^>]*>/g, '');\n"
+            "                navigator.clipboard.writeText(plain).then(function() {\n"
+            "                    var el = document.createElement('div');\n"
+            "                    el.textContent = '\\u2713 Copied';\n"
+            "                    el.style.cssText = 'position:fixed;bottom:12px;left:50%;transform:translateX(-50%);"
+            "background:rgba(0,0,0,0.7);color:white;"
+            "padding:6px 14px;border-radius:4px;z-index:9999;"
+            "font-family:Arial,sans-serif;font-size:13px;';\n"
+            "                    document.body.appendChild(el);\n"
+            "                    setTimeout(function(){ el.remove(); }, 1200);\n"
+            "                });\n"
+            "            }\n"
+            "        });\n"
+            "    }\n"
+            "});\n"
+            "</script>\n"
+        )
+        # Insert before </html> tag
+        with open(writefile, "r", encoding="utf-8") as f:
+            html = f.read()
+        html = html.replace("</html>", _clipboard_js + "</html>")
+        with open(writefile, "w", encoding="utf-8") as f:
+            f.write(html)
 
     return fig
 

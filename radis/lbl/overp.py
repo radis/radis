@@ -15,7 +15,6 @@ having to recalculate the broadening of each line
     Order of magnitude faster, but only valid under optically thin conditions as the
     rescaling of absorption doesnt scale induced emission properly
 
-----------
 """
 
 from time import time
@@ -81,11 +80,11 @@ class LevelsList(object):
     def __init__(
         self, parfunc, bands, levelsfmt, sortby="Ei", copy_lines=False, verbose=True
     ):
-        """
+        r"""
         Parameters
         ----------
         bands: dict of bands
-            bands are Spectrum objects calculated at equilibrium or non-equilibrim.
+            bands are Spectrum objects calculated at equilibrium or non-equilibrium.
             Tgas, or (Tvib, Trot) must be given and the same in all bands conditions.
 
         """
@@ -94,8 +93,7 @@ class LevelsList(object):
         for br, s in bands.items():
             if not isinstance(s, Spectrum):
                 raise ValueError(
-                    "`bands` must be a list of Spectrum objects. "
-                    + "Got {0}".format(type(s))
+                    "`bands` must be a list of Spectrum objects. " + f"Got {type(s)}"
                 )
             if s.lines is None:
                 raise ValueError(
@@ -114,9 +112,7 @@ class LevelsList(object):
                 if s.conditions[k] != cond_ref[k]:
                     raise ValueError(
                         "Input conditions must be the same for all bands"
-                        + ". Got a difference for entry {0}: {1} vs {2}".format(
-                            k, s.conditions[k], cond_ref[k]
-                        )
+                        + f". Got a difference for entry {k}: {s.conditions[k]} vs {cond_ref[k]}"
                     )
 
         if "Tvib" in cond_ref:
@@ -219,7 +215,7 @@ class LevelsList(object):
         }
 
     def _init_levels(self, sortby):
-        """
+        r"""
         Notes
         -----
 
@@ -243,7 +239,7 @@ class LevelsList(object):
         else:
             raise NotImplementedError(levelsfmt)
 
-        vib_levels = df.drop_duplicates(subset=vib_index)  # 192 ms ± 1.13 ms
+        vib_levels = df.reset_index().drop_duplicates(subset=vib_index)
 
         # Add levels
         def add_viblvl(row):
@@ -255,7 +251,7 @@ class LevelsList(object):
 
         t0 = time()
         vib_levels = vib_levels.apply(add_viblvl, axis=1)
-        print("Added viblvl in {0:.2f}s".format(time() - t0))
+        print(f"Added viblvl in {time() - t0:.2f}s")
 
         # vib_levels = vib_levels.set_index(['p', 'c', 'N'])
         vib_levels = vib_levels.set_index(["viblvl"])
@@ -267,7 +263,7 @@ class LevelsList(object):
             k
         ) in (
             lvl_index
-        ):  # Note: do not fill directly in frmokeys or you'll get the same shared list
+        ):  # Note: do not fill directly in fromkeys or you'll get the same shared list
             lvl_index[k] = {"bands_where_low": [], "bands_where_up": []}
 
         self.lvl_index = lvl_index
@@ -288,7 +284,7 @@ class LevelsList(object):
             index[viblvl_l]["bands_where_low"].append(s)
 
     def plot_vib_populations(self, nfig=None, **kwargs):
-        """Plot current distribution of vibrational levels.
+        r"""Plot current distribution of vibrational levels.
 
         By constructions populations are shown as divided by the state degeneracy,
         i.e,            g =   gv   *   (2J+1)   *    gi    *     gs
@@ -319,7 +315,7 @@ class LevelsList(object):
     def _calc_vib_populations(
         self, Tvib, vib_distribution="boltzmann", overpopulation=None
     ):
-        """Calculate vibrational populations from Tref to new Tvib and store
+        r"""Calculate vibrational populations from Tref to new Tvib and store
         results in vib_levels dataframe This does not modify the spectra yet!
 
         By constructions populations are calculated divided by the state degeneracy,
@@ -339,14 +335,12 @@ class LevelsList(object):
 
             # Get new population
             E_vib = vib_levels["Evib"]
-            g = 1  # explicitely calculate populations divided by degeneracy
+            g = 1  # explicitly calculate populations divided by degeneracy
             # this means we should only use ratios for rescaling
             if vib_distribution == "boltzmann":
                 nvibQvib = g * exp(-hc_k * E_vib / Tvib)
             else:
-                raise NotImplementedError(
-                    "vib_distribution: {0}".format(vib_distribution)
-                )
+                raise NotImplementedError(f"vib_distribution: {vib_distribution}")
 
         else:
             Tvib1, Tvib2, Tvib3 = Tvib
@@ -355,7 +349,7 @@ class LevelsList(object):
             E_vib1 = vib_levels["Evib1"]
             E_vib2 = vib_levels["Evib2"]
             E_vib3 = vib_levels["Evib3"]
-            g = 1  # explicitely calculate populations divided by degeneracy
+            g = 1  # explicitly calculate populations divided by degeneracy
             # this means we should only use ratios for rescaling
             if vib_distribution == "boltzmann":
                 nvibQvib = (
@@ -365,9 +359,7 @@ class LevelsList(object):
                     * exp(-hc_k * E_vib3 / Tvib3)
                 )
             else:
-                raise NotImplementedError(
-                    "vib_distribution: {0}".format(vib_distribution)
-                )
+                raise NotImplementedError(f"vib_distribution: {vib_distribution}")
 
         # Add overpopulation
         if overpopulation != {}:
@@ -417,7 +409,7 @@ class LevelsList(object):
         path_length=None,
         save_rescaled_bands=False,
     ):
-        """See :py:meth:`~radis.lbl.factory.SpectrumFactory.eq_spectrum`
+        r"""See :py:meth:`~radis.lbl.factory.SpectrumFactory.eq_spectrum`
 
         .. warning::
 
@@ -462,7 +454,7 @@ class LevelsList(object):
         path_length=None,
         save_rescaled_bands=False,
     ):
-        """See :py:meth:`~radis.lbl.factory.SpectrumFactory.non_eq_spectrum`
+        r"""See :py:meth:`~radis.lbl.factory.SpectrumFactory.non_eq_spectrum`
 
         .. warning::
 
@@ -505,9 +497,7 @@ class LevelsList(object):
             Tvib = self.Tvib_ref
         if Trot != self.Trot_ref:
             raise ValueError(
-                "Trot {0} doesnt match the reference Trot: {1}".format(
-                    Trot, self.Trot_ref
-                )
+                f"Trot {Trot} doesnt match the reference Trot: {self.Trot_ref}"
             )
         if mole_fraction is None:
             mole_fraction = self.mole_fraction_ref
@@ -533,7 +523,7 @@ class LevelsList(object):
         #            for br in bands:
         #                pop_correction[br] = exp(-E_bands[br]*hc_k/Tvib)/exp(-E_bands[br]*hc_k/Tvib_ref)
 
-        # Recalculate populations from reference everytime
+        # Recalculate populations from reference every time
         vib_levels = self.vib_levels
 
         # Recalculate partition function
@@ -575,9 +565,7 @@ class LevelsList(object):
                 corfactor_u = nu_vib / nu_vib_old * Qref / Q * Qvib / Qvib_ref
                 corfactor_l = nl_vib / nl_vib_old * Qref / Q * Qvib / Qvib_ref
             else:
-                raise NotImplementedError(
-                    "vib_distribution: {0}".format(vib_distribution)
-                )
+                raise NotImplementedError(f"vib_distribution: {vib_distribution}")
 
             rescale_updown_levels(band, corfactor_u, 1, corfactor_l, 1)
 
@@ -685,10 +673,20 @@ def rescale_updown_levels(
     should be recomputed
 
     IMPORTANT: if editing make sure you use the proper nu and nl. In particular
-    when infering emission quantities from absorption quantities this may
+    when inferring emission quantities from absorption quantities this may
     ends up in error in overpopulation rescaling.
     """
-    # TODO: Add warning when too large rescaling
+    # Warn if rescaling is too large (>30% change)
+    if old_nu != 0 and old_nl != 0 and not ignore_warnings:
+        rescale_nu = abs(new_nu / old_nu - 1)
+        rescale_nl = abs(new_nl / old_nl - 1)
+        if rescale_nu > 0.3 or rescale_nl > 0.3:
+            warn(
+                f"Large rescaling detected: nu factor={new_nu/old_nu:.2f}, "
+                f"nl factor={new_nl/old_nl:.2f}. For large changes, "
+                "calculate a new spectrum instead.",
+                UserWarning,
+            )
 
     # Check inputs
     # ---------
@@ -719,8 +717,8 @@ def rescale_updown_levels(
         qties = spec.get_vars()
         if q in qties and qns not in qties and not force:
             raise KeyError(
-                "Cant rescale {0} if {1} not stored".format(q, qns)
-                + " Use force=True to rescale anyway. {0}".format(q)
+                f"Cant rescale {q} if {qns} not stored"
+                + f" Use force=True to rescale anyway. {q}"
                 + " will be deleted"
             )
 
@@ -738,7 +736,7 @@ def rescale_updown_levels(
 
     # Choose which values to recompute
     # ----------
-    initial = spec.get_vars()  # quantities initialy in spectrum
+    initial = spec.get_vars()  # quantities initially in spectrum
     recompute = list(initial)  # quantities to recompute
     rescaled = {}  # quantities rescaled
 

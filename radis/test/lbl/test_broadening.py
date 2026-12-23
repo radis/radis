@@ -24,6 +24,8 @@ from radis.misc.printer import printm
 from radis.spectrum.spectrum import Spectrum
 from radis.test.utils import setup_test_line_databases
 
+# pytestmark = pytest.mark.random_order(disabled=True)
+
 
 @pytest.mark.fast
 @pytest.mark.needs_connection
@@ -94,9 +96,7 @@ def test_broadening_vs_hapi(rtol=1e-2, verbose=True, plot=False, *args, **kwargs
             "GaussianBroadeningWarning": "ignore",
         },
     )
-    sf.load_databank(
-        path=join(hapi_data_path, "CO.data"), format="hitran", parfuncfmt="hapi"
-    )
+    sf.load_databank(path=join(hapi_data_path, "CO.data"), format="hitran")
     #    s = pl.non_eq_spectrum(Tvib=T, Trot=T, Ttrans=T)
     s = sf.eq_spectrum(Tgas=T, name="RADIS")
 
@@ -110,7 +110,7 @@ def test_broadening_vs_hapi(rtol=1e-2, verbose=True, plot=False, *args, **kwargs
             s,
             s_hapi,
             var="abscoeff",
-            title="{0} bar, {1} K (residual {2:.2g}%)".format(p, T, res * 100),
+            title=f"{p} bar, {T} K (residual {res * 100:.2g}%)",
             show_points=False,
         )
         plt.xlim((wmin, wmax))
@@ -124,8 +124,9 @@ def test_broadening_methods_different_conditions(
     verbose=True, plot=False, *args, **kwargs
 ):
     """
-    Test direct Voigt broadening vs convolution of Gaussian x Lorentzian
-    for different spectral grid resolution
+    Test direct a polynomial approximation of a Voigt broadening
+    vs convolution of Gaussian x Lorentzian for different spectral
+    grid resolutions.
 
     Notes
     -----
@@ -145,8 +146,8 @@ def test_broadening_methods_different_conditions(
     wmax = 2151.4  # cm-1
     truncation = 1  # cm-1
 
-    for (T, p, fwhm_lorentz, fwhm_gauss) in [
-        # K, bar, expected FWHM for Lotentz, gauss (cm-1)
+    for T, p, fwhm_lorentz, fwhm_gauss in [
+        # K, bar, expected FWHM for Lorentz, gauss (cm-1)
         (3000, 1, 0.02849411, 0.01594728),
         (300, 1, 0.16023415, 0.00504297),
         (3000, 0.01, 0.00028494, 0.01594728),
@@ -179,27 +180,25 @@ def test_broadening_methods_different_conditions(
         assert isclose(sf.df0.wav, 2150.856008)
 
         # Calculate spectra (different broadening methods)
-        sf.params.broadening_method = "voigt"
+        sf.params.broadening_method = "voigt_poly"
         s_voigt = sf.eq_spectrum(Tgas=T, name="direct")
 
         # assert broadening FWHM are correct
-        assert isclose(2 * float(sf.df1.hwhm_gauss), fwhm_gauss)
-        assert isclose(2 * float(sf.df1.hwhm_lorentz), fwhm_lorentz)
+        assert isclose(2 * sf.df1.hwhm_gauss[0], fwhm_gauss)
+        assert isclose(2 * sf.df1.hwhm_lorentz[0], fwhm_lorentz)
 
         sf.params.broadening_method = "convolve"
         s_convolve = sf.eq_spectrum(Tgas=T, name="convolve")
 
         # assert broadening FWHM are correct
-        assert isclose(2 * float(sf.df1.hwhm_gauss), fwhm_gauss)
-        assert isclose(2 * float(sf.df1.hwhm_lorentz), fwhm_lorentz)
+        assert isclose(2 * sf.df1.hwhm_gauss[0], fwhm_gauss)
+        assert isclose(2 * sf.df1.hwhm_lorentz[0], fwhm_lorentz)
 
         res = get_residual(s_voigt, s_convolve, "abscoeff")
 
         if verbose:
             print(
-                "{0} K, {1} bar: FWHM lorentz = {2:.3f} cm-1, FWHM gauss = {3:.3f} cm-1".format(
-                    T, p, 2 * float(sf.df1.hwhm_lorentz), 2 * float(sf.df1.hwhm_gauss)
-                )
+                f"{T} K, {p} bar: FWHM lorentz = {2 * sf.df1.hwhm_lorentz[0]:.3f} cm-1, FWHM gauss = {2 * sf.df1.hwhm_gauss[0]:.3f} cm-1"
             )
 
         if plot:
@@ -207,8 +206,9 @@ def test_broadening_methods_different_conditions(
                 s_voigt,
                 s_convolve,
                 "abscoeff",
-                title=r"T {0} K, p {1} bar: w$_\mathrm{{L}}$ {2:.3f}, w$_\mathrm{{G}}$ {3:.3f} cm$^{{-1}}$".format(
-                    T, p, 2 * float(sf.df1.hwhm_lorentz), float(sf.df1.hwhm_gauss)
+                title=(
+                    rf"T {T} K, p {p} bar: w$_\mathrm{{L}}$ {2 * float(sf.df1.hwhm_lorentz):.3f}, "
+                    rf"w$_\mathrm{{G}}$ {float(sf.df1.hwhm_gauss):.3f} cm$^{{-1}}$"
                 ),
             )
 
@@ -263,7 +263,7 @@ def test_broadening_methods_different_wstep(verbose=True, plot=False, *args, **k
         )  # 0.2)
         sf.load_databank("HITRAN-CO-TEST")
         #    s = pl.non_eq_spectrum(Tvib=T, Trot=T, Ttrans=T)
-        sf.params.broadening_method = "voigt"
+        sf.params.broadening_method = "voigt_poly"
         s_voigt = sf.eq_spectrum(Tgas=T, name="direct")
 
         sf.params.broadening_method = "convolve"
@@ -281,7 +281,7 @@ def test_broadening_methods_different_wstep(verbose=True, plot=False, *args, **k
                 s_convolve,
                 "abscoeff",
                 nfig="test_voigt_broadening_methods" + str(i),
-                title="P {0} bar, T {1} K, wstep {2} cm-1".format(p, T, wstep),
+                title=f"P {p} bar, T {T} K, wstep {wstep} cm-1",
             )
 
         assert res < 2e-4
@@ -335,18 +335,18 @@ def test_broadening_LDM(verbose=True, plot=False, *args, **kwargs):
     # Reference: calculate without LDM
     assert sf.params["optimization"] is None
     s_ref = sf.eq_spectrum(Tgas=T)
-    s_ref.name = "Reference ({0:.2f}s)".format(s_ref.conditions["calculation_time"])
+    s_ref.name = f"Reference ({s_ref.conditions['calculation_time']:.2f}s)"
 
     # LDM:
     sf.params["optimization"] = "simple"
     sf.params.broadening_method = "convolve"
     s_ldm = sf.eq_spectrum(Tgas=T)
-    s_ldm.name = "LDM ({0:.2f}s)".format(s_ldm.conditions["calculation_time"])
+    s_ldm.name = f"LDM ({s_ldm.conditions['calculation_time']:.2f}s)"
     # LDM Voigt with Whiting approximation:
-    sf.params.broadening_method = "voigt"
+    sf.params.broadening_method = "voigt_poly"
     s_ldm_voigt = sf.eq_spectrum(Tgas=T)
-    s_ldm_voigt.name = "LDM Whiting ({0:.2f}s)".format(
-        s_ldm_voigt.conditions["calculation_time"]
+    s_ldm_voigt.name = (
+        f"LDM Whiting ({s_ldm_voigt.conditions['calculation_time']:.2f}s)"
     )
 
     # Compare
@@ -367,21 +367,23 @@ def test_broadening_LDM(verbose=True, plot=False, *args, **kwargs):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("broadening_method", ["voigt", "convolve"])
+@pytest.mark.parametrize("broadening_method", ["voigt_poly", "convolve"])
 @pytest.mark.parametrize("molecule", ["CO", "CO2"])
-def test_chi_correction_only_for_co2(broadening_method, molecule):
+@pytest.mark.parametrize("xi_factor", [None, 3.0])
+def test_chi_correction_only_for_co2(broadening_method, molecule, xi_factor):
     """Enabling the CO2 correction must preserve other molecules' profiles."""
     sf = SpectrumFactory(
         wavenum_min=2300,
         wavenum_max=2301,
-        molecule=molecule,
+        species=molecule,
         pressure=10,
         broadening_method=broadening_method,
         chi_correction=False,
-        xi_factor=3.0,
+        xi_factor=xi_factor,
         verbose=False,
     )
     sf.input.Tgas = 1000
+    sf.dataframe_type = "pandas"
     sf.wbroad_centered = np.linspace(-5, 5, 1001)
     df = pd.DataFrame({"hwhm_lorentz": [0.1], "hwhm_gauss": [0.01]})
     sf._reset_profiler(0)
@@ -399,6 +401,15 @@ def test_chi_correction_only_for_co2(broadening_method, molecule):
                 assert corrected[l][m][-1] < profile[-1]
             else:
                 np.testing.assert_array_equal(corrected[l][m], profile)
+
+    if molecule == "CO2" and xi_factor is None:
+        # The automatic exponent must be recalculated if conditions change.
+        assert sf.params.xi_factor is None
+        sf.input.pressure = 0.5
+        low_pressure, *_ = sf._calc_lineshape_LDM(df)
+        for l, profiles in uncorrected.items():
+            for m, profile in profiles.items():
+                np.testing.assert_allclose(low_pressure[l][m], profile)
 
 
 @pytest.mark.fast
@@ -449,18 +460,16 @@ def test_broadening_LDM_FT(verbose=True, plot=False, *args, **kwargs):
     # LDM, real space
     if verbose:
         print("\nConvolve version \n")
-    sf._broadening_method = "convolve"
+    sf.params.broadening_method = "convolve"
     s_ldm = sf.eq_spectrum(Tgas=T)
-    s_ldm.name = "LDM ({0:.2f}s)".format(s_ldm.conditions["calculation_time"])
+    s_ldm.name = f"LDM ({s_ldm.conditions['calculation_time']:.2f}s)"
 
     # LDM , with Fourier
     if verbose:
         print("\nFFT version \n")
     sf.params.broadening_method = "fft"
     s_ldm_fft = sf.eq_spectrum(Tgas=T)
-    s_ldm_fft.name = "LDM FFT ({0:.2f}s)".format(
-        s_ldm_fft.conditions["calculation_time"]
-    )
+    s_ldm_fft.name = f"LDM FFT ({s_ldm_fft.conditions['calculation_time']:.2f}s)"
 
     # Compare
     res = get_residual(s_ldm, s_ldm_fft, "abscoeff")
@@ -476,7 +485,7 @@ def test_broadening_LDM_FT(verbose=True, plot=False, *args, **kwargs):
     assert res < 5e-6
 
 
-@pytest.mark.fast
+# @pytest.mark.fast #not fast, Nicolas Minesi 08/04/2024
 def test_broadening_LDM_noneq(verbose=True, plot=False, *args, **kwargs):
     """
     Test Noneq version of LDM and makes sure it gives the same results as the eq
@@ -522,12 +531,10 @@ def test_broadening_LDM_noneq(verbose=True, plot=False, *args, **kwargs):
     # LDM:
     sf.params["optimization"] = "simple"
     s_ldm_eq = sf.eq_spectrum(Tgas=3000)
-    s_ldm_eq.name = "LDM eq ({0:.2f}s)".format(s_ldm_eq.conditions["calculation_time"])
+    s_ldm_eq.name = f"LDM eq ({s_ldm_eq.conditions['calculation_time']:.2f}s)"
 
     s_ldm_noneq = sf.non_eq_spectrum(Tvib=3000, Trot=3000)
-    s_ldm_noneq.name = "LDM noneq ({0:.2f}s)".format(
-        s_ldm_noneq.conditions["calculation_time"]
-    )
+    s_ldm_noneq.name = f"LDM noneq ({s_ldm_noneq.conditions['calculation_time']:.2f}s)"
 
     # Compare
     res = get_residual(s_ldm_eq, s_ldm_noneq, "radiance_noslit", Iunit="mW/cm2/sr/nm")
@@ -548,9 +555,9 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
     So far: test that all functions work
     More assertion could be added.
     """
-    # TODO  . Check on databases with one line that truncatino is achieved, etc.
+    # TODO  . Check on databases with one line that truncation is achieved, etc.
 
-    #%% Test truncation > lines
+    # %% Test truncation > lines
 
     conditions = {
         "wavenum_min": 2100,
@@ -564,7 +571,7 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
         "databank": "HITRAN-CO-TEST",
     }
 
-    # No Neighbourling lines, only truncation
+    # No Neighbouring lines, only truncation
     from radis import calc_spectrum
 
     s_lbl_voigt_trunc10 = calc_spectrum(
@@ -575,7 +582,7 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
     )
     assert s_lbl_voigt_trunc10.conditions["truncation"] == 10
 
-    #%% Test no truncation
+    # %% Test no truncation
 
     from radis import calc_spectrum
 
@@ -610,7 +617,7 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
         )
     assert "Lines cannot be truncated with `broadening_method='fft'`" in str(err.value)
 
-    #%% same with optimization=simple (DIT)
+    # %% same with optimization=simple (DIT)
     with pytest.raises(NotImplementedError) as err:
         calc_spectrum(
             **conditions,
@@ -634,7 +641,7 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
         in str(err.value)
     )
 
-    #%% same with optimization=simple (DIT)
+    # %% same with optimization=simple (DIT)
     with pytest.raises(ValueError) as err:
 
         calc_spectrum(
@@ -654,15 +661,15 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
         calc_spectrum(
             **conditions,
             optimization="simple",
-            broadening_method="voigt",
+            broadening_method="voigt_poly",
             truncation=None,  # truncation is None
         )
     assert (
-        "Currently `broadening_method='voigt'` doesn't support computation of lineshape on the full spectral range, use `broadening_method='fft'` instead or use a truncation value > 0"
+        "Currently `broadening_method='voigt_poly'` doesn't support computation of lineshape on the full spectral range, use `broadening_method='fft'` instead or use a truncation value > 0"
         in str(err.value)
     )
 
-    #%% same with optimization=None but for 'fft' broadening method
+    # %% same with optimization=None but for 'fft' broadening method
     with pytest.raises(NotImplementedError) as err:
 
         calc_spectrum(
@@ -676,7 +683,7 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
         in str(err.value)
     )
 
-    #%% Test there is DeprecationError raised
+    # %% Test there is DeprecationError raised
     with pytest.raises(DeprecationWarning) as err:
         calc_spectrum(
             **conditions,
@@ -687,11 +694,11 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
         in str(err.value)
     )
 
-    #%% Truncation, no neighbour lines : should be ~ same result that without DIT Optimization
+    # %% Truncation, no neighbour lines : should be ~ same result that without DIT Optimization
     s_dit_voigt_trunc10 = calc_spectrum(
         **conditions,
         optimization="simple",
-        broadening_method="voigt",  # = "fft"
+        broadening_method="voigt_poly",  # = "fft"
         truncation=10,  # truncation != 0
         neighbour_lines=0,
     )
@@ -704,7 +711,7 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
     s_lbl_voigt_trunc10 = calc_spectrum(
         **conditions,
         optimization=None,
-        broadening_method="voigt",
+        broadening_method="voigt_poly",
         wstep=0.31,  # floating point division can create issues. We test here.
         truncation=300,
         neighbour_lines=15,
@@ -769,7 +776,7 @@ def test_broadening_warnings(*args, **kwargs):
 
 # @pytest.mark.needs_config_file
 # @pytest.mark.needs_db_HITEMP_CO2_DUNHAM
-@pytest.mark.needs_connection
+@pytest.mark.deprecated
 def test_abscoeff_continuum(
     plot=False, verbose=2, warnings=True, threshold=0.1, *args, **kwargs
 ):
@@ -795,11 +802,13 @@ def test_abscoeff_continuum(
         printm(">>> test_abscoeff_continuum")
 
     sf = SpectrumFactory(
-        wavelength_min=4200,
-        wavelength_max=4500,
+        # wavelength_min=4200, # old test - required long download of HITRAN
+        # wavelength_max=4500, # was also prone to download error during CI and hard to reproduce
+        wavelength_min=4165,
+        wavelength_max=4200,
         cutoff=1e-23,
         molecule="CO2",
-        isotope="1,2",
+        isotope="1",
         truncation=5,
         path_length=0.1,
         mole_fraction=1e-3,
@@ -815,26 +824,24 @@ def test_abscoeff_continuum(
             "HighTemperatureWarning": "ignore",
         }
     )
-    sf.fetch_databank(
-        "hitran"
+    # sf.fetch_databank(
+    #     "hitran"
+    # )  # old test - required long download of HITRAN and was also prone to download error during CI and hard to reproduce
+    sf.load_databank(
+        "HITRAN-CO2-TEST"
     )  # uses HITRAN: not really valid at this temperature, but runs on all machines without install
-    #        sf.load_databank('HITEMP-CO2-DUNHAM')       # to take a real advantage of abscoeff continuum, should calculate with HITEMP
     sf._export_continuum = True  # activate it
 
     # Calculate one without pseudo-continuum
     sf.params.pseudo_continuum_threshold = 0
     s1 = sf.eq_spectrum(Tgas=2000)
-    s1.name = "All lines resolved ({0}) ({1:.1f}s)".format(
-        s1.conditions["lines_calculated"], s1.conditions["calculation_time"]
-    )
+    s1.name = f"All lines resolved ({s1.conditions['lines_calculated']}) ({s1.conditions['calculation_time']:.1f}s)"
     assert s1.conditions["pseudo_continuum_threshold"] == 0
 
     # Calculate one with pseudo-continuum
     sf.params.pseudo_continuum_threshold = threshold
     s2 = sf.eq_spectrum(Tgas=2000)
-    s2.name = "Semi-continuum + {0} lines ({1:.1f}s)".format(
-        s2.conditions["lines_calculated"], s2.conditions["calculation_time"]
-    )
+    s2.name = f"Semi-continuum + {s2.conditions['lines_calculated']} lines ({s2.conditions['calculation_time']:.1f}s)"
     assert s2.conditions["pseudo_continuum_threshold"] == threshold
     assert "abscoeff_continuum" in s2.get_vars()
 
@@ -857,9 +864,7 @@ def test_abscoeff_continuum(
         s2.plot(
             "abscoeff_continuum",
             nfig="same",
-            label="Pseudo-continuum ({0} lines in continuum))".format(
-                s2.conditions["lines_in_continuum"]
-            ),
+            label=f"Pseudo-continuum ({s2.conditions['lines_in_continuum']} lines in continuum))",
             force=True,
         )
         plt.legend()
@@ -876,7 +881,7 @@ def test_abscoeff_continuum(
 
 # @pytest.mark.needs_config_file
 # @pytest.mark.needs_db_HITEMP_CO2_DUNHAM
-@pytest.mark.needs_connection
+@pytest.mark.deprecated
 def test_noneq_continuum(plot=False, verbose=2, warnings=True, *args, **kwargs):
     """
     Test calculation with pseudo-continuum under nonequilibrium
@@ -900,11 +905,11 @@ def test_noneq_continuum(plot=False, verbose=2, warnings=True, *args, **kwargs):
         printm(">>> test_noneq_continuum")
 
     sf = SpectrumFactory(
-        wavelength_min=4200,
-        wavelength_max=4500,
+        wavelength_min=4165,
+        wavelength_max=4200,
         cutoff=1e-23,
         molecule="CO2",
-        isotope="1,2",
+        isotope="1",
         truncation=5,
         neighbour_lines=10,
         path_length=0.1,
@@ -921,25 +926,21 @@ def test_noneq_continuum(plot=False, verbose=2, warnings=True, *args, **kwargs):
             "HighTemperatureWarning": "ignore",
         }
     )
-    sf.fetch_databank(
-        "hitran", load_columns="noneq"
+    sf.load_databank(
+        "HITRAN-CO2-TEST"
     )  # uses HITRAN: not really valid at this temperature, but runs on all machines without install
     sf._export_continuum = True  # activate it
 
     # Calculate one without pseudo-continuum
     sf.params.pseudo_continuum_threshold = 0
     s1 = sf.non_eq_spectrum(Tvib=2000, Trot=1000)
-    s1.name = "All lines resolved ({0}) ({1:.1f}s)".format(
-        s1.conditions["lines_calculated"], s1.conditions["calculation_time"]
-    )
+    s1.name = f"All lines resolved ({s1.conditions['lines_calculated']}) ({s1.conditions['calculation_time']:.1f}s)"
     assert s1.conditions["pseudo_continuum_threshold"] == 0
 
     # Calculate one with pseudo-continuum
     sf.params.pseudo_continuum_threshold = 0.05
     s2 = sf.non_eq_spectrum(Tvib=2000, Trot=1000)
-    s2.name = "Semi-continuum + {0} lines ({1:.1f}s)".format(
-        s2.conditions["lines_calculated"], s2.conditions["calculation_time"]
-    )
+    s2.name = f"Semi-continuum + {s2.conditions['lines_calculated']} lines ({s2.conditions['calculation_time']:.1f}s)"
     assert s2.conditions["pseudo_continuum_threshold"] == 0.05
     assert "abscoeff_continuum" in s2.get_vars()
     assert "emisscoeff_continuum" in s2.get_vars()
@@ -961,9 +962,7 @@ def test_noneq_continuum(plot=False, verbose=2, warnings=True, *args, **kwargs):
         s2.plot(
             "emisscoeff_continuum",
             nfig="same",
-            label="Pseudo-continuum (aggreg. {0:g} lines)".format(
-                s2.conditions["lines_in_continuum"]
-            ),
+            label=f"Pseudo-continuum (aggreg. {s2.conditions['lines_in_continuum']:g} lines)",
             force=True,
         )
 
@@ -1002,7 +1001,7 @@ def test_broadening_chunksize_eq(verbose=True, plot=False, *args, **kwargs):
         wstep=0.001,
         verbose=True,
     )
-    sf.fetch_databank("hitemp")
+    sf.fetch_databank("hitran")
     # sf.params.broadening_method = "convolve"
     Tgas = 2000
 
@@ -1030,14 +1029,130 @@ def test_broadening_chunksize_eq(verbose=True, plot=False, *args, **kwargs):
         res = get_residual(s_no_chunk, s_chunk, "abscoeff")
         assert res < 1e-6
         print(
-            "Res for chunksize = {0}, optimization = {1} : {2}".format(
-                sf.misc.chunksize, optimization, res
-            )
+            f"Res for chunksize = {sf.misc.chunksize}, optimization = {optimization} : {res}"
         )
         if plot:
             plot_diff(
                 s_chunk, s_no_chunk, "abscoeff", title=f"Optimization: {optimization}"
             )
+
+
+# @pytest.mark.fast #not fast due to connection, Nicolas Minesi 08/04/2024
+def test_non_air_diluent(verbose=True, plot=False, *args, **kwargs):
+    """Test collisional broadening by other species than air and self (resonant)
+
+    Here, broadening by CO2 yields larger Lorentzian HWHM than air. We check that.
+
+    Introduced in https://github.com/radis/radis/pull/495
+    """
+
+    sf = SpectrumFactory(
+        wavelength_min=4200,
+        wavelength_max=4500,
+        cutoff=1e-23,
+        molecule="CO",
+        isotope="1,2",
+        truncation=5,
+        neighbour_lines=10,
+        path_length=0.1,
+        mole_fraction=0.1,
+        medium="vacuum",
+        optimization=None,
+        verbose=verbose,
+    )
+    sf.warnings.update(
+        {
+            # "MissingSelfBroadeningWarning": "ignore",
+            "NegativeEnergiesWarning": "ignore",
+            "LinestrengthCutoffWarning": "ignore",
+            "HighTemperatureWarning": "ignore",
+            "AccuracyWarning": "ignore",
+            "PerformanceWarning": "ignore",
+        }
+    )
+    sf.fetch_databank(
+        "hitran",
+        load_columns=["diluent", "equilibrium"],
+        extra_params="all",
+        db_use_cached="regen",  # required to download extra broadening parameters
+    )
+    # set default behavior of missing custom broadening to be an error: ###Depreciated since radis=0.15
+    # sf.warnings["MissingDiluentBroadeningWarning"] = "error"
+    # sf.warnings["MissingDiluentBroadeningTdepWarning"] = "error"
+
+    # (1) Calculating spectrum for different diluents
+    sf.eq_spectrum(Tgas=2000)
+    wl1 = sf.df1["hwhm_lorentz"]
+    assert sf._diluent == {"air": 0.9}
+
+    sf.eq_spectrum(Tgas=2000, diluent={"CO2": 0.4, "air": 0.5})
+    wl2 = sf.df1["hwhm_lorentz"]
+    assert sf._diluent == {"CO2": 0.4, "air": 0.5}
+
+    sf.eq_spectrum(Tgas=2000, diluent="CO2")
+    wl3 = sf.df1["hwhm_lorentz"]
+    assert sf._diluent == {"CO2": 0.9}
+
+    # Assert that broadening by CO2 increased the broadening width :
+    assert (wl1 < wl2).all() and (wl2 < wl3).all()
+
+    # (2) Now, ensures that asking broadening by some species not in database raises
+    # an error
+    with pytest.raises(ValueError):
+        sf.eq_spectrum(Tgas=2000, diluent="X")  # "X" is not a real molecule
+
+
+# @pytest.mark.fast #not fast due to connection, Nicolas Minesi 08/04/2024
+def test_diluents_molefraction(verbose=True, plot=False, *args, **kwargs):
+    """
+    Assert an error is raised when Molefraction (molecule + diluent) < 1 or > 1
+    Assert calculations run when Molefraction (molecule + diluent) == 1
+    """
+    from radis.misc.warning import MoleFractionError
+
+    sf = SpectrumFactory(
+        wavelength_min=4200,
+        wavelength_max=4500,
+        cutoff=1e-23,
+        molecule="CO",
+        isotope="1,2",
+        truncation=5,
+        neighbour_lines=10,
+        path_length=0.1,
+        mole_fraction=0.1,
+        medium="vacuum",
+        optimization=None,
+        verbose=verbose,
+        diluent={"CO2": 0.4, "air": 0.2},
+    )
+    sf.fetch_databank(
+        "hitran",
+        load_columns=["diluent", "equilibrium"],
+        extra_params="all",
+        db_use_cached="regen",  # required to download extra broadening parameters
+    )
+    # set default behavior of missing custom broadening to be an error:
+    sf.warnings["MissingDiluentBroadeningWarning"] = "error"
+    sf.warnings["MissingDiluentBroadeningTdepWarning"] = "error"
+
+    # Assert an error is raised when Molefraction (molecule + diluent) < 1
+    with pytest.raises(MoleFractionError) as err:
+        sf.eq_spectrum(Tgas=300, mole_fraction=0.3)
+    assert (
+        "of molecule and diluents less than 1. Please set appropriate molefraction value of molecule and diluents"
+        in str(err.value)
+    )
+
+    # Assert an error is raised when Molefraction (molecule + diluent) > 1
+    with pytest.raises(MoleFractionError) as err:
+        sf.eq_spectrum(Tgas=300, mole_fraction=0.6)
+    assert (
+        "of molecule and diluents greater than 1. Please set appropriate molefraction value of molecule and diluents."
+        in str(err.value)
+    )
+
+    # Molefraction (molecule + diluent) == 1
+    sf.eq_spectrum(Tgas=300, mole_fraction=0.4)
 
 
 def _run_testcases(plot=False, verbose=True, *args, **kwargs):
@@ -1061,9 +1176,12 @@ def _run_testcases(plot=False, verbose=True, *args, **kwargs):
     test_abscoeff_continuum(plot=plot, verbose=verbose, *args, **kwargs)
     test_noneq_continuum(plot=plot, verbose=verbose, *args, **kwargs)
 
-    return True
+    # Test diluent broadening
+    test_non_air_diluent(verbose=verbose, plot=plot, *args, **kwargs)
+    test_diluents_molefraction(verbose=verbose, plot=plot, *args, **kwargs)
 
 
 if __name__ == "__main__":
-    printm("test_broadening: ", _run_testcases(plot=True, verbose=True, debug=False))
-    printm("Testing broadening:", pytest.main(["test_broadening.py", "--pdb"]))
+    test_broadening_methods_different_conditions()
+    # printm("test_broadening: ", _run_testcases(plot=True, verbose=True, debug=False))
+    # printm("Testing broadening:", pytest.main(["test_broadening.py", "--pdb"]))

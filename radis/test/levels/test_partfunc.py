@@ -16,12 +16,12 @@ Run only fast tests (i.e: tests that a 'fast' label)::
     pytest -m fast
 
 
--------------------------------------------------------------------------------
+
 
 """
 
 import os
-from os.path import basename, exists, getmtime
+from os.path import basename, exists, getmtime, join
 
 import numpy as np
 import pytest
@@ -29,17 +29,52 @@ from numpy import exp
 
 from radis import SpectrumFactory
 from radis.db.molecules import Molecules
-from radis.levels.partfunc import PartFunc_Dunham, PartFuncTIPS
+from radis.levels.partfunc import PartFunc_Dunham, PartFuncBarklem, PartFuncTIPS
 from radis.levels.partfunc_cdsd import PartFuncCO2_CDSDcalc, PartFuncCO2_CDSDtab
 from radis.misc.printer import printm
 from radis.misc.warning import DeprecatedFileWarning
 from radis.phys.constants import hc_k
-from radis.test.utils import getTestFile, setup_test_line_databases
+from radis.test.utils import (
+    define_Evib_as_sum_of_Evibi,
+    discard_lines_with_na_levels,
+    getTestFile,
+    setup_test_line_databases,
+)
 
 fig_prefix = basename(__file__) + ": "
 
 
+from radis.misc.utils import NotInstalled, not_installed_vaex_args
+
+try:
+    import vaex
+except ImportError:
+    vaex = NotInstalled(*not_installed_vaex_args)
+
 # %% Test
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("molecule,expected_modes", [("CO", 1), ("CO2", 3)])
+def test_dunham_vibrational_modes_with_new_hitran_classes(
+    molecule, expected_modes, tmp_path, monkeypatch
+):
+    cachefile = tmp_path / "levels.h5"
+    monkeypatch.setattr(
+        "radis.levels.partfunc._get_cachefile_name", lambda state: str(cachefile)
+    )
+    state = Molecules[molecule][1]["X"]
+    kwargs = dict(vmax=2, Jmax=3, verbose=False)
+    if molecule == "CO":
+        kwargs["vmax_morse"] = 2
+
+    generated = PartFunc_Dunham(state, use_cached=True, **kwargs)
+    cached = PartFunc_Dunham(state, use_cached="force", **kwargs)
+
+    assert generated.nb_vib_modes == cached.nb_vib_modes == expected_modes
+    assert len(generated.df) > 0
+    assert np.isclose(generated.at(300), cached.at(300))
+
 
 # never add @pytest.mark.fast so we don't delete cached files for 'fast' tests
 def test_delete_all_cached_energies(verbose=True, warnings=True, *args, **kwargs):
@@ -53,13 +88,7 @@ def test_delete_all_cached_energies(verbose=True, warnings=True, *args, **kwargs
                 cachefile = energies.cachefile
                 if exists(cachefile):
                     os.remove(cachefile)
-                    print(
-                        (
-                            "Cleaned cached energies for {0}".format(
-                                ElecState.get_fullname()
-                            )
-                        )
-                    )
+                    print((f"Cleaned cached energies for {ElecState.get_fullname()}"))
 
 
 @pytest.mark.fast
@@ -128,7 +157,6 @@ def test_cache_file_generation_and_update(verbose=True, *args, **kwargs):
 
 
 @pytest.mark.needs_config_file
-@pytest.mark.fast
 @pytest.mark.needs_db_CDSD_HITEMP_PC
 def test_CDSD_calc_vs_tab(verbose=True, warnings=True, *args, **kwargs):
     """Test 1: compare calculated PartFunc to the tabulated one"""
@@ -159,8 +187,6 @@ def test_CDSD_calc_vs_tab(verbose=True, warnings=True, *args, **kwargs):
     if verbose:
         printm("Tested CDSD Q_calc vs Q_tab give same output: OK")
 
-    return True
-
 
 @pytest.mark.needs_config_file
 @pytest.mark.fast
@@ -169,6 +195,8 @@ def test_reduced_CDSD_calc_vs_tab(verbose=True, warnings=True, *args, **kwargs):
 
     Version where we use the reduced set of CO2 levels (< 3000 cm-1)"""
     from radis.misc.config import getDatabankEntries
+
+    setup_test_line_databases()  # needed for "HITEMP-CO2-HAMIL-TEST"
 
     iso = 1
     database = "HITEMP-CO2-HAMIL-TEST"
@@ -201,7 +229,7 @@ def test_reduced_CDSD_calc_vs_tab(verbose=True, warnings=True, *args, **kwargs):
         printm("Tested CDSD Q_calc vs Q_tab give same output: OK")
 
 
-@pytest.mark.fast
+# @pytest.mark.fast #not fast, Nicolas Minesi 08/04/2024
 def test_calculatedQ_match_HAPI_CO(
     vmax=11, jmax=300, plot=False, verbose=True, *args, **kwargs
 ):
@@ -243,8 +271,7 @@ def test_calculatedQ_match_HAPI_CO(
         plt.xlabel("Temperature (K)")
         plt.ylabel("Partition function")
         plt.title(
-            "Ab-initio partition function calculations\n"
-            + "(vmax:{0},jmax:{1})".format(vmax, jmax)
+            "Ab-initio partition function calculations\n" + f"(vmax:{vmax},jmax:{jmax})"
         )
         plt.tight_layout()
 
@@ -254,10 +281,8 @@ def test_calculatedQ_match_HAPI_CO(
     if verbose:
         printm("Tested Q_CO ab_initio (Dunham) matches HAPI for 300 - 3000 K: OK")
 
-    return True
 
-
-@pytest.mark.fast
+# @pytest.mark.fast #not fast, Nicolas Minesi 08/04/2024
 def test_calculatedQ_match_HAPI(plot=False, verbose=True, *args, **kwargs):
     """Tested that Q ab_initio (Dunham) match HAPI for different molecules
     and isotopes"""
@@ -295,9 +320,7 @@ def test_calculatedQ_match_HAPI(plot=False, verbose=True, *args, **kwargs):
 
         if verbose:
             print(
-                "Q({0},iso={1},{2}K)\tRADIS: {3:.2f}\tHAPI={4:.2f}".format(
-                    molecule, iso, T, Q_radis, Q_hapi
-                )
+                f"Q({molecule},iso={iso},{T}K)\tRADIS: {Q_radis:.2f}\tHAPI={Q_hapi:.2f}"
             )
 
         try:
@@ -305,19 +328,16 @@ def test_calculatedQ_match_HAPI(plot=False, verbose=True, *args, **kwargs):
             assert np.isclose(Q_radis, Q_hapi, atol=atol)
         except AssertionError:
             raise AssertionError(
-                "Partition function for {0}, iso={1} ".format(molecule, iso)
-                + "at {0}K doesnt match in RADIS ".format(T)
-                + "({0:.4f}) and HAPI ({1:.4f})".format(Q_radis, Q_hapi)
+                f"Partition function for {molecule}, iso={iso} "
+                + f"at {T}K doesnt match in RADIS "
+                + f"({Q_radis:.4f}) and HAPI ({Q_hapi:.4f})"
             )
 
     if verbose:
         printm("Tested Q ab_initio (Dunham) matches HAPI: OK")
 
-    return True
-
 
 @pytest.mark.needs_config_file
-@pytest.mark.fast
 @pytest.mark.needs_db_CDSD_HITEMP_PC
 def test_CDSD_calc_vs_ref(warnings=True, verbose=True, *args, **kwargs):
     """Test partition functions calculated with CDSD energy levels against
@@ -349,7 +369,86 @@ def test_CDSD_calc_vs_ref(warnings=True, verbose=True, *args, **kwargs):
         printm("Tested Q_CDSD values are correct : OK")
 
 
-@pytest.mark.fast
+def test_partfuncbarklem():
+    species = "Ca_I"
+    kurucz_data = PartFuncBarklem(species)
+
+    temperatures = np.array(
+        [
+            1e-05,
+            1e-04,
+            1e-03,
+            1e-02,
+            1e-01,
+            1.5e-01,
+            2e-01,
+            3e-01,
+            5e-01,
+            7e-01,
+            1.0,
+            1.3,
+            1.7,
+            2.0,
+            3.0,
+            5.0,
+            7.0,
+            10.0,
+            15.0,
+            20.0,
+            30.0,
+            50.0,
+            70.0,
+            100.0,
+            130.0,
+            170.0,
+            200.0,
+            250.0,
+            300.0,
+            500.0,
+            700.0,
+            1e03,
+            1.5e03,
+            2e03,
+            3e03,
+            4e03,
+            5e03,
+            6e03,
+            7e03,
+            8e03,
+            9e03,
+            1e04,
+        ]
+    )
+    pf_values = np.array(
+        [1.0] * 33
+        + [
+            1.00016,
+            1.00701,
+            1.04991,
+            1.17173,
+            1.41809,
+            1.85725,
+            2.60365,
+            3.81954,
+            5.69578,
+        ]
+    )
+
+    for T, expected_pf in zip(temperatures, pf_values):
+        assert np.isclose(
+            kurucz_data._at(T), expected_pf, atol=1e-4
+        ), f"Failed at T={T}"
+
+    T_test = 3000  # Temperature at which to test interpolation
+
+    # Compute expected partition function value using np.interp directly on the original data
+    expected_pf = np.interp(T_test, temperatures, pf_values)
+
+    assert np.isclose(
+        kurucz_data._at(T_test), expected_pf, atol=1e-4
+    ), f"Interpolation failed at T={T_test}"
+
+
 def test_reduced_CDSD_calc_noneq(verbose=True, warnings=True, *args, **kwargs):
     """Compare calculated partition function at equilibrium and nonequilibrium
     using the CDSD-format
@@ -441,8 +540,6 @@ def test_recompute_Q_from_QvibQrot_Dunham_Evib3_Evib12Erot(
     if verbose:
         printm("Tested Q vs recomputed from (Qvib, Qrot) are the same: OK")
 
-    return True
-
 
 # @pytest.mark.fast   # (very fast only once the cached database has been generated, else decently fast)
 def test_recompute_Q_from_QvibQrot_Dunham_Evib123_Erot(
@@ -490,8 +587,6 @@ def test_recompute_Q_from_QvibQrot_Dunham_Evib123_Erot(
 
     if verbose:
         printm("Tested Q vs recomputed from (Qvib, Qrot) are the same: OK")
-
-    return True
 
 
 # @pytest.mark.needs_config_file
@@ -545,14 +640,13 @@ def test_recompute_Q_from_QvibQrot_Dunham_Evib123_Erot(
 #        if verbose:
 #            printm('Tested Q vs recomputed from (Qvib, Qrot) are the same: OK')
 #
-#        return True
+#
 #
 #    except DatabankNotFound as err:
 #        assert IgnoreMissingDatabase(err, __file__, warnings)
 
 
 @pytest.mark.needs_config_file
-@pytest.mark.fast
 @pytest.mark.needs_db_CDSD_HITEMP
 def test_recompute_Q_from_QvibQrot_CDSD_PC(
     verbose=True, warnings=True, *args, **kwargs
@@ -602,8 +696,6 @@ def test_recompute_Q_from_QvibQrot_CDSD_PC(
     if verbose:
         printm("Tested Q vs recomputed from (Qvib, Qrot) are the same: OK")
 
-    return True
-
 
 # @pytest.mark.fast            # (fast only once the cached database has been generated)
 
@@ -640,9 +732,7 @@ def test_Q_1Tvib_vs_Q_3Tvib(T=1500, verbose=True, warnings=True, *args, **kwargs
 
     assert np.isclose(Q, Q3T)
     if verbose:
-        printm("Tested Q in 1-Tvib vs Q in 3-Tvib modes (T={0:.0f}K): OK".format(T))
-
-    return True
+        printm(f"Tested Q in 1-Tvib vs Q in 3-Tvib modes (T={T:.0f}K): OK")
 
 
 @pytest.mark.fast
@@ -671,15 +761,15 @@ def test_Morse_Potential_effect_CO(
     Q_morse = db.at(T)
 
     if verbose:
-        printm("Morse vs no Morse potential (T={0}K)".format(T))
-        printm("Q_morse: {0:.3f}".format(Q_morse))
-        printm("Q_nomorse: {0:.3f}".format(Q_nomorse))
-        printm("Difference: {0:.4f}%".format(abs(Q_nomorse - Q_morse) / Q_morse * 100))
+        printm(f"Morse vs no Morse potential (T={T}K)")
+        printm(f"Q_morse: {Q_morse:.3f}")
+        printm(f"Q_nomorse: {Q_nomorse:.3f}")
+        printm(f"Difference: {abs(Q_nomorse - Q_morse) / Q_morse * 100:.4f}%")
 
     assert abs(Q_nomorse - Q_morse) / Q_morse < rtol
 
 
-def test_levels_regeneration(verbose=True, warnings=True, *args, **kwargs):
+def test_levels_regeneration(verbose=True, warnings=True, plot=False, *args, **kwargs):
     """Test that we regenerate levels file automatically if manually changed
 
     see https://github.com/radis/radis/issues/90
@@ -688,11 +778,6 @@ def test_levels_regeneration(verbose=True, warnings=True, *args, **kwargs):
 
     # from warnings import catch_warnings, filterwarnings
     def run_example():
-
-        from radis.test.utils import (
-            define_Evib_as_sum_of_Evibi,
-            discard_lines_with_na_levels,
-        )
 
         setup_test_line_databases(
             verbose=True
@@ -728,7 +813,8 @@ def test_levels_regeneration(verbose=True, warnings=True, *args, **kwargs):
             sf.df0.dropna(inplace=True)
 
         s = sf.non_eq_spectrum(300, 300)
-        s.plot()
+        if plot:
+            s.plot()
 
     # run calculation (SpectrumFactory)
     run_example()
@@ -737,9 +823,11 @@ def test_levels_regeneration(verbose=True, warnings=True, *args, **kwargs):
         getTestFile(r"co2_cdsd_hamiltonian_fragment.levels")
     )
     # get the time when .levels.h5 file was last modified
-    cache_last_modification = getmtime(
-        getTestFile(r"co2_cdsd_hamiltonian_fragment.levels.h5")
+
+    cdsd_fragment_path = join(
+        "radis", "test", "files", "co2_cdsd_hamiltonian_fragment.levels"
     )
+    cache_last_modification = getmtime(cdsd_fragment_path)
 
     # change the time when .levels file was last modified
     stinfo = os.stat(getTestFile(r"co2_cdsd_hamiltonian_fragment.levels"))
@@ -759,14 +847,16 @@ def test_levels_regeneration(verbose=True, warnings=True, *args, **kwargs):
     # run calculations once again to see if the .levels.h5 (cache file) is regenerated
     run_example()
 
-    cache_last_modification_again = getmtime(
-        getTestFile(r"co2_cdsd_hamiltonian_fragment.levels.h5")
-    )
+    cache_last_modification_again = getmtime(cdsd_fragment_path)
     assert cache_last_modification_again > cache_last_modification
 
 
+@pytest.mark.skipif(
+    isinstance(vaex, NotInstalled),
+    reason="Vaex not available, just-in-time partition functions are only implemented in Vaex as of Radis 0.15",
+)
 def test_tabulated_partition_functions(
-    verbose=True, plot=True, rtol=1e-2, *args, **kwargs
+    verbose=True, plot=False, rtol=1e-2, *args, **kwargs
 ):
     """Test just-in-time tabulated partition return the same results as
     full summation within 0.5%  (adjust value with ``rtol``)
@@ -794,9 +884,7 @@ def test_tabulated_partition_functions(
         # accuracy_dict[
         if verbose:
             print(
-                "full-sum & TIPS tabulated partition function of CO2 at {0}K close within {1:.2%}".format(
-                    T, accuracy
-                )
+                f"full-sum & TIPS tabulated partition function of CO2 at {T}K close within {accuracy:.2%}"
             )
         assert (
             accuracy < 4 * rtol
@@ -811,9 +899,7 @@ def test_tabulated_partition_functions(
         if verbose:
             accuracy = max(z1, z2) / min(z1, z2) - 1
             print(
-                "full-sum & jit-tabulated partition function of CO2 at {0}K close within {1:.2%}".format(
-                    T, accuracy
-                )
+                f"full-sum & jit-tabulated partition function of CO2 at {T}K close within {accuracy:.2%}"
             )
         assert np.isclose(z1, z2, rtol=rtol)
 
@@ -876,7 +962,11 @@ def test_tabulated_partition_functions(
         plt.legend()
 
 
-def test_parsum_mode_in_factory(verbose=True, plot=True, *args, **kwargs):
+@pytest.mark.skipif(
+    isinstance(vaex, NotInstalled),
+    reason="Vaex not available, just-in-time partition functions are only implemented in Vaex as of Radis 0.15",
+)
+def test_parsum_mode_in_factory(verbose=True, plot=False, *args, **kwargs):
     """Test Partition function modes in SpectrumFactory
 
     using :py:meth:`~radis.spectrum.spectrum.Spectrum.print_perf_profile`
@@ -947,8 +1037,6 @@ def test_parsum_mode_in_factory(verbose=True, plot=True, *args, **kwargs):
     is 2x faster.
 
     """
-    from radis import SpectrumFactory
-
     wmin, wmax = 2284, 2285
     sf = SpectrumFactory(
         wavenum_min=wmin,
@@ -1003,50 +1091,100 @@ def test_parsum_mode_in_factory(verbose=True, plot=True, *args, **kwargs):
 
 def _run_testcases(verbose=True, warnings=True, *args, **kwargs):
 
-    # Test 0: delete all cached energies
-    test_delete_all_cached_energies(verbose=verbose, warnings=warnings)
+    # # Test 0: delete all cached energies
+    # test_delete_all_cached_energies(verbose=verbose, warnings=warnings)
 
-    # Test 1: test cache mechanism
-    test_cache_file_generation_and_update(verbose=verbose, warnings=warnings)
+    # # Test 1: test cache mechanism
+    # test_cache_file_generation_and_update(verbose=verbose, warnings=warnings)
 
-    # Test 2: compare calculated PartFunc for CO to HAPI
-    test_calculatedQ_match_HAPI_CO()
-    # Test 2b: compare for many molecules and isotopes
-    test_calculatedQ_match_HAPI()
+    # # Test 2: compare calculated PartFunc for CO to HAPI
+    # test_calculatedQ_match_HAPI_CO()
+    # # Test 2b: compare for many molecules and isotopes
+    # test_calculatedQ_match_HAPI()
 
-    # Test 3: compare calculated PartFunc to the tabulated one with CDSD
-    # Test 4: compare calculated PartFunc to harcoded references
-    test_CDSD_calc_vs_tab(verbose=verbose, warnings=warnings)
-    test_CDSD_calc_vs_ref(warnings=warnings)
+    # # Test 3: compare calculated PartFunc to the tabulated one with CDSD
+    # # Test 4: compare calculated PartFunc to hardcoded references
+    # test_CDSD_calc_vs_tab(verbose=verbose, warnings=warnings)
+    # test_CDSD_calc_vs_ref(warnings=warnings)
     test_reduced_CDSD_calc_vs_tab(verbose=verbose, warnings=warnings)
-    test_reduced_CDSD_calc_noneq(verbose=verbose, warnings=warnings)
+    # test_reduced_CDSD_calc_noneq(verbose=verbose, warnings=warnings)
 
-    # Test 5a, 5b: recompute Q from QvibQrot
-    test_recompute_Q_from_QvibQrot_Dunham_Evib123_Erot(
-        verbose=verbose, warnings=warnings
-    )
-    test_recompute_Q_from_QvibQrot_Dunham_Evib3_Evib12Erot(
-        verbose=verbose, warnings=warnings
-    )
-    test_recompute_Q_from_QvibQrot_CDSD_PC(verbose=verbose, warnings=warnings)
-    # test_recompute_Q_from_QvibQrot_CDSD_PCN(verbose=verbose, warnings=warnings)  # ignore in released version
+    # # Test 5a, 5b: recompute Q from QvibQrot
+    # test_recompute_Q_from_QvibQrot_Dunham_Evib123_Erot(
+    #     verbose=verbose, warnings=warnings
+    # )
+    # test_recompute_Q_from_QvibQrot_Dunham_Evib3_Evib12Erot(
+    #     verbose=verbose, warnings=warnings
+    # )
+    # test_recompute_Q_from_QvibQrot_CDSD_PC(verbose=verbose, warnings=warnings)
+    # # test_recompute_Q_from_QvibQrot_CDSD_PCN(verbose=verbose, warnings=warnings)  # ignore in released version
 
-    # Test 6:
-    test_Q_1Tvib_vs_Q_3Tvib(verbose=verbose, warnings=warnings)
+    # # Test 6:
+    # test_Q_1Tvib_vs_Q_3Tvib(verbose=verbose, warnings=warnings)
 
-    # Test 7:
-    test_Morse_Potential_effect_CO(verbose=verbose, warnings=warnings)
+    # # Test 7:
+    # test_Morse_Potential_effect_CO(verbose=verbose, warnings=warnings)
 
     # Test 8: Regenerates levels file if it's manually changed
-    test_levels_regeneration(verbose=verbose, warnings=True, *args, **kwargs)
+    # test_levels_regeneration(verbose=verbose, warnings=True, *args, **kwargs)
 
     # Test 9 : tabulation
-    test_tabulated_partition_functions(verbose=verbose, *args, **kwargs)
-    test_parsum_mode_in_factory(verbose=verbose, *args, **kwargs)
+    # test_tabulated_partition_functions(verbose=verbose, *args, **kwargs)
+    # test_parsum_mode_in_factory(verbose=verbose, *args, **kwargs)
 
-    return True
+    # # Test 10:
+    # test_partfuncbarklem()
+
+
+@pytest.mark.fast
+def test_vibrating_rotor_harmonic_anharmonic():
+    """Test EvJah_uncoupled_vibrating_rotor for CO2."""
+    from radis.levels.vibrating_rotor import EvJah_uncoupled_vibrating_rotor
+
+    coeffs = {
+        "we1": 1333.93,
+        "we2": 667.47,
+        "we3": 2349.16,
+        "wexe1": 2.93,
+        "wexe2": -0.38,
+        "wexe3": 12.47,
+        "Be": 0.39022,
+        "De": 1.333e-07,
+        "He": 9e-15,
+    }
+    # Ground state: all energies should be zero
+    result = EvJah_uncoupled_vibrating_rotor(0, 0, 0, 0, 0, coeffs)
+    assert (
+        result[0] == (0.0, 0.0) and result[1] == (0.0, 0.0) and result[2] == (0.0, 0.0)
+    )
+    # Excited v3: G3_h = we3 * v3
+    result = EvJah_uncoupled_vibrating_rotor(0, 0, 0, 1, 0, coeffs)
+    assert result[2][0] == coeffs["we3"]
+    # Non-zero J: rotational energy > 0
+    assert EvJah_uncoupled_vibrating_rotor(0, 0, 0, 0, 10, coeffs)[3] > 0
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    "M, I", [(56, 1), (57, 1), (58, 1), (59, 1), (59, 2), (60, 1), (61, 1), (61, 2)]
+)
+def test_tips_new_hitran_molecules(M, I):
+    """HITRAN molecules 56-61 are only in HAPI's TIPS-2025 tables"""
+    import contextlib
+    import io
+
+    with contextlib.redirect_stdout(io.StringIO()):  # HAPI prints a banner on import
+        hapi = pytest.importorskip("hapi")
+    if not hasattr(hapi, "TIPS_2025_ISOT_HASH"):
+        pytest.skip("this HAPI version has no TIPS-2025 data")
+
+    from radis.db.molparam import MolParams
+    from radis.levels.partfunc import PartFuncTIPS
+
+    Q = PartFuncTIPS(M, I, verbose=False).at(296)
+    assert Q == pytest.approx(MolParams().df.loc[(M, I), "Q_296K"], rel=1e-4)
 
 
 if __name__ == "__main__":
-    # printm("Testing parfunc: {0}".format(_run_testcases()))
+    # printm(f"Testing parfunc: {_run_testcases()}")
     printm("Testing partfunc.py:", pytest.main(["test_partfunc.py", "--pdb"]))

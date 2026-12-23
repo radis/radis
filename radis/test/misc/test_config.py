@@ -5,7 +5,6 @@ Created on Sun Oct 14 15:38:18 2018
 @author: erwan
 """
 
-
 import pytest
 
 from radis.misc.config import get_config, printDatabankList
@@ -28,8 +27,6 @@ def _run_testcases(verbose=True, *args, **kwargs):
 
     test_json_config_file()
     test_databanks()
-
-    return True
 
 
 if __name__ == "__main__":

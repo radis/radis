@@ -12,6 +12,27 @@ import pytest
 from bs4 import BeautifulSoup
 from tqdm import tqdm
 
+from radis.db.classes import (
+    HITRAN_CLASS1,
+    HITRAN_CLASS2,
+    HITRAN_CLASS3,
+    HITRAN_CLASS4,
+    HITRAN_CLASS5,
+    HITRAN_CLASS6,
+    HITRAN_CLASS7,
+    HITRAN_CLASS8,
+    HITRAN_CLASS9,
+    HITRAN_GROUP1,
+    HITRAN_GROUP2,
+    HITRAN_GROUP3,
+    HITRAN_GROUP4,
+    HITRAN_GROUP5,
+    HITRAN_GROUP6,
+    HITRAN_GROUP7,
+    is_atom,
+    trans,
+)
+
 
 def fetch_ExoMol_molecules():
     """Get list of molecules in ExoMol by scrapping the ExoMol page"""
@@ -31,10 +52,12 @@ def fetch_ExoMol_molecules():
         "a", {"class": "list-group-item link-list-group-item molecule_link"}
     )
     molecules = [r.get_attribute_list("href")[0] for r in rows]
+    molecules = [molecule.split("/")[-2] for molecule in molecules]  # 03/07/2024
 
     return molecules
 
 
+@pytest.mark.fast  # this test fails as soon as ExoMol adds a new molecule (often!)
 @pytest.mark.needs_connection
 def test_ExoMol_molecules_list(verbose=True, *args, **kwargs):
     """Test that ExoMol molecule list in RADIS remains up to date"""
@@ -45,10 +68,10 @@ def test_ExoMol_molecules_list(verbose=True, *args, **kwargs):
     molecules = fetch_ExoMol_molecules()
 
     if verbose:
-        print("ExoMol molecules, fetched online ")
+        print("ExoMol molecules, fetched online:")
         print(sorted(molecules))
 
-        print("Comparing Radis hardcoded ExoMol molecules list to the ExoMol website: ")
+        print("Comparing Radis hardcoded ExoMol molecules list to the ExoMol website:")
 
     assert (
         compare_lists(
@@ -59,19 +82,31 @@ def test_ExoMol_molecules_list(verbose=True, *args, **kwargs):
             print_index=True,
         )
         == 1
+    ), (
+        "EXOMOL_MOLECULES is out of date. When adding a molecule to EXOMOL_MOLECULES "
+        "(radis/db/classes.py), also add its parameters to radis/db/molparams_extra.json: "
+        "generate them with generate_molparam_for_non_HITRAN_species(molecules=[...]) "
+        "in this file. test_exomol_molecules_have_molparams checks this offline."
     )
+    print("----")
 
 
-def fetch_ExoMol_isotopes(verbose=True, *args, **kwargs):
-    """Get dictionary of isotope names in ExoMol by scrapping the ExoMol pages"""
+def fetch_ExoMol_isotopes(verbose=True, molecules=None, *args, **kwargs):
+    """Get dictionary of isotope names in ExoMol by scrapping the ExoMol pages
+
+    Parameters
+    ----------
+    molecules: list of str, optional
+        ExoMol molecules to look up. Default ``None``: every molecule on the ExoMol website.
+    """
 
     isotopes_full_names = {}
-    molecules = fetch_ExoMol_molecules()
+    if molecules is None:
+        molecules = fetch_ExoMol_molecules()
 
     if verbose:
         print("Parsing ExoMol molecules", flush=True)
     for molecule in tqdm(molecules, disable=not verbose):
-
         url = f"https://exomol.com/data/molecules/{molecule}"
         try:
             response = urlopen(url).read()
@@ -90,11 +125,8 @@ def fetch_ExoMol_isotopes(verbose=True, *args, **kwargs):
     return isotopes_full_names
 
 
-#%%
-
-
+# %%
 def fetch_HITRAN_molecules():
-
     import re
 
     url = "https://hitran.org/lbl/"
@@ -114,37 +146,43 @@ def fetch_HITRAN_molecules():
     return molecules
 
 
+@pytest.mark.fast
 @pytest.mark.needs_connection
 def test_HITRAN_molecules_list(verbose=True, *args, **kwargs):
     """Test that HITRAN molecule list in RADIS remains up to date"""
 
     from radis.db.classes import HITRAN_MOLECULES
-    from radis.misc.basics import compare_lists
 
     molecules = fetch_HITRAN_molecules()
 
     if verbose:
-        print("HITRAN molecules, fetched online ")
+        print("HITRAN molecules, fetched online:")
         print(molecules)
 
-        print("Comparing Radis hardcoded HITRAN molecules list to the HITRAN website: ")
+        print("Comparing Radis hardcoded HITRAN molecules list to the HITRAN website:")
 
-    assert (
-        compare_lists(
-            HITRAN_MOLECULES,
-            molecules,
-            l1_str="Radis molecules",
-            l2_str="Fetched from HITRAN website",
-            print_index=True,
+    result = 1 if sorted(HITRAN_MOLECULES) == sorted(molecules) else 0
+
+    if result != 1:
+        radis_only = set(HITRAN_MOLECULES) - set(molecules)
+        fetched_only = set(molecules) - set(HITRAN_MOLECULES)
+        if radis_only:
+            print(f"In Radis but not in HITRAN website: {radis_only}")
+        if fetched_only:
+            print(f"In HITRAN website but not in Radis: {fetched_only}")
+        raise AssertionError(
+            "HITRAN molecule lists do not match. When adding a molecule to `trans` "
+            "(radis/db/classes.py), also add its rows to radis/db/molparam.txt and its "
+            "names to isotope_name_dict (radis/db/molparam.py), from "
+            "https://hitran.org/media/molparam.txt"
         )
-        == 1
-    )
+    print("----")
 
 
-#%%
+# %%
 
 
-def generate_molparam_for_non_HITRAN_species():
+def generate_molparam_for_non_HITRAN_species(molecules=None):
     """Simple estimator of molecular parameters when not given in HITRAN.
 
     isotopic abundance  : in a simple approach, we multiply isotopic abundances
@@ -154,20 +192,28 @@ def generate_molparam_for_non_HITRAN_species():
 
     molar mass : we sum the mass of all elements
 
+    Parameters
+    ----------
+    molecules: list of str, optional
+        ExoMol molecules to generate parameters for. Default ``None``: every
+        molecule on the ExoMol website.
 
     Output ``EXTRA_ABUNDANCES_DICT, EXTRA_MOLAR_MASS_DICT, EXTRA_ISOTOPE_FULLNAME_DICT``
-    should be pasted in ``default_radis.json``
+    should be added to ``radis/db/molparams_extra.json`` (keep molecules in sorted
+    order; don't regenerate existing entries)
     """
 
-    #%%
+    # %%
     import numpy as np
 
-    exomol_molecules = fetch_ExoMol_molecules()
+    exomol_molecules = (
+        fetch_ExoMol_molecules() if molecules is None else list(molecules)
+    )
     # hitran_molecules = fetch_HITRAN_molecules()
-    isotopes_full_names = fetch_ExoMol_isotopes()
+    isotopes_full_names = fetch_ExoMol_isotopes(molecules=exomol_molecules)
 
-    #%%
-    from mendeleev import element  # may create ImportError, not added in requirement.
+    # %%
+    import periodictable
 
     Ia_dict = {}
     Mm_dict = {}
@@ -199,36 +245,31 @@ def generate_molparam_for_non_HITRAN_species():
         "K",
         "As",
         "He",
+        "B",
+        "Ge",
+        "La",
+        "Zr",
     ]:
-        el = element(atom)
+        el = getattr(periodictable, atom)
         Ia_dict[atom] = {}
         Mm_dict[atom] = {}
-        for iso in el.isotopes:
-            if iso.abundance is None:
-                Ia_dict[atom][iso.mass_number] = 1e-6  # arbitrary
-            else:
-                Ia_dict[atom][iso.mass_number] = iso.abundance
-            Mm_dict[atom][iso.mass_number] = iso.mass
-    # add missing:
-    Ia_dict["Al"][26] = 1e-6  # arbitrary
-    Mm_dict["Al"][26] = 26.9815385 - 1.006  # doesn't exist by default
-    Mm_dict["H"][3] = 2.0141017781 + 1.006  # 3H  'None' by default
-    Mm_dict["C"][14] = 13.003354835 + 1.006  # 14C
+        for iso in el:
+            # abundances are in %; 0 means no natural abundance: use an arbitrary 1e-6
+            Ia_dict[atom][iso.isotope] = iso.abundance / 100 if iso.abundance else 1e-6
+            Mm_dict[atom][iso.isotope] = iso.mass
 
     import re
 
-    _parse_molecule = re.compile("(\d+)+([A-Z][a-z]?)(\d+)?")
+    _parse_molecule = re.compile(r"(\d+)+([A-Z][a-z]?)(\d+)?")
 
     def get_isotopic_atomic_composition(molecule):
-
         atoms = {}
         for mass_number, atom, number in _parse_molecule.findall(molecule):
             if number == "":
                 number = 1
-            if atom in atoms:
-                atoms[atom][int(mass_number)] = int(number)
-            else:
-                atoms[atom] = {int(mass_number): int(number)}
+            A = int(mass_number)
+            atoms.setdefault(atom, {})
+            atoms[atom][A] = atoms[atom].get(A, 0) + int(number)
         return atoms
 
         # out = dict(_parse_molecule.findall(molecule))
@@ -266,7 +307,7 @@ def generate_molparam_for_non_HITRAN_species():
         )
         return molar_mass
 
-    assert get_molar_mass("12C-16O2") == 43.98982924
+    assert np.isclose(get_molar_mass("12C-16O2"), 43.98982924, rtol=1e-9)
 
     # Test : compare with terrestrial abundance when known:
 
@@ -278,21 +319,17 @@ def generate_molparam_for_non_HITRAN_species():
     for _, r in molpar.df.reset_index().iterrows():
         print(get_molecule(r.id), "-", r.isotope_name_exomol)
         if not r.isotope_name_exomol:
-            raise
-        estimate = estimate_terrestrial_abundance(r.isotope_name_exomol)
-        print(
-            "... Estim: {0:.3e}".format(
-                estimate_terrestrial_abundance(r.isotope_name_exomol)
+            raise ValueError(
+                f"No isotopologue name for HITRAN molecule {r.id}, isotope {r.iso}: add it to isotope_name_dict"
             )
-        )
+        estimate = estimate_terrestrial_abundance(r.isotope_name_exomol)
+        print(f"... Estim: {estimate_terrestrial_abundance(r.isotope_name_exomol):.3e}")
         print(
-            "... Real:  {0:.3e}".format(r.abundance),
-            "         ({0:.2%}% error)".format(
-                abs(estimate - r.abundance) / r.abundance
-            ),
+            f"... Real:  {r.abundance:.3e}",
+            f"         ({abs(estimate - r.abundance) / r.abundance:.2%}% error)",
         )
 
-    #%% Generate dictionary of terrestrial abuneances for all molecules not in HITRAN
+    # %% Generate dictionary of terrestrial abundances for all molecules not in HITRAN
     EXTRA_ABUNDANCES_DICT = {}
     EXTRA_MOLAR_MASS_DICT = {}
     EXTRA_ISOTOPE_FULLNAME_DICT = {}
@@ -306,7 +343,8 @@ def generate_molparam_for_non_HITRAN_species():
                 for isotope_fullname in isotopes_full_names[M]
             ]
         )
-        b_sort_naive = np.argsort(abundances_naive)[::-1]  # most abundant isotope first
+        # most abundant isotope first; ties keep ExoMol's page order
+        b_sort_naive = np.argsort(-abundances_naive, kind="stable")
         abundances_naive = abundances_naive[b_sort_naive]
         molar_mass = [
             get_molar_mass(isotope_fullname)
@@ -326,10 +364,10 @@ def generate_molparam_for_non_HITRAN_species():
                     "... ",
                     isotope_fullname,
                     "\t",
-                    "ok"
-                    if sorted_equally
-                    else "⚠️ DIFFERENT ({0})".format(
-                        molpar.get(M, i + 1, key="isotope_name_exomol")
+                    (
+                        "ok"
+                        if sorted_equally
+                        else f"⚠️ DIFFERENT ({molpar.get(M, i + 1, key='isotope_name_exomol')})"
                     ),
                 )
             except (KeyError, NotImplementedError):
@@ -356,9 +394,58 @@ def generate_molparam_for_non_HITRAN_species():
     return EXTRA_ABUNDANCES_DICT, EXTRA_MOLAR_MASS_DICT, EXTRA_ISOTOPE_FULLNAME_DICT
 
 
-#%%
+@pytest.mark.fast
+def test_HITRAN_molecules_have_group_and_class(verbose=True, *args, **kwargs):
+    """Check that every HITRAN molecule (excluding atoms) belongs to at least
+    one HITRAN_GROUP (local quanta) and one HITRAN_CLASS (global quanta), so
+    that local/global quanta can be parsed for nonequilibrium calculations.
+    """
+
+    all_groups = set(
+        HITRAN_GROUP1
+        + HITRAN_GROUP2
+        + HITRAN_GROUP3
+        + HITRAN_GROUP4
+        + HITRAN_GROUP5
+        + HITRAN_GROUP6
+        + HITRAN_GROUP7
+    )
+
+    all_classes = set(
+        HITRAN_CLASS1
+        + HITRAN_CLASS2
+        + HITRAN_CLASS3
+        + HITRAN_CLASS4
+        + HITRAN_CLASS5
+        + HITRAN_CLASS6
+        + HITRAN_CLASS7
+        + HITRAN_CLASS8
+        + HITRAN_CLASS9
+    )
+
+    # All HITRAN molecules, minus atomic species (e.g. 'O')
+    molecules = [mol for mol in trans.values() if not is_atom(mol)]
+
+    missing_groups = sorted(set(mol for mol in molecules if mol not in all_groups))
+    missing_classes = sorted(set(mol for mol in molecules if mol not in all_classes))
+
+    assert (
+        not missing_groups
+    ), "Molecules missing from any HITRAN_GROUP: {missing_groups}"
+    assert (
+        not missing_classes
+    ), "Molecules missing from any HITRAN_CLASS: {missing_classes}"
+
+    if verbose:
+        print(
+            f"All {len(molecules)} HITRAN molecules (excluding atoms) are "
+            "assigned to a HITRAN_GROUP and a HITRAN_CLASS"
+        )
+
+
+# %%
 
 if __name__ == "__main__":
-
-    test_ExoMol_molecules_list()
-    test_HITRAN_molecules_list()
+    # test_ExoMol_molecules_list()
+    # test_HITRAN_molecules_list()
+    test_HITRAN_molecules_have_group_and_class(verbose=True)

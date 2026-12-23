@@ -24,7 +24,7 @@ from radis.phys.convert import nm2cm
 from radis.test.utils import setup_test_line_databases
 
 
-@pytest.mark.fast
+# @pytest.mark.fast not fast due to connection
 @pytest.mark.needs_connection  # ignored by pytest with argument -m "not needs_http_connection"
 def test_line_broadening(rtol=1e-3, verbose=True, plot=False, *args, **kwargs):
     r"""
@@ -116,9 +116,8 @@ def test_line_broadening(rtol=1e-3, verbose=True, plot=False, *args, **kwargs):
                 name="HAPI",
             )
 
-        except:
+        except Exception:
             raise
-
         finally:
             if clean_after_run:
                 shutil.rmtree(HAPIdb)
@@ -167,7 +166,7 @@ def test_line_broadening(rtol=1e-3, verbose=True, plot=False, *args, **kwargs):
     if plot or save:
         from radis import plot_diff
 
-        #        title = '{0} bar, {1} K, {2} cm'.format(p, T, L)  if save else None
+        #        title = f'{p} bar, {T} K, {L} cm' if save else None
         fig, [ax0, ax1] = plot_diff(
             s, s_hapi, var="transmittance_noslit", method="ratio", show=plot
         )
@@ -199,13 +198,9 @@ def test_line_broadening(rtol=1e-3, verbose=True, plot=False, *args, **kwargs):
     b = diff < rtol
 
     if verbose:
-        printm(
-            "Integral difference ({0:.2f}%) < {1:.2f}%: {2}".format(
-                diff * 100, rtol * 100, b
-            )
-        )
+        printm(f"Integral difference ({diff * 100:.2f}%) < {rtol * 100:.2f}%: {b}")
 
-    return b
+    assert b
 
 
 if __name__ == "__main__":

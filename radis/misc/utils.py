@@ -3,25 +3,23 @@
 
 @author: Erwan
 
--------------------------------------------------------------------------------
+
 
 
 """
 
-
 import importlib
 import inspect
 import os
-import sys
 from fnmatch import translate
-from os.path import basename, dirname, join
+from pathlib import Path
 from re import IGNORECASE, compile
 
 
 def getProjectRoot():
     """Return the full path of the project root."""
 
-    return dirname(dirname(__file__))
+    return str(Path(__file__).parent.parent)
 
 
 def import_from_module(module, name):
@@ -74,7 +72,7 @@ class Chdir:
 
 class Default:
     """Contains a value. Used to know whether a function argument equal to its
-    default value was explicitely given by the user or not. This allows to
+    default value was explicitly given by the user or not. This allows to
     prevent user errors.
 
     Examples
@@ -92,7 +90,7 @@ class Default:
     """
 
     def __repr__(self):
-        return "{}".format(self.value)
+        return f"{self.value}"
 
     def __init__(self, value):
         self.value = value
@@ -104,15 +102,9 @@ def getarglist(function):
     See https://stackoverflow.com/a/41188411/5622825
     """
 
-    if sys.version_info[0] == 2:
-        from inspect import getargspec
+    from inspect import signature
 
-        return getargspec(function).args
-
-    else:
-        from inspect import signature
-
-        return list(signature(function).parameters)
+    return list(signature(function).parameters)
 
 
 def get_default_arg(func, arg):
@@ -123,9 +115,9 @@ def get_default_arg(func, arg):
     signature = inspect.signature(func)
     items = dict(signature.parameters.items())
     if not arg in items:
-        raise ValueError("Function {0} has no argument `{1}`".format(func, arg))
+        raise ValueError(f"Function {func} has no argument `{arg}`")
     elif items[arg].default is inspect.Parameter.empty:
-        raise ValueError("No default value for argument `{0}` in {1}".format(arg, func))
+        raise ValueError(f"No default value for argument `{arg}` in {func}")
     else:
         return items[arg].default
 
@@ -146,7 +138,7 @@ class DatabankNotFound(FileNotFoundError):
 
 
 class NotInstalled(object):
-    """A class to deal with optional packages Will raise an error only if the
+    """A class to deal with optional packages. Will raise an error only if the
     package is used (but not if imported only)
 
     Examples
@@ -166,32 +158,46 @@ class NotInstalled(object):
 
     def __getattr__(self, item):
         raise ImportError(
-            "The {0} package is required to use this "
-            "feature. {1}".format(self.__name, self.__info)
+            f"The {self.__name} package is required to use this "
+            f"feature. {self.__info}"
         )
 
     def __call__(self, *args, **kwargs):
         raise ImportError(
-            "The {0} package is required to use this "
-            "feature. {1}".format(self.__name, self.__info)
+            f"The {self.__name} package is required to use this "
+            f"feature. {self.__info}"
         )
+
+
+not_installed_vaex_args = (
+    "vaex",
+    "You must install Vaex to use these features. Vaex is a fast, "
+    + "memory-mapped DataFrame library. RADIS installs it automatically on Python < 3.15. "
+    + "If Vaex is not available, use Pytables (slower) as an alternative in your Radis.json config file. To use Pytables, set "
+    + '"MEMORY_MAPPING_ENGINE": "pytables" and "DATAFRAME_ENGINE": "pandas"',
+)
+not_installed_nvidia_args = (
+    "nvidia-cufft",
+    "Nvidia was not installed on your computer. `nvidia-cufft` is"
+    + "not available on Mac OS. ALternative solutions are being developped "
+    + "with Vulkan, see https://github.com/radis/radis/pull/624. (latest update Oct. 2024). ",
+)
 
 
 def get_files_from_regex(path):
     """Returns a list of absolute paths of all the files whose names match the
     input regular expression."""
-    directory_name = dirname(path)
-    if directory_name == "":
-        directory_name = "."
-    regex = basename(path)
+    path = Path(path)
+    directory_name = path.parent
+    regex = path.name
 
     file_names = []
 
     pattern = compile(translate(regex), IGNORECASE)
 
-    for file in os.listdir(directory_name):
-        if pattern.fullmatch(file):
-            file_names.append(join(directory_name, file))
+    for file in directory_name.iterdir():
+        if pattern.fullmatch(file.name):
+            file_names.append(str(directory_name / file.name))
 
     return file_names
 

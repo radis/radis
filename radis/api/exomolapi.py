@@ -3,73 +3,103 @@
    * MdbExomol is the MDB for ExoMol
 
 Initial code borrowed from the `Exojax <https://github.com/HajimeKawahara/exojax>`__
-code (which you should also have a look at !), by @HajimeKawahara, under MIT License.
+code (which you should also have a look at!), by @HajimeKawahara, under MIT License.
 
 """
+
 import os
 import pathlib
+import urllib.request
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from radis.api.dbmanager import DatabaseManager
+from radis.api.dbmanager import DatabaseManager, get_auto_MEMORY_MAPPING_ENGINE
 from radis.db.classes import EXOMOL_MOLECULES, EXOMOL_ONLY_ISOTOPES_NAMES
+from radis.misc.database_progress import DatabaseProgressPrinter
 
-EXOMOL_URL = "http://www.exomol.com/db/"
+EXOMOL_URL = "https://www.exomol.com/db/"
 
 import bz2
 import re
 from urllib.request import HTTPError, urlopen
 
 import pandas as pd
-from bs4 import BeautifulSoup
 
 from radis.api.hdf5 import vaexsafe_colname
-from radis.misc.warning import InconsistentDatabaseError
+
+# Allowed difference (cm-1) between the .trans wavenumber column and the
+# states-file energy difference before warning. Both are written to 1e-6 cm-1.
+NU_LINES_TOLERANCE = 1e-4
+
+# Cache metadata marking .trans caches whose nu_lines come from the states file
+# (E_upper - E_lower). Caches without it may hold the .trans wavenumbers.
+NU_LINES_SOURCE_METADATA = {"nu_lines_source": "states"}
 
 
-def e2s(molname_exact):
-    """convert the exact molname (used in ExoMol) to the simple molname
+def cache_has_states_nu_lines(mgr, cache_file):
+    """True if the .trans cache ``cache_file`` was written with line positions
+    from the states file (see :py:data:`NU_LINES_SOURCE_METADATA`).
+
+    Engines without cache metadata (e.g. feather) are always trusted."""
+    if mgr.engine not in ("pytables", "vaex"):
+        return True
+    metadata = mgr.read_metadata(cache_file)
+    return all(metadata.get(k) == v for k, v in NU_LINES_SOURCE_METADATA.items())
+
+
+def exact_molname_exomol_to_simple_molname(exact_exomol_molecule_name):
+    """convert the exact molname (used in ExoMol) to the simple molname.
 
     Args:
-       molname_exact: the exact molname
+        exact_exomol_molecule_name: the exact exomol molecule name
 
     Returns:
-       simple molname
+        simple molname
 
-    Examples::
-
-       >>> print(e2s("12C-1H4"))
-       >>> CH4
-       >>> print(e2s("23Na-16O-1H"))
-       >>> NaOH
-       >>> print(e2s("HeH_p"))
-       >>> HeH_p
-       >>> print(e2s("trans-31P2-1H-2H")) #not working
-       >>> Warning: Exact molname  trans-31P2-1H-2H cannot be converted to simple molname
-       >>> trans-31P2-1H-2H
-
+    Examples:
+        >>> print(exact_molname_exomol_to_simple_molname("12C-1H4"))
+        >>> CH4
+        >>> print(exact_molname_exomol_to_simple_molname("23Na-16O-1H"))
+        >>> NaOH
+        >>> print(exact_molname_exomol_to_simple_molname("HeH_p"))
+        >>> HeH_p
+        >>> print(exact_molname_exomol_to_simple_molname("trans-31P2-1H-2H")) #not working
+        >>> Warning: Exact molname  trans-31P2-1H-2H cannot be converted to simple molname
+        >>> trans-31P2-1H-2H
+        >>> print(exact_molname_exomol_to_simple_molname("1H-2H-16O"))
+        >>> H2O
     """
 
     try:
-        t = molname_exact.split("-")
-        molname_simple = ""
-        for ele in t:
-            alp = "".join(re.findall(r"\D", ele))
-            num0 = re.split("[A-Z]", ele)[1]
-            if num0.isdigit():
-                num = num0
-            else:
-                num = ""
-            molname_simple = molname_simple + alp + num
+        molname_simple = _molname_simple_no_exception(exact_exomol_molecule_name)
         return molname_simple
-    except:
+    except Exception:
         print(
             "Warning: Exact molname ",
-            molname_exact,
+            exact_exomol_molecule_name,
             "cannot be converted to simple molname",
         )
-        return molname_exact
+        return exact_exomol_molecule_name
+
+
+def _molname_simple_no_exception(exact_exomol_molecule_name):
+    t = exact_exomol_molecule_name.split("-")
+    molname_simple = ""
+    for ele in t:
+        alp = "".join(re.findall(r"\D", ele))
+        num0 = re.split("[A-Z]", ele)[1]
+        if num0.isdigit():
+            num = num0
+        else:
+            num = ""
+        molname_simple = molname_simple + alp + num
+
+    # ExoJAX Issue #528
+    if molname_simple == "HHO":
+        molname_simple = "H2O"
+    return molname_simple
 
 
 def read_def(deff):
@@ -95,7 +125,7 @@ def read_def(deff):
         tag for wavelength ranges.
 
     Note:
-       For some molecules, ExoMol provides multiple trans files. numinf and numtag are the ranges and identifiers for the multiple trans files.
+        For some molecules, ExoMol provides multiple trans files. numinf and numtag are the ranges and identifiers for the multiple trans files.
 
     """
 
@@ -106,6 +136,7 @@ def read_def(deff):
     ntransf = 1
     maxnu = 0.0
     quantum_labels = []
+    unc = False
     for i, com in enumerate(dat["COMMENT"]):
         if "Default value of Lorentzian half-width" in com:
             alpha_ref = float(dat["VAL"][i])
@@ -125,62 +156,22 @@ def read_def(deff):
             lande = int(dat["VAL"][i]) == 1
         elif "Quantum label" in com:
             quantum_labels.append(dat["VAL"][i].strip(" "))
+        elif "Uncertainty availability" in com:
+            unc = int(dat["VAL"][i]) == 1
 
     # SOME DEF FILES CONTAINS ERRORS. THESE ARE THE EXCEPTIONS
-    if deff.stem == "12C-16O2__UCL-4000":
-        ntransf = 20
-    if deff.stem == "1H3-16O_p__eXeL":
-        # fixes https://github.com/radis/radis/pull/531
-        ntransf = 100
-    if deff.stem == "14N-1H3__CoYuTe":
-        maxnu = 20000.0
-    if deff.stem == "12C2-1H2__aCeTY":
-        if molmass == 12.0:
-            molmass = 26.0
-            print(
-                f"Known error in ExoMol def file, molmass corrected from 12.0 to {molmass}"
-            )
-        if quantum_labels == [
-            "totalSym",
-            "v1",
-            "v2",
-            "v3",
-            "v4",
-            "v5",
-            "v5",
-            "v7",
-            "vibSym",
-            "K",
-            "rotSym",
-        ]:
-            quantum_labels = [
-                "totalSym",
-                "v1",
-                "v2",
-                "v3",
-                "v4",
-                "v5",
-                "v6",
-                "v7",
-                "vibSym",
-                "K",
-                "rotSym",
-            ]
-            print(
-                f"Known error in ExoMol def file, quantum_labels corrected from '['totalSym', 'v1', 'v2', 'v3', 'v4', 'v5', 'v5', 'v7', 'vibSym', 'K', 'rotSym']' to {quantum_labels}"
-            )
+    if deff.stem == "1H-35Cl__HITRAN-HCl":
+        quantum_labels = ["v"]
+        # See https://github.com/HajimeKawahara/exojax/issues/330
+    if deff.stem in ("16O-1H__MoLLIST", "16O-1H__MoLLIST-OH"):
+        quantum_labels = ["e/f", "v", "F1/F2", "Es"]
 
-    if ntransf > 1:
-        dnufile = maxnu / ntransf
-        numinf = dnufile * np.array(range(ntransf + 1))
-        numtag = []
-        for i in range(len(numinf) - 1):
-            imin = "{:05}".format(int(numinf[i]))
-            imax = "{:05}".format(int(numinf[i + 1]))
-            numtag.append(imin + "-" + imax)
+    if deff.stem == "1H-2H-16O__VTT":
+        numinf = wavenumber_range_HDO_VTT()
     else:
-        numinf = None
-        numtag = ""
+        numinf = compute_wavenumber_ranges(ntransf, maxnu)
+
+    numtag = wavenumber_tag(numinf)
 
     output = {
         "n_Texp": n_Texp,
@@ -191,8 +182,78 @@ def read_def(deff):
         "quantum_labels": quantum_labels,  # array
         "Landé": lande,  # bool
         "lifetime": lifetime,  # bool
+        "unc": unc,  # bool uncertainty of line center availability
     }
     return output
+
+
+def wavenumber_range_HDO_VTT():
+    """wave number range for HDO VTT as an exception
+
+    Returns:
+        float: numinf
+    """
+    numinf = np.array(
+        [
+            0.0,
+            250.0,
+            500.0,
+            750.0,
+            1000.0,
+            1500.0,
+            2000.0,
+            2250.0,
+            2750.0,
+            3500.0,
+            4500.0,
+            5500.0,
+            7000.0,
+            9000.0,
+            14000.0,
+            20000.0,
+            26000.0,
+        ]
+    )
+    return numinf
+
+
+def compute_wavenumber_ranges(ntransf, maxnu):
+    """wavenumber range for general case
+
+    Args:
+        ntransf: number of the trans files
+        maxnu: maximum wavenumber
+
+    Returns:
+        float: numinf
+    """
+    if ntransf > 1:
+        dnufile = maxnu / ntransf
+        numinf = dnufile * np.array(range(ntransf + 1))
+        wavenumber_tag(numinf)
+    else:
+        numinf = None
+    return numinf
+
+
+def wavenumber_tag(numinf):
+    """convert numinf to numtag (used in the name of trans file)
+
+
+    Args:
+        numinf (_type_): wavenumber values for the range
+
+    Returns:
+        float: numtag wavenumber tag (such as 00000-00500)
+    """
+    if numinf is None:
+        return ""
+    numtag = []
+    for i in range(len(numinf) - 1):
+        imin = f"{int(numinf[i]):05}"
+        imax = f"{int(numinf[i + 1]):05}"
+        numtag.append(imin + "-" + imax)
+    return numtag
 
 
 def read_pf(pff):
@@ -225,7 +286,7 @@ def read_trans(transf, engine="vaex"):
         A=Einstein coefficient in s-1
         nu_lines=transition wavenumber in cm-1
 
-    See Table 12 in https://arxiv.org/pdf/1603.05890.pdf [Exomol-2016]_
+    See Table 12 in https://arxiv.org/pdf/1603.05890.pdf [ExoMol-2016]_
 
     Parameters
     ----------
@@ -241,41 +302,56 @@ def read_trans(transf, engine="vaex"):
         import vaex
 
         try:  # bz2 compression
+            # Use the single-space delimiter with ``skipinitialspace=True``
+            # rather than the regex ``sep=r"\s+"``: ExoMol transition files are
+            # whitespace-separated without headers, and the C parser handles
+            # the single-space delimiter ~25% faster (decompression is the
+            # bottleneck), for identical columns and values.
+            #
+            # Written by AI (ported from PR #1075)
             dat = vaex.from_csv(
                 transf,
                 compression="bz2",
-                sep=r"\s+",
+                sep=" ",
+                skipinitialspace=True,
                 names=("i_upper", "i_lower", "A", "nu_lines"),
                 convert=False,  #  file is created by MdbMol
             )
-        except:
+        except Exception:
             try:
                 dat = vaex.read_csv(
                     transf,
-                    sep=r"\s+",
+                    sep=" ",
+                    skipinitialspace=True,
                     names=("i_upper", "i_lower", "A", "nu_lines"),
                     convert=False,  #  file is created by MdbMol
                 )
             except Exception as err:
                 raise Exception(
-                    f"Error reading {transf}. Maybe the file was corrupted during download ? You can try to delete it."
+                    f"Error reading {transf}. Either the file does not exist on exomol.com, or was corrupted? You can try to delete it."
                 ) from err
     elif engine == "csv":
         try:  # bz2 compression
+            # Written by AI (ported from PR #1075): same single-space delimiter
+            # + ``skipinitialspace=True`` as the vaex branch above
             dat = pd.read_csv(
                 transf,
                 compression="bz2",
-                sep=r"\s+",
+                sep=" ",
+                skipinitialspace=True,
                 names=("i_upper", "i_lower", "A", "nu_lines"),
             )
-        except:
+        except Exception:
             try:
                 dat = pd.read_csv(
-                    transf, sep=r"\s+", names=("i_upper", "i_lower", "A", "nu_lines")
+                    transf,
+                    sep=" ",
+                    skipinitialspace=True,
+                    names=("i_upper", "i_lower", "A", "nu_lines"),
                 )
             except Exception as err:
                 raise Exception(
-                    f"Error reading {transf}. Maybe the file was corrupted during download ? You can try to delete it."
+                    f"Error reading {transf}. Either the file does not exist on exomol.com, or was corrupted? You can try to delete it."
                 ) from err
     else:
         raise NotImplementedError(engine)
@@ -283,7 +359,9 @@ def read_trans(transf, engine="vaex"):
     return dat
 
 
-def read_states(statesf, dic_def, engine="vaex", skip_optional_data=True):
+def read_states(
+    statesf, dic_def, engine="vaex", skip_optional_data=True, print_states=False
+):
     """Exomol IO for a state file
 
     Notes
@@ -322,6 +400,9 @@ def read_states(statesf, dic_def, engine="vaex", skip_optional_data=True):
               structure described in [1]_, unlike the states file of
               https://exomol.com/data/molecules/NO/14N-16O/XABC/ which follows the
               structure described in [2]_.
+    print_states: bool
+        print some info. When .def file looks inconsistent with .states file, turn ON and report them in Issue.
+
 
     Returns
     -------
@@ -340,27 +421,21 @@ def read_states(statesf, dic_def, engine="vaex", skip_optional_data=True):
     # we read first 4 columns for ("i", "E", "g", "J"),
     # skip lifetime, skip Landé g-factor,
     # read quantum numbers
-    N = np.size(dic_def["quantum_labels"])
+    N_otherfields = np.size(dic_def["quantum_labels"])
     quantum_labels = dic_def["quantum_labels"]
 
-    mandatory_usecol = np.arange(4)
     mandatory_fields = ("i", "E", "g", "J")
+    N_mandatory_fields = len(mandatory_fields)
+    mandatory_usecol = np.arange(N_mandatory_fields)
     if skip_optional_data:
         usecol = mandatory_usecol
         names = mandatory_fields
     else:
-        if dic_def["Landé"] and dic_def["lifetime"]:
-            usecol = np.concatenate((mandatory_usecol, 5 + 2 + np.arange(N)))
-            names = mandatory_fields + ("Lande", "lifetime") + tuple(quantum_labels)
-        elif dic_def["Landé"]:
-            usecol = np.concatenate((mandatory_usecol, 5 + 1 + np.arange(N)))
-            names = mandatory_fields + ("Lande",) + tuple(quantum_labels)
-        elif dic_def["lifetime"]:
-            usecol = np.concatenate((mandatory_usecol, 5 + 1 + np.arange(N)))
-            names = mandatory_fields + ("lifetime",) + tuple(quantum_labels)
-        else:  # no lifetime, nor landé according to the def file
-            usecol = np.concatenate((mandatory_usecol, 5 + np.arange(N)))
-            names = mandatory_fields + tuple(quantum_labels)
+        label = np.array(["unc", "lifetime", "Lande"])
+        mask = np.array([dic_def["unc"], dic_def["Landé"], dic_def["lifetime"]])
+        N_except = np.sum(mask)
+        usecol = np.arange(0, N_mandatory_fields + N_except + N_otherfields)
+        names = mandatory_fields + tuple(label[mask]) + tuple(quantum_labels)
         # The definitions file (*.def) specifies which fields are available
         # in the states fiel (*.states). Check the number of available fields
         # (see *.def) match the numbers of columns in the states file (*.states).
@@ -371,11 +446,9 @@ def read_states(statesf, dic_def, engine="vaex", skip_optional_data=True):
             # splitline = re.split(r"\s+", firstline)
             f.close()
         if len(splitline) != len(names):
-            raise InconsistentDatabaseError(
-                "The EXOMOL definitions and states files are inconsistent.\n"
-                + "Some data are specified as available by the *.def file, but are absent in the *.bz2 file.\n"
-                + "Set `skip_optional_data=False` in `fetch_exomol()` to load only the required data for a LTE computation.\n"
-                + "The problematic optional data/columns will be ignored."
+            warnings.warn(
+                "There appear to be further additional columns in .state file,"
+                + "which are not defined in .def file. We skip them."
             )
 
     if engine == "vaex":
@@ -391,7 +464,7 @@ def read_states(statesf, dic_def, engine="vaex", skip_optional_data=True):
                 names=names,
                 convert=False,  # written in MolDB
             )
-        except:
+        except Exception:
             try:
                 dat = vaex.read_csv(
                     statesf,
@@ -403,24 +476,23 @@ def read_states(statesf, dic_def, engine="vaex", skip_optional_data=True):
 
             except Exception as err:
                 raise Exception(
-                    f"Error reading {statesf}. Maybe the file was corrupted during download ? You can try to delete it."
+                    f"Error reading {statesf}. Either the file does not exist on exomol.com, or was corrupted? You can try to delete it."
                 ) from err
     elif engine == "csv":
         try:
             dat = pd.read_csv(
                 statesf, compression="bz2", sep=r"\s+", usecols=usecol, names=names
             )
-        except:  #!!!TODO What was the expected error?
+        except (OSError, pd.errors.ParserError):  # File not compressed or parse error
             dat = pd.read_csv(statesf, sep=r"\s+", usecols=usecol, names=names)
     else:
         raise NotImplementedError(engine)
-
+    if print_states:
+        print(dat)
     return dat
 
 
-def pickup_gE(
-    states, trans, trans_file, dic_def, trans_lines=False, skip_optional_data=True
-):
+def pickup_gE(states, trans, dic_def, skip_optional_data=True, engine="vaex"):
     """extract g_upper (gup), E_lower (elower), and J_lower and J_upper from states
     DataFrame and insert them into the transition DataFrame.
 
@@ -428,10 +500,8 @@ def pickup_gE(
     ----------
     states: states DataFrame  - the i, E, g, J are in the 4 first columns
     trans: transition numpy array
-    trans_file: name of the transition file
-    trans_lines: By default (False) we use nu_lines computed using the state file, i.e. E_upper - E_lower. If trans_nuline=True, we use the nu_lines in the transition file. Note that some trans files do not this info.
     dic_def: Informations about additional quantum labels
-    add_quantum_labels: bool . If True fetch all quantum labels in dic_def['quantum_labels'] from states into transitions
+    skip_optional_data: bool . If True fetch all quantum labels in dic_def['quantum_labels'] from states into transitions (_l for lower, _u for upper states)
 
     Returns
     -------
@@ -455,7 +525,7 @@ def pickup_gE(
     ### Step 1. Essential quantum number for spectra
     # ----------------------------------------------
 
-    def map_add(col, new_col, trans_key, states_key="i"):
+    def map_add(trans, col, new_col, trans_key, states_key="i"):
         """Lookup `key` in states and add it in trans, using the level ``i``
         for upper and lower state
 
@@ -463,11 +533,17 @@ def pickup_gE(
         --------
         ::
 
-            map_add("E", "E_lower", "i_lower")
+            trans = map_add(trans, "E", "E_lower", "i_lower")
         """
-        try:  # pytable
-            trans[new_col] = trans[trans_key].map(dict(states[col]))
-        except:  # a priori, vaex version  (TODO : replace with dict() approach in vaex too)
+        if engine == "pytables":
+            # Rename the columns in the states DataFrame
+            states_map = states.copy()
+            states_map.rename(
+                columns={col: new_col, states_key: trans_key}, inplace=True
+            )
+            states_map = states_map[[new_col, trans_key]]  # drop useless columns
+            trans = trans.join(states_map.set_index(trans_key), on=trans_key)
+        elif engine == "vaex":
             col = vaexsafe_colname(col)
             new_col = vaexsafe_colname(new_col)
 
@@ -480,12 +556,13 @@ def pickup_gE(
             )
             trans.drop(states_key, inplace=True)
             trans.rename(col, new_col)
+        return trans
 
-    map_add("g", "gup", "i_upper")
-    map_add("J", "jlower", "i_lower")
-    map_add("J", "jupper", "i_upper")
-
-    map_add("E", "elower", "i_lower")
+    trans = map_add(trans, "g", "gup", "i_upper")
+    trans = map_add(trans, "J", "jlower", "i_lower")
+    trans = map_add(trans, "J", "jupper", "i_upper")
+    trans = map_add(trans, "E", "elower", "i_lower")
+    trans = map_add(trans, "E", "eupper", "i_upper")
 
     def has_nan(column):
         try:  # Vaex
@@ -493,17 +570,119 @@ def pickup_gE(
         except AttributeError:  # Pandas
             return column.hasnans
 
-    if not "nu_lines" in trans or has_nan(trans["nu_lines"]):
-        map_add("E", "eupper", "i_upper")
-        trans["nu_lines"] = trans["eupper"] - trans["elower"]
+    # Line positions always come from the states file, which holds the
+    # recommended (e.g. MARVEL-corrected) energies. The optional wavenumber
+    # column of the .trans file can be stale: for 24Mg-1H__XAB it was computed
+    # from the calculated energies and is off by up to 27 cm-1.
+    # E_upper is only needed here: it is not kept, since it can be recovered
+    # as nu_lines + elower (RADIS does so in BaseFactory._add_Eu).
+    nu_states = trans["eupper"] - trans["elower"]
+    if "nu_lines" in trans and not has_nan(trans["nu_lines"]):
+        dnu_max = float(abs(trans["nu_lines"] - nu_states).max())
+        if dnu_max > NU_LINES_TOLERANCE:
+            warnings.warn(
+                f"Wavenumbers in the .trans file differ from the states-file "
+                f"energy differences by up to {dnu_max:.3g} cm-1. Using the "
+                "states-file values (E_upper - E_lower)."
+            )
+    trans["nu_lines"] = nu_states
+    if engine == "vaex":
+        # nu_lines is a virtual column computed from eupper: make it a real
+        # column before dropping eupper
+        trans.materialize("nu_lines", inplace=True)
+        trans.drop("eupper", inplace=True)
+    else:
+        trans = trans.drop(columns="eupper")
 
     ### Step 2. Extra quantum numbers (e/f parity, vib and rot numbers)
     # -----------------------------------------------------------------
     if not skip_optional_data:
         for q in dic_def["quantum_labels"]:
-            map_add(q, f"{q}_l", "i_lower")
-            # map_add(q, f"{q}_u", "i_upper")
+            trans = map_add(trans, q, f"{q}_l", "i_lower")
+            trans = map_add(trans, q, f"{q}_u", "i_upper")
 
+    return trans
+
+
+# HDF5 compression filter applied when writing the ExoMol transition cache to
+# disk (see :py:func:`radis.api.hdf5.compress_hdf5_datasets`). ``zstd`` with
+# level 9 compresses the transition caches ~25% more than ``gzip`` (e.g.
+# ~307 MB vs ~400 MB for a 1.1 GB CoYuTe segment), at the price of requiring
+# ``hdf5plugin`` — a dependency of RADIS — in every environment that reads
+# the cache files (RADIS, Vaex, ExoJAX).
+EXOMOL_CACHE_COMPRESSION = "zstd-9"
+
+
+def compact_trans_cache_columns(trans):
+    """Drop columns that are not needed once the cache file is written, and
+    downcast the small-integer columns (engine-agnostic: works for pandas and
+    Vaex DataFrames).
+
+    Removed columns
+    ---------------
+    - ``i_upper`` / ``i_lower``: only used during the states lookup in
+      :py:func:`~radis.api.exomolapi.pickup_gE`;
+    - ``eupper``: strictly equal to ``nu_lines + elower``, and never used by
+      RADIS calculations. It is only created by :py:func:`pickup_gE` when
+      ``nu_lines`` contains NaNs.
+
+    Downcast columns
+    ----------------
+    ``gup`` is an integer degeneracy: ``int64`` is a waste, ``int32`` is more
+    than enough. ``jlower`` and ``jupper`` contain rotational quantum numbers
+    which may be half-integers for doublet electronic states (e.g. OH X2Pi,
+    S=1/2), so they must not be cast to integers: ``float32`` represents
+    half-integral J exactly (up to 2**24) at the same 4-bytes-per-column cost
+    as ``int32``.
+
+    Kept as float64
+    ---------------
+    ``nu_lines``, ``Sij0``, ``elower``, ``A``. ``Sij0`` in particular can span
+    many orders of magnitude (down to ~1e-69 for the weakest lines): casting
+    it to float32 would silently underflow a large fraction of the lines to 0.
+
+    Parameters
+    ----------
+    trans: pandas.DataFrame or vaex DataFrame
+        transition DataFrame (as built by :py:func:`read_trans` +
+        :py:func:`pickup_gE` + linestrength computation)
+
+    Returns
+    -------
+    trans: pruned and downcast DataFrame
+    """
+    columns = (
+        list(trans.columns)
+        if isinstance(trans, pd.DataFrame)
+        else list(trans.column_names)
+    )
+    drop = [c for c in ("i_upper", "i_lower", "eupper") if c in columns]
+    # ``gup`` is an integer degeneracy. ``jlower``/``jupper`` hold J, which may
+    # be half-integer (doublet molecules, e.g. OH X2Pi): ``float32`` keeps the
+    # same 4-bytes-per-column cost as ``int32`` without truncating J.
+    cast_dtype = {"gup": "int32", "jlower": "float32", "jupper": "float32"}
+    cast = [c for c in cast_dtype if c in columns]
+
+    if isinstance(trans, pd.DataFrame):
+        if drop:
+            trans = trans.drop(columns=drop)
+        for col in cast:
+            trans[col] = trans[col].astype(cast_dtype[col])
+    else:
+        # Vaex DataFrames are immutable. Materialize the (small) arrays up
+        # front, drop the int64 originals, then add the downcast arrays as plain
+        # columns: assigning a numpy array creates a physical column with no
+        # reference to the dropped one, so no ``__``-suffixed copies appear.
+        final_columns = [c for c in trans.column_names if c not in cast] + list(cast)
+        cast_data = {col: trans[col].values.astype(cast_dtype[col]) for col in cast}
+        if drop:
+            trans = trans.drop(drop)
+        trans = trans.drop(cast)
+        for col in cast:
+            trans[col] = cast_data[col]
+        leftover = [c for c in trans.column_names if c not in final_columns]
+        if leftover:
+            trans = trans.drop(leftover)
     return trans
 
 
@@ -545,142 +724,276 @@ def pickup_gE(
 #     return A, nu_lines, elower, gup
 
 
-def read_broad(broadf):
-    """Reading braodening file (.broad)
+def read_broad(broadf, output="pytables"):
+    """Reading broadening file (.broad)
     Parameters
     ----------
     broadf: .broad file
+    engine: "pytables" (default) for NumPy/Pandas processing, "vaex" for Vaex processing.
 
     Returns
     -------
-    broadening info in bdat form (pandas), defined by this instance.
+    broadening info in bdat form (pandas or vaex dataframe), defined by this instance.
 
     Notes
     -----
     See Table 16 in https://arxiv.org/pdf/1603.05890.pdf
     """
-    bdat = pd.read_csv(
-        broadf,
-        sep=r"\s+",
-        names=(
-            "code",
-            "alpha_ref",
-            "n_Texp",
-            "jlower",
-            "jupper",
-            "kalower",
-            "kclower",
-            "kaupper",
-            "kcupper",
-            "v1lower",
-            "v2lower",
-            "v3lower",
-            "v1upper",
-            "v2upper",
-            "v3upper",
-        ),
-    )
+    column_names = [
+        "code",
+        "alpha_ref",
+        "n_Texp",
+        "jlower",
+        "jupper",
+        "kalower",
+        "kclower",
+        "kaupper",
+        "kcupper",
+        "v1lower",
+        "v2lower",
+        "v3lower",
+        "v1upper",
+        "v2upper",
+        "v3upper",
+    ]
+
+    if output == "vaex":
+        import vaex
+
+        bdat = vaex.from_csv(broadf, sep=r"\s+", names=column_names)
+    else:
+        bdat = pd.read_csv(broadf, sep=r"\s+", names=column_names)
 
     return bdat
 
 
-def check_bdat(bdat):
-    """cheking codes in .broad
+def check_code_level(bdat, output="pytables"):
+    """checking code level in .broad
     Args:
-       bdat: exomol .broad data given by exomolapi.read_broad
+        bdat: exomol .broad data given by exomolapi.read_broad
+        output: "pytables" (default) for NumPy/Pandas processing, "vaex" for Vaex processing.
     Returns:
-       code level: None, a0, a1, other codes unavailable currently,
+        code level: None, a0, a1, other codes unavailable currently,
+        if a0 and a1 are available, a1 is returned.
+        the other cases returns None
     """
-
-    def checkcode(code):
-        cmask = bdat["code"] == code
-        if len(bdat["code"][cmask]) > 0:
-            return True
+    if output == "vaex":
+        input_array = bdat.unique(bdat.code)
+    else:
+        if type(bdat) == dict:
+            input_array = np.unique(bdat["code"])
         else:
-            return False
+            input_array = pd.unique(bdat.code)
+    if np.array_equal(input_array, np.array(["a0"])):
+        return "a0"
+    elif np.array_equal(input_array, np.array(["a1"])):
+        return "a1"
+    elif np.array_equal(np.sort(input_array), np.array(["a0", "a1"])):
+        return "a1"
+    elif np.array_equal(input_array, np.array(["m0"])):
+        return "m0"
+    return None
 
-    codelv = None
-    for code in ["a0", "a1"]:
-        if checkcode(code):
-            codelv = code
 
-    return codelv
-
-
-def make_j2b(bdat, alpha_ref_default=0.07, n_Texp_default=0.5, jlower_max=None):
+def make_j2b(
+    bdat, alpha_ref_default=0.07, n_Texp_default=0.5, jlower_max=None, output="pytables"
+):
     """compute j2b (code a0, map from jlower to alpha_ref)
 
     Args:
-       bdat: exomol .broad data given by exomolapi.read_broad
-       alpha_ref_default: default value
-       n_Texp_default: default value
-       jlower_max: maximum number of jlower
+        bdat: exomol .broad data given by exomolapi.read_broad
+        alpha_ref_default: default value
+        n_Texp_default: default value
+        jlower_max: maximum number of jlower
+        engine: "pytables" (default) for NumPy/Pandas processing, "vaex" for Vaex processing.
     Returns:
-       j2alpha_ref[jlower] provides alpha_ref for jlower
-       j2n_Texp[jlower]  provides nT_exp for jlower
+        j2alpha_ref[jlower] provides alpha_ref for jlower
+        j2n_Texp[jlower]  provides nT_exp for jlower
     """
     # a0
-    cmask = bdat["code"] == "a0"
-    jlower_arr = np.array(bdat["jlower"][cmask], dtype=int)
-    alpha_ref_arr = np.array(bdat["alpha_ref"][cmask])
-    n_Texp_arr = np.array(bdat["n_Texp"][cmask])
+    if output == "vaex":
+        import vaex
 
-    if jlower_max is None:
-        Nblower = np.max(jlower_arr) + 1
+        bdat = bdat[bdat["code"] == "a0"]
+        jlower_arr = bdat["jlower"].values
+        alpha_ref_arr = bdat["alpha_ref"].values
+        n_Texp_arr = bdat["n_Texp"].values
     else:
-        Nblower = np.max([jlower_max, np.max(jlower_arr)]) + 1
-    j2alpha_ref = np.ones(Nblower) * alpha_ref_default
-    j2n_Texp = np.ones(Nblower) * n_Texp_default
+        cmask = bdat["code"] == "a0"
+        jlower_arr = np.array(bdat["jlower"][cmask], dtype=int)
+        alpha_ref_arr = np.array(bdat["alpha_ref"][cmask])
+        n_Texp_arr = np.array(bdat["n_Texp"][cmask])
 
-    j2alpha_ref[jlower_arr] = alpha_ref_arr
-    j2n_Texp[jlower_arr] = n_Texp_arr
+    # Determine the array size based on jlower_max
+    if jlower_max is None:
+        Nblower = np.nanmax(jlower_arr) + 1
+    else:
+        Nblower = np.nanmax([jlower_max, np.max(jlower_arr)]) + 1
 
-    Ndef = Nblower - (np.max(jlower_arr) + 1)
-    if Ndef > 0:
-        print(
-            "default broadening parameters are used for ",
-            Ndef,
-            " J lower states in ",
-            Nblower,
-            " states",
+    if output == "vaex":
+        # Initialize arrays with default alpha_ref and n_Texp
+        df_defaults = vaex.from_arrays(
+            jlower=vaex.vrange(0, Nblower, dtype="int64"),
+            alpha_ref=np.full(Nblower, alpha_ref_default),
+            n_Texp=np.full(Nblower, n_Texp_default),
+        )
+        df_defaults = df_defaults.join(bdat, on="jlower", how="left", rsuffix="_new")
+
+        df_defaults["alpha_ref"] = df_defaults["alpha_ref_new"].fillna(
+            alpha_ref_default
+        )
+        df_defaults["n_Texp"] = df_defaults["n_Texp_new"].fillna(n_Texp_default)
+
+        # Populate the mapping arrays using known broadening coefficients
+        j2alpha_ref = df_defaults["alpha_ref"].values
+        j2n_Texp = df_defaults["n_Texp"].values
+    else:
+        # Initialize arrays with default alpha_ref and n_Texp
+        j2alpha_ref = np.full(int(Nblower), alpha_ref_default)
+        j2n_Texp = np.full(int(Nblower), n_Texp_default)
+
+        # Populate the mapping arrays using known broadening coefficients
+        j2alpha_ref[jlower_arr] = alpha_ref_arr
+        j2n_Texp[jlower_arr] = n_Texp_arr
+
+    # Raise a minor warning if default values are used for high J values
+    if Nblower > (np.max(jlower_arr) + 1):
+
+        from radis.misc.warning import AccuracyWarning
+
+        warnings.warn(
+            AccuracyWarning(
+                f"The default broadening parameter (alpha = {alpha_ref_default} cm^-1 and n = {n_Texp_default}) are used for J'' > {np.max(jlower_arr)} up to J'' = {Nblower}"
+            )
         )
 
     return j2alpha_ref, j2n_Texp
 
 
-def make_jj2b(bdat, j2alpha_ref_def, j2n_Texp_def, jupper_max=None):
+def make_jj2b(bdat, j2alpha_ref_def, j2n_Texp_def, jupper_max=None, output="pytables"):
     """compute jj2b (code a1, map from (jlower, jupper) to alpha_ref and n_Texp)
 
     Args:
-       bdat: exomol .broad data given by exomolapi.read_broad
-       j2alpha_ref_def: default value from a0
-       j2n_Texp_def: default value from a0
-       jupper_max: maximum number of jupper
+        bdat: exomol .broad data given by exomolapi.read_broad
+        j2alpha_ref_def: default value from a0
+        j2n_Texp_def: default value from a0
+        jupper_max: maximum number of jupper
+        engine: "pytables" (default) for NumPy/Pandas processing, "vaex" for Vaex processing.
     Returns:
-       jj2alpha_ref[jlower,jupper] provides alpha_ref for (jlower, jupper)
-       jj2n_Texp[jlower,jupper]  provides nT_exp for (jlower, jupper)
+        jj2alpha_ref[jlower,jupper] provides alpha_ref for (jlower, jupper)
+        jj2n_Texp[jlower,jupper]  provides nT_exp for (jlower, jupper)
     Note:
-       The pair of (jlower, jupper) for which broadening parameters are not given, jj2XXX contains None.
+        The pair of (jlower, jupper) for which broadening parameters are not given, jj2XXX contains None.
     """
     # a1
-    cmask = bdat["code"] == "a1"
-    jlower_arr = np.array(bdat["jlower"][cmask], dtype=int)
-    jupper_arr = np.array(bdat["jupper"][cmask], dtype=int)
-    alpha_ref_arr = np.array(bdat["alpha_ref"][cmask])
-    n_Texp_arr = np.array(bdat["n_Texp"][cmask])
+    if output == "vaex":
+        import vaex
 
+        bdat = bdat[bdat["code"] == "a1"]
+        jlower_arr = bdat["jlower"].values
+        jupper_arr = bdat["jupper"].values
+        alpha_ref_arr = bdat["alpha_ref"].values
+        n_Texp_arr = bdat["n_Texp"].values
+    else:
+        cmask = bdat["code"] == "a1"
+        jlower_arr = np.array(bdat["jlower"][cmask], dtype=int)
+        jupper_arr = np.array(bdat["jupper"][cmask], dtype=int)
+        alpha_ref_arr = np.array(bdat["alpha_ref"][cmask])
+        n_Texp_arr = np.array(bdat["n_Texp"][cmask])
+
+    # Determine the array size based on jupper_max
     if jupper_max is None:
         Nbupper = np.max(jupper_arr) + 1
     else:
         Nbupper = np.max([jupper_max, np.max(jupper_arr)]) + 1
 
-    jj2alpha_ref = j2alpha_ref_def[:, np.newaxis] * np.ones(Nbupper)
-    jj2n_Texp = j2n_Texp_def[:, np.newaxis] * np.ones(Nbupper)
+    if output == "vaex":
+        df = vaex.from_arrays(
+            j2alpha_ref_def=[j2alpha_ref_def], j2n_Texp_def=[j2n_Texp_def]
+        )
+        df["j2alpha_ref_column"] = df["j2alpha_ref_def"]
+        df["j2n_Texp_column"] = df["j2n_Texp_def"]
+
+        df["jj2alpha_ref"] = df["j2alpha_ref_column"] * 1
+        df["jj2n_Texp"] = df["j2n_Texp_column"] * 1
+        ones_array = np.ones(Nbupper)
+
+        jj2alpha_ref = np.outer(df["j2alpha_ref_def"].to_numpy(), ones_array)
+        jj2n_Texp = np.outer(df["j2n_Texp_def"].to_numpy(), ones_array)
+    else:
+        jj2alpha_ref = j2alpha_ref_def[:, np.newaxis] * np.ones(Nbupper)
+        jj2n_Texp = j2n_Texp_def[:, np.newaxis] * np.ones(Nbupper)
 
     jj2alpha_ref[jlower_arr, jupper_arr] = alpha_ref_arr
     jj2n_Texp[jlower_arr, jupper_arr] = n_Texp_arr
 
     return jj2alpha_ref, jj2n_Texp
+
+
+def _map_m0_parameter(values, mapping, default):
+    """Map ExoMol m0 broadening values and replace missing entries.
+
+    ``values.map(mapping).values`` may already be a fully materialized,
+    read-only buffer (e.g. a PyArrow array for the Vaex engine, or a Pandas
+    array under Copy-on-Write). We only take a copy when there are actually
+    missing entries to patch, and only if the buffer isn't already
+    writable, to avoid doubling memory usage for the (common) case where
+    every `m` value is found in the broadening file.
+    """
+    mapped = np.asarray(values.map(mapping).values, dtype=float)
+    missing = ~np.isfinite(mapped)
+    missing_count = int(missing.sum())
+    if missing_count:
+        if not mapped.flags.writeable:
+            mapped = mapped.copy()
+        mapped[missing] = default
+    return mapped, missing_count
+
+
+def make_j2b_m0(bdat, alpha_ref_default=0.07, n_Texp_default=0.5, jlower_max=None):
+    """compute j2b (code m0, map from |m| to alpha_ref)
+
+    Args:
+        bdat: exomol .broad data given by exomolapi.read_broad
+        alpha_ref_default: default value
+        n_Texp_default: default value
+        jlower_max: maximum number of jlower
+    Returns:
+        j2alpha_ref[jlower] provides alpha_ref for jlower
+        j2n_Texp[jlower]  provides nT_exp for jlower
+    """
+    # m0
+    cmask = bdat["code"] == "m0"
+    jlower_arr = np.array(bdat["jlower"][cmask], dtype=int)
+    alpha_ref_arr = np.array(bdat["alpha_ref"][cmask])
+    n_Texp_arr = np.array(bdat["n_Texp"][cmask])
+
+    # Determine the array size based on jlower_max
+    if jlower_max is None:
+        Nblower = np.max(jlower_arr) + 1
+    else:
+        Nblower = np.max([jlower_max, np.max(jlower_arr)]) + 1
+
+    # Initialize arrays with default alpha_ref and n_Texp
+    j2alpha_ref = np.full(Nblower, alpha_ref_default)
+    j2n_Texp = np.full(Nblower, n_Texp_default)
+
+    # Populate the mapping arrays using known broadening coefficients
+    j2alpha_ref[jlower_arr] = alpha_ref_arr
+    j2n_Texp[jlower_arr] = n_Texp_arr
+
+    # Raise a minor warning if default values are used for high J values
+    if Nblower > (np.max(jlower_arr) + 1):
+
+        from radis.misc.warning import AccuracyWarning
+
+        warnings.warn(
+            AccuracyWarning(
+                f"The default broadening parameter (alpha = {alpha_ref_default} cm^-1 and n = {n_Texp_default}) are used for J'' > {np.max(jlower_arr)} up to J'' = {Nblower}"
+            )
+        )
+
+    return j2alpha_ref, j2n_Texp
 
 
 def get_exomol_full_isotope_name(molecule, isotope):
@@ -726,7 +1039,7 @@ def get_list_of_known_isotopes(molecule):
     while True:
         try:
             iso_name = get_exomol_full_isotope_name(molecule, i)
-        except:
+        except (ValueError, KeyError):
             break
         else:
             isotope_list.append(iso_name)
@@ -788,6 +1101,8 @@ def get_exomol_database_list(molecule, isotope_full_name=None):
             extra = ""
         raise ValueError(f"HTTPError opening url={url}" + extra) from err
 
+    from bs4 import BeautifulSoup
+
     soup = BeautifulSoup(
         response, features="lxml"
     )  # make soup that is parse-able by bs
@@ -797,22 +1112,37 @@ def get_exomol_database_list(molecule, isotope_full_name=None):
         "a", {"class": "list-group-item link-list-group-item recommended"}
     )
     databases_recommended = [r.get_attribute_list("title")[0] for r in rows]
+    databases_recommended = list(np.unique(databases_recommended))
 
     # All others
     rows = soup.find_all("a", {"class": "list-group-item link-list-group-item"})
     databases = [r.get_attribute_list("title")[0] for r in rows]
 
     if len(databases_recommended) > 1:
-        # Known exceptions :
-        if (
+        old_recommended = databases_recommended.copy()
+
+        ### Known exception: SiO cross-section
+        # this is a cross-section dataset, shouldn't be used. Reverse and use the other one:
+        exception_SiO = (
             isotope_full_name == "28Si-16O"
             and databases_recommended[0] == "xsec-SiOUVenIR"
-        ):
-            # this is a cross-section dataset, shouldn't be used. Reverse and use the other one:
+        )
+        if exception_SiO:
             databases_recommended = databases_recommended[::-1]
-        else:
+
+        ### Known exception: DTU cross-section
+        exception_DTU = "DTU" in databases_recommended
+        if exception_DTU:
+            databases_recommended.remove("DTU")
+
+        if exception_SiO or exception_DTU:
             print(
-                f"Multiple recommended databases found for {molecule} in ExoMol : {databases_recommended}. This is unexpected. Using the first"
+                f"Multiple recommended databases found for {molecule} in ExoMol : {old_recommended}. {isotope_full_name} is an exception, using {databases_recommended}"
+            )
+        else:
+            databases_recommended[::-1]
+            print(
+                f"Multiple recommended databases found for {molecule} in ExoMol : {old_recommended}. This is unexpected. Trying with the first: {databases_recommended}"
             )
 
     databases = databases + databases_recommended
@@ -822,7 +1152,7 @@ def get_exomol_database_list(molecule, isotope_full_name=None):
     else:
         recommended_database = False
 
-    return databases, recommended_database
+    return list(np.unique(databases)), recommended_database
 
 
 # def fetch_exomol_molecule_list():
@@ -915,7 +1245,9 @@ class MdbExomol(DatabaseManager):
     bkgdatm: str
         background atmosphere for broadening. e.g. H2, He,
     broadf: bool
-        if False, the default broadening parameters in .def file is used
+        if False, the default broadening parameters in .def file is used, default is True
+    broadf_download: bool
+        if False, not try to download potential broadening files, default is True
 
     Other Parameters
     ----------------
@@ -937,6 +1269,10 @@ class MdbExomol(DatabaseManager):
               structure described in [1]_, unlike the states file of
               https://exomol.com/data/molecules/NO/14N-16O/XABC/ which follows the
               structure described in [2]_.
+    parallel : bool
+        If True, downloads multiple files concurrently using a thread pool, significantly
+        speeding up the fetching process especially for databases with many transition
+        or broadening files. Default is True.
 
     Notes
     -----
@@ -984,7 +1320,7 @@ class MdbExomol(DatabaseManager):
     logsij0 (np array): log line strength at T=Tref
     A (np array): Einstein A coefficient
     elower (np array): the lower state energy (cm-1)
-    gpp (np array): statistical weight
+    gup (np array): statistical weight (upper-state degeneracy)
     jlower (np array): J_lower
     jupper (np array): J_upper
     n_Tref (np array): temperature exponent
@@ -992,113 +1328,22 @@ class MdbExomol(DatabaseManager):
     n_Tref_def: default temperature exponent in .def file, used for jlower not given in .broad
     alpha_ref_def: default alpha_ref (gamma0) in .def file, used for jlower not given in .broad
 
+    Columns stored in the cache file: ``nu_lines``, ``Sij0``, ``A``, ``elower``,
+    ``gup``, ``jlower``, ``jupper``. ``eupper = nu_lines + elower``, ``i_upper``
+    and ``i_lower`` are not kept to save disk space (see
+    :py:func:`~radis.api.exomolapi.compact_trans_cache_columns`): recompute
+    ``eupper`` on the fly if needed.
+
     References
     ----------
 
     .. [1] Tennyson, J., Yurchenko, S. N., Al-Refaie, A. F., Barton, E. J., Chubb, K. L., Coles, P. A., … Zak, E. (2016). The ExoMol database: molecular line lists for exoplanet and other hot atmospheres. https://doi.org/10.1016/j.jms.2016.05.002
     .. [2] Tennyson, J., Yurchenko, S. N., Al-Refaie, A. F., Clark, V. H. J., Chubb, K. L., Conway, E. K., … Yurchenko, O. P. (2020). The 2020 release of the ExoMol database: Molecular line lists for exoplanet and other hot atmospheres. Journal of Quantitative Spectroscopy and Radiative Transfer, 255, 107228. https://doi.org/10.1016/j.jqsrt.2020.107228
 
-    """
-
-    """molecular database of ExoMol
-
-    MdbExomol is a class for ExoMol.
-
-    Parameters
-    ----------
-    path: str
-        path for Exomol data directory/tag. For instance, "/home/CO/12C-16O/Li2015"
-    nurange: array
-        wavenumber range list (cm-1) or wavenumber array
-    margin: float
-        margin for nurange (cm-1)
-    crit: float
-        line strength lower limit for extraction
-    bkgdatm: str
-        background atmosphere for broadening. e.g. H2, He,
-    broadf: bool
-        if False, the default broadening parameters in .def file is used
-
-    Other Parameters
-    ----------------
-    engine : str
-        which memory mapping engine to use : 'vaex', 'pytables' (HDF5), 'feather'
-    skip_optional_data : bool
-        If False, fetch all fields which are marked as available in the ExoMol definition
-        file. If True, load only the first 4 columns of the states file
-        ("i", "E", "g", "J"). The structure of the columns above 5 depend on the
-        the definitions file (*.def) and the Exomol version.
-        If ``skip_optional_data=False``, two errors may occur:
-
-            - a field is marked as present/absent in the *.def field but is
-              absent/present in the *.states file (ie both files are inconsistent).
-            - in the updated version of Exomol, new fields have been added in the
-              states file of some species. But it has not been done for all species,
-              so both structures exist. For instance, the states file of
-              https://exomol.com/data/molecules/HCl/1H-35Cl/HITRAN-HCl/ follows the
-              structure described in [1]_, unlike the states file of
-              https://exomol.com/data/molecules/NO/14N-16O/XABC/ which follows the
-              structure described in [2]_.
-
-    Notes
-    -----
-
-    The trans/states files can be very large. For the first time to read it,
-    we convert it to the feather or hdf5-format. After the second-time,
-    we use the feather/hdf5 format instead.
-
-    Examples
+    See also
     --------
-    ::
 
-        # Init database, download files if needed.
-        mdb = MdbExomol(
-            local_path,
-            molecule=molecule,
-            name=databank_name,
-            local_databases=local_databases,
-            # nurange=[load_wavenum_min, load_wavenum_max],
-            engine="vaex",
-        )
-
-        # Get cache files to load :
-        mgr = mdb.get_datafile_manager()
-        local_files = [mgr.cache_file(f) for f in mdb.trans_file]
-
-        # Load files
-        df = mdb.load(
-            local_files,
-            columns=columns_exomol,
-            lower_bound=([('nu_lines', load_wavenum_min)] if load_wavenum_min else []) + ([("Sij0", mdb.crit)] if not np.isneginf(mdb.crit) else []),
-            upper_bound=([('nu_lines', load_wavenum_max)] if load_wavenum_max else []),
-            output="jax", # or "pytables", "vaex"
-        )
-
-    .. minigallery:: radis.fetch_exomol
-
-
-    DataFrame columns
-    -----------------
-
-    nu_lines (nd array): line center (cm-1)
-    Sij0 (nd array): line strength at T=Tref (cm)
-    dev_nu_lines (np array): line center in device (cm-1)
-    logsij0 (np array): log line strength at T=Tref
-    A (np array): Einstein A coefficient
-    elower (np array): the lower state energy (cm-1)
-    gpp (np array): statistical weight
-    jlower (np array): J_lower
-    jupper (np array): J_upper
-    n_Tref (np array): temperature exponent
-    alpha_ref (np array): alpha_ref (gamma0)
-    n_Tref_def: default temperature exponent in .def file, used for jlower not given in .broad
-    alpha_ref_def: default alpha_ref (gamma0) in .def file, used for jlower not given in .broad
-
-    References
-    ----------
-
-    .. [1] Tennyson, J., Yurchenko, S. N., Al-Refaie, A. F., Barton, E. J., Chubb, K. L., Coles, P. A., … Zak, E. (2016). The ExoMol database: molecular line lists for exoplanet and other hot atmospheres. https://doi.org/10.1016/j.jms.2016.05.002
-    .. [2] Tennyson, J., Yurchenko, S. N., Al-Refaie, A. F., Clark, V. H. J., Chubb, K. L., Conway, E. K., … Yurchenko, O. P. (2020). The 2020 release of the ExoMol database: Molecular line lists for exoplanet and other hot atmospheres. Journal of Quantitative Spectroscopy and Radiative Transfer, 255, 107228. https://doi.org/10.1016/j.jqsrt.2020.107228
+    MdbExomol is compatible with Exojax :py:class:`exojax.spec.api.MdbExomol`
 
     """
 
@@ -1118,12 +1363,15 @@ class MdbExomol(DatabaseManager):
         nurange=[0.0, np.inf],
         margin=0.0,
         crit=-np.inf,
-        bkgdatm="Air",  # TODO: use Air whenever possible, to be consistent with HITRAN/HITEMP
+        bkgdatm="Air",  # TODO: use Air whenever possible (consistent with HITRAN/HITEMP). This is not a parameter for the moment.
         broadf=True,
+        broadf_download=True,
         engine="vaex",
         verbose=True,
         cache=True,
         skip_optional_data=True,
+        is_default_database=False,
+        parallel=True,
     ):
         super().__init__(
             name,
@@ -1139,7 +1387,8 @@ class MdbExomol(DatabaseManager):
 
             engine = config["MEMORY_MAPPING_ENGINE"]
             if engine == "auto":
-                engine = "vaex"
+                engine = get_auto_MEMORY_MAPPING_ENGINE()
+        self.engine = engine
 
         self.path = pathlib.Path(path)
         if local_databases is not None:
@@ -1147,35 +1396,126 @@ class MdbExomol(DatabaseManager):
 
         t0 = self.path.parents[0].stem
         molec = t0 + "__" + str(self.path.stem)
-        self.bkgdatm = bkgdatm
-        print("Background atmosphere: ", self.bkgdatm)
-        molecbroad = t0 + "__" + self.bkgdatm
 
         self.crit = crit
         self.margin = margin
         self.nurange = [np.min(nurange), np.max(nurange)]
         self.wmin, self.wmax = np.min(nurange), np.max(nurange)
         self.broadf = broadf
+        self.broadf_download = broadf_download
+        self.parallel = parallel
+
+        # Initialize progress printer early (before any downloads)
+        # Store database info for later header construction
+        self._database_name = database if database else ""
+        self._is_default_database = is_default_database
+        self._printer = DatabaseProgressPrinter(
+            database_name="ExoMol",
+            molecule=molecule,
+            verbose=self.verbose,
+            version="",  # We'll construct the version string manually in the header
+        )
+        self._any_downloads = False  # Track if we're actually downloading anything
+
         # Where exomol files are
         self.states_file = self.path / pathlib.Path(molec + ".states.bz2")
         self.pf_file = self.path / pathlib.Path(molec + ".pf")
         self.def_file = self.path / pathlib.Path(molec + ".def")
-        self.broad_file = self.path / pathlib.Path(molecbroad + ".broad")
 
-        if not self.def_file.exists():
-            self.download(molec, extension=[".def"])
-        if not self.pf_file.exists():
-            self.download(molec, extension=[".pf"])
-        if not self.states_file.exists():
-            self.download(molec, extension=[".states.bz2"])
-        if not self.broad_file.exists():
-            self.download(molec, extension=[".broad"])
+        self.broad_partners = [
+            "H2",
+            "He",
+            "air",
+            "self",
+            "Ar",
+            "CH4",
+            "CO",
+            "CO2",
+            "H2",
+            "H2O",
+            "N2",
+            "NH3",
+            "NO",
+            "O2",
+            "NH3",
+            "CS",
+        ]  # see ExoMol paper 2024
+        self.broad_files = {
+            partner: self.path / pathlib.Path(t0 + "__" + partner + ".broad")
+            for partner in self.broad_partners
+        }
+
+        mgr = self.get_datafile_manager()
+
+        # Check what needs to be downloaded
+        need_def = not self.def_file.exists()
+        need_pf = not self.pf_file.exists()
+        need_states = (
+            not self.states_file.exists()
+            and not mgr.cache_file(self.states_file).exists()
+        )
+        need_broad = (
+            (not self.broad_files["air"].exists())
+            and self.broadf
+            and self.broadf_download
+        )
 
         # Add molecule name
         tag = molec.split("__")
         self.isotope_fullname = tag[0]
-        self.molecule = e2s(tag[0])
-        # self.isotope = 1  # Placeholder. TODO : impement parsing of other isotopes.
+        self.molecule = exact_molname_exomol_to_simple_molname(tag[0])
+        # self.isotope = 1  # Placeholder. TODO : implement parsing of other isotopes.
+
+        # Only download if needed
+        if need_def or need_pf or need_states or need_broad:
+            self._any_downloads = True
+
+        # Only print header if we're actually doing work (downloads or processing)
+        if self._any_downloads:
+            # Construct header with database name
+            # Format: "OH - EXOMOL MYTHOS (default)" or "OH - EXOMOL MYTHOS"
+            if self._database_name:
+                if self._is_default_database:
+                    header_action = f"Fetching {self.isotope_fullname} - {self._database_name} (default)"
+                else:
+                    header_action = (
+                        f"Fetching {self.isotope_fullname} - {self._database_name}"
+                    )
+            else:
+                header_action = f"Fetching {self.isotope_fullname}"
+
+            self._printer.header(header_action)
+            self._printer.info(f"Local folder: {self.path}", indent=1)
+            self._printer.section("Download")
+            self._header_printed = True
+
+        # Download basic files in parallel
+        basic_exts = []
+        if need_def:
+            basic_exts.append(".def")
+        if need_pf:
+            basic_exts.append(".pf")
+        if need_states:
+            basic_exts.append(".states.bz2")
+        if need_broad:
+            basic_exts.append(".broad")
+
+        if basic_exts:
+            if self.parallel:
+
+                with ThreadPoolExecutor(max_workers=4) as executor:
+                    list(
+                        executor.map(
+                            lambda arg: self.download(
+                                molec, extension=[arg[1]], position=arg[0]
+                            ),
+                            enumerate(basic_exts),
+                        )
+                    )
+            else:
+                for ext in basic_exts:
+                    self.download(molec, extension=[ext])
+        # self.isotope = 1  # Placeholder. TODO : implement parsing of other isotopes.
 
         # load def
         dic_def = read_def(self.def_file)  # approx. 3 ms
@@ -1186,28 +1526,19 @@ class MdbExomol(DatabaseManager):
         #  default n_Texp value if not given
         if self.n_Texp_def is None:
             self.n_Texp_def = 0.5
-            warnings.warn(
-                Warning(
-                    f"""
+            warnings.warn(Warning(f"""
                     No default broadening exponent in def file. Assigned n = {self.n_Texp_def}
-                    """
-                )
-            )
+                    """))
         #  default alpha_ref value if not given
         if self.alpha_ref_def is None:
             self.alpha_ref_def = 0.07
-            warnings.warn(
-                Warning(
-                    f"""
+            warnings.warn(Warning(f"""
                     No default broadening in def file. Assigned alpha_ref = {self.alpha_ref_def}
-                    """
-                )
-            )
+                    """))
 
         # load states
-        mgr = self.get_datafile_manager()
         if cache == "regen" and mgr.cache_file(self.states_file).exists():
-            if verbose:
+            if self.verbose:
                 print("Removing existing file ", mgr.cache_file(self.states_file))
             os.remove(mgr.cache_file(self.states_file))
         if mgr.cache_file(self.states_file).exists():
@@ -1217,8 +1548,9 @@ class MdbExomol(DatabaseManager):
                 raise ValueError(
                     f"Cache file {str(mgr.cache_file(self.states_file))} does not exist"
                 )
-            print(
-                f"Note: Caching states data to the {engine} format. After the second time, it will become much faster."
+            self._printer.info(
+                f"Caching states data to {engine} format. This will be faster on subsequent runs.",
+                indent=2,
             )
             states = read_states(
                 self.states_file,
@@ -1267,6 +1599,8 @@ class MdbExomol(DatabaseManager):
                 np.searchsorted(dic_def["numinf"], nurange[1] + margin, side="right")
                 - 1
             )
+            # not to exceed index out of the range
+            imax = np.min([imax, len(dic_def["numinf"]) - 2])
             self.trans_file = []
             self.num_tag = []
 
@@ -1277,15 +1611,90 @@ class MdbExomol(DatabaseManager):
                 self.trans_file.append(trans_file)
                 self.num_tag.append(dic_def["numtag"][i])
 
+        # Check if we need to download any transition files
+        need_trans_download = False
+        for trans_file in self.trans_file:
+            if not mgr.cache_file(trans_file).exists() and not trans_file.exists():
+                need_trans_download = True
+                self._any_downloads = True
+                break
+
+        # Only print header if we're actually doing work (downloads or processing)
+        if self._any_downloads and not getattr(self, "_header_printed", False):
+            # Construct header with database name
+            # Format: "OH - EXOMOL MYTHOS (default)" or "OH - EXOMOL MYTHOS"
+            if self._database_name:
+                if self._is_default_database:
+                    header_action = f"Fetching {self.isotope_fullname} - {self._database_name} (default)"
+                else:
+                    header_action = (
+                        f"Fetching {self.isotope_fullname} - {self._database_name}"
+                    )
+            else:
+                header_action = f"Fetching {self.isotope_fullname}"
+
+            self._printer.header(header_action)
+            self._printer.info(f"Local folder: {self.path}", indent=1)
+            self._header_printed = True
+
+        # Only show Download section if we're downloading transition files
+        if need_trans_download:
+            self._printer.section("Download")
+
+            # Pre-download all trans files in parallel if requested
+            trans_downloads = []
+            for trans_file, num_tag in zip(self.trans_file, self.num_tag):
+                if not mgr.cache_file(trans_file).exists() and not trans_file.exists():
+                    trans_downloads.append(num_tag)
+
+            if trans_downloads:
+                if self.parallel:
+                    with ThreadPoolExecutor(
+                        max_workers=min(4, len(trans_downloads))
+                    ) as executor:
+                        list(
+                            executor.map(
+                                lambda arg: self.download(
+                                    molec,
+                                    extension=[".trans.bz2"],
+                                    numtag=arg[1],
+                                    position=arg[0],
+                                ),
+                                enumerate(trans_downloads),
+                            )
+                        )
+                else:
+                    for tag in trans_downloads:
+                        self.download(molec, extension=[".trans.bz2"], numtag=tag)
+
         # Look-up missing parameters and write file
         # -----------------------------------------
-
         for trans_file, num_tag in zip(self.trans_file, self.num_tag):
-            print("Reading", trans_file)
+            file_basename = os.path.splitext(os.path.basename((trans_file)))[0]
+
+            # Only print file info if we're downloading it
+            if not mgr.cache_file(trans_file).exists():
+                if self._any_downloads:
+                    self._printer.info(f"File {file_basename}", indent=1)
+
             if cache == "regen" and mgr.cache_file(trans_file).exists():
-                if verbose:
-                    print("Removing existing file ", mgr.cache_file(trans_file))
+                if self.verbose:
+                    self._printer.info(
+                        "`regen = True`. Removing the file", level=2, indent=2
+                    )
                 os.remove(mgr.cache_file(trans_file))
+
+            if mgr.cache_file(trans_file).exists() and cache != "force":
+                # Caches written before nu_lines was always taken from the states
+                # file lack the metadata flag and may hold the .trans
+                # wavenumbers: regenerate.
+                if not cache_has_states_nu_lines(mgr, mgr.cache_file(trans_file)):
+                    self._printer.info(
+                        f"Cache {mgr.cache_file(trans_file).name} predates line positions "
+                        "from the states file. Regenerating it.",
+                        indent=2,
+                    )
+                    os.remove(mgr.cache_file(trans_file))
 
             if not mgr.cache_file(trans_file).exists():
                 if cache == "force":
@@ -1295,10 +1704,9 @@ class MdbExomol(DatabaseManager):
 
                 if not trans_file.exists():
                     self.download(molec, extension=[".trans.bz2"], numtag=num_tag)
-                    # TODO: add option to delete file at the end
-
-                print(
-                    f"Note: Caching line transition data to the {engine} format. After the second time, it will become much faster."
+                self._printer.info(
+                    f"Caching the *.trans.bz2 file to the {engine} (*.h5) format. After the second time, it will become much faster.",
+                    indent=2,
                 )
                 trans = read_trans(
                     trans_file, engine="vaex" if engine == "vaex" else "csv"
@@ -1307,18 +1715,16 @@ class MdbExomol(DatabaseManager):
                 # Complete transition data with lookup on upper & lower state :
                 # In particular, compute gup and elower
 
-                pickup_gE(
+                trans = pickup_gE(
                     states,
                     trans,
-                    trans_file,
                     dic_def,
                     skip_optional_data=skip_optional_data,
+                    engine=engine,
                 )
 
                 ##Recompute Line strength:
-                from radis.lbl.base import (  # TODO: move elsewhere
-                    linestrength_from_Einstein,
-                )
+                from radis.lbl.base import linestrength_from_Einstein
 
                 self.Sij0 = linestrength_from_Einstein(
                     A=trans["A"],
@@ -1332,14 +1738,33 @@ class MdbExomol(DatabaseManager):
 
                 trans["Sij0"] = self.Sij0
 
-                mgr.write(mgr.cache_file(trans_file), trans)
+                # Compact the cache: drop columns that are not needed once
+                # written (i_upper/i_lower, only used during pickup_gE;
+                # eupper = nu_lines + elower) and downcast what is safe
+                # (gup -> int32; jlower/jupper -> float32 so half-integer J
+                # is kept; Sij0 stays float64: float32 would underflow weak
+                # lines).
+                trans = compact_trans_cache_columns(trans)
 
-        # Database ready to be loaded.
-        # Proceed with mdb.load()
-        # self.set_broadening()
-        #
+                mgr.write(
+                    mgr.cache_file(trans_file),
+                    trans,
+                    compression=EXOMOL_CACHE_COMPRESSION,
+                )
+                if mgr.engine in ("pytables", "vaex"):
+                    mgr.add_metadata(
+                        mgr.cache_file(trans_file), NU_LINES_SOURCE_METADATA
+                    )
 
-    def set_broadening(self, df, alpha_ref_def=None, n_Texp_def=None, output=None):
+    def set_broadening_coef(
+        self,
+        df,
+        alpha_ref_def=None,
+        n_Texp_def=None,
+        output=None,
+        add_columns=True,
+        species=None,
+    ):
         """setting broadening parameters
 
         Parameters
@@ -1347,87 +1772,184 @@ class MdbExomol(DatabaseManager):
         df: Data Frame
         alpha_ref: set default alpha_ref and apply it. None=use self.alpha_ref_def
         n_Texp_def: set default n_Texp and apply it. None=use self.n_Texp_def
+        add_columns: adds alpha_ref and n_Texp columns to df
+        species: to select which broadener will be used. Default is "air".
 
         Returns
         -------
         None. Store values in Data Frame.
 
         """
-        self.compute_broadening(
-            jlower=df["jlower"],
-            jupper=df["jupper"],
-            alpha_ref_def=alpha_ref_def,
-            n_Texp_def=n_Texp_def,
-            output=output,
-        )
-        # Add values
-        self.add_column(df, "alpha_ref", self.alpha_ref)
-        self.add_column(df, "n_Texp", self.n_Texp)
-
-    def compute_broadening(
-        self, jlower, jupper, alpha_ref_def=None, n_Texp_def=None, output=None
-    ):
-        """computing broadening parameters
-
-        Parameters
-        ----------
-        jlower: jlower array
-        jupper: jupper array
-        alpha_ref: set default alpha_ref and apply it. None=use self.alpha_ref_def
-        n_Texp_def: set default n_Texp and apply it. None=use self.n_Texp_def
-
-        Returns
-        -------
-        None. Store values in self.n_Texp and self.alpha_ref.
-
-        """
+        if self.engine == "vaex":
+            import vaex
 
         if alpha_ref_def:
             self.alpha_ref_def = alpha_ref_def
         if n_Texp_def:
             self.n_Texp_def = n_Texp_def
 
-        if self.broadf:
-            try:
-                print(".broad is used.")
-                bdat = read_broad(self.broad_file)
-                codelv = check_bdat(bdat)
-                print("Broadening code level=", codelv)
-                if codelv == "a0":
-                    j2alpha_ref, j2n_Texp = make_j2b(
-                        bdat,
-                        alpha_ref_default=self.alpha_ref_def,
-                        n_Texp_default=self.n_Texp_def,
-                        jlower_max=np.max(jlower),
-                    )
-                    self.alpha_ref = np.array(j2alpha_ref[jlower])
-                    self.n_Texp = np.array(j2n_Texp[jlower])
-                elif codelv == "a1":
-                    j2alpha_ref, j2n_Texp = make_j2b(
-                        bdat,
-                        alpha_ref_default=self.alpha_ref_def,
-                        n_Texp_default=self.n_Texp_def,
-                        jlower_max=np.max(jlower),
-                    )
-                    jj2alpha_ref, jj2n_Texp = make_jj2b(
-                        bdat,
-                        j2alpha_ref_def=j2alpha_ref,
-                        j2n_Texp_def=j2n_Texp,
-                        jupper_max=np.max(jupper),
-                    )
-                    self.alpha_ref = np.array(jj2alpha_ref[jlower, jupper])
-                    self.n_Texp = np.array(jj2n_Texp[jlower, jupper])
-            except FileNotFoundError:
-                print(
-                    "Warning: Cannot load .broad. The default broadening parameters are used."
-                )
-                self.alpha_ref = np.array(self.alpha_ref_def * np.ones_like(jlower))
-                self.n_Texp = np.array(self.n_Texp_def * np.ones_like(jlower))
+        file = self.broad_files[species]
 
+        if self.broadf and os.path.exists(file):
+            bdat = read_broad(file, output)
+
+            if self.verbose > 1:
+                print(f"The file `{os.path.basename(file)}` is used.")
+
+            codelv = check_code_level(bdat, output=output)
+            if self.verbose:
+                print("Broadening code level:", codelv)
+
+            if codelv == "a0":
+                j2alpha_ref, j2n_Texp = make_j2b(
+                    bdat,
+                    alpha_ref_default=self.alpha_ref_def,
+                    n_Texp_default=self.n_Texp_def,
+                    jlower_max=df["jlower"].max(),
+                    output=output,
+                )
+                self.alpha_ref = j2alpha_ref[df["jlower"].values.astype(int)]
+                self.n_Texp = j2n_Texp[df["jlower"].values.astype(int)]
+            elif codelv == "a1":
+                j2alpha_ref, j2n_Texp = make_j2b(
+                    bdat,
+                    alpha_ref_default=self.alpha_ref_def,
+                    n_Texp_default=self.n_Texp_def,
+                    jlower_max=df["jlower"].max(),
+                    output=output,
+                )
+                jj2alpha_ref, jj2n_Texp = make_jj2b(
+                    bdat,
+                    j2alpha_ref_def=j2alpha_ref,
+                    j2n_Texp_def=j2n_Texp,
+                    jupper_max=df["jupper"].max(),
+                    output=output,
+                )
+                self.alpha_ref = (
+                    np.array(
+                        jj2alpha_ref[
+                            df["jlower"].values.astype(int),
+                            df["jupper"].values.astype(int),
+                        ]
+                    )
+                    if self.engine != "vaex"
+                    else jj2alpha_ref[
+                        df["jlower"].values.astype(int), df["jupper"].values.astype(int)
+                    ]
+                )
+                self.n_Texp = (
+                    np.array(
+                        jj2n_Texp[
+                            df["jlower"].values.astype(int),
+                            df["jupper"].values.astype(int),
+                        ]
+                    )
+                    if self.engine != "vaex"
+                    else jj2n_Texp[
+                        df["jlower"].values.astype(int), df["jupper"].values.astype(int)
+                    ]
+                )
+            elif codelv == "m0":
+
+                # label P, Q, and R the transitions
+                df["PQR"] = df["jupper"] - df["jlower"]  # P:+1, Q:0, R:-1
+
+                if output == "vaex":
+                    df["m"] = df.func.where(
+                        df["PQR"] == -1,
+                        -df["jlower"],
+                        df.func.where(
+                            df["PQR"] == 0,
+                            df["jlower"],
+                            df.func.where(df["PQR"] == 1, df["jlower"] + 1, 0),
+                        ),
+                    )
+                    # np.nan causes the error in vaex when using map,
+                    # 0 is regarded as the exeption value because m must not be zero
+                else:
+                    df["m"] = np.where(
+                        df["PQR"] == -1,
+                        -df["jlower"],
+                        np.where(
+                            df["PQR"] == 0,
+                            df["jlower"],
+                            np.where(df["PQR"] == 1, df["jlower"] + 1, np.nan),
+                        ),
+                    )
+
+                    # Check for values outside -1, 0, 1 and raise a warning
+                    invalid_pqr = df[~df["PQR"].isin([-1, 0, 1])]
+                    # Not working for Vaex
+                    if not invalid_pqr.empty:
+                        warnings.warn(
+                            f"Found {len(invalid_pqr)} values in 'PQR' outside of -1, 0, 1: {invalid_pqr['PQR'].unique()}"
+                        )
+                alpha_ref_dict = dict(zip(bdat["jlower"], bdat["alpha_ref"]))
+                n_Texp_dict = dict(zip(bdat["jlower"], bdat["n_Texp"]))
+
+                def map_m0_parameter(mapping, default, parameter_name):
+                    mapped, missing_count = _map_m0_parameter(df["m"], mapping, default)
+                    if missing_count:
+                        warnings.warn(
+                            f"{missing_count} missing or unexpected m value(s) in "
+                            f"ExoMol m0 broadening data; replacing {parameter_name} "
+                            f"with the default value {default}.",
+                            UserWarning,
+                        )
+                    return mapped
+
+                alpha_ref = map_m0_parameter(
+                    alpha_ref_dict, self.alpha_ref_def, "alpha_ref"
+                )
+                n_Texp = map_m0_parameter(n_Texp_dict, self.n_Texp_def, "n_Texp")
+                self.alpha_ref = alpha_ref
+                self.n_Texp = n_Texp
+
+            else:
+                warnings.warn(
+                    f"The broadening file contains this broadening code: {codelv}."
+                    + " This broadening code is NOT implemented yet.\n"
+                    + "Using default parameters instead."
+                )
+                if output != "vaex":
+                    self.alpha_ref = self.alpha_ref_def * np.ones(len(df))
+                    self.n_Texp = self.n_Texp_def * np.ones(len(df))
+                else:
+                    self.alpha_ref = vaex.from_arrays(
+                        alpha_ref=[alpha_ref_def] * np.ones(len(df))
+                    )
+                    self.n_Texp = vaex.from_arrays(
+                        n_Texp=[n_Texp_def] * np.ones(len(df))
+                    )
         else:
+            if not os.path.exists(file):
+                warnings.warn(
+                    f"Could not load `{os.path.basename(file)}`. The default broadening parameters are used.\n"
+                )
             print("The default broadening parameters are used.")
-            self.alpha_ref = np.array(self.alpha_ref_def * np.ones_like(jlower))
-            self.n_Texp = np.array(self.n_Texp_def * np.ones_like(jlower))
+
+            if output != "vaex":
+                self.alpha_ref = np.array(self.alpha_ref_def * np.ones(len(df)))
+                self.n_Texp = np.array(self.n_Texp_def * np.ones(len(df)))
+            else:
+                self.alpha_ref = vaex.from_arrays(
+                    alpha_ref=[alpha_ref_def] * np.ones(len(df))
+                )
+                self.n_Texp = vaex.from_arrays(n_Texp=[n_Texp_def] * np.ones(len(df)))
+
+        # Status: the 2 solumns self.alpha_ref and self.n_Texp are ready.
+        # Next step: add the 2 solumns in df with the proper labels
+        if add_columns:
+            if species == "air":
+                self.add_column(df, "airbrd", self.alpha_ref)
+                self.add_column(df, "Tdpair", self.n_Texp)
+            elif species == "self":
+                self.add_column(df, "selbrd", self.alpha_ref)
+                self.add_column(df, "selbrd_Tdpair", self.n_Texp)
+            else:
+                raise NotImplementedError(
+                    "Please post on https://github.com/radis/radis to ask for this feature."
+                )
 
     def QT_interp(self, T):
         """interpolated partition function
@@ -1457,7 +1979,48 @@ class MdbExomol(DatabaseManager):
         """
         return self.QT_interp(T) / self.QT_interp(self.Tref)
 
-    def download(self, molec, extension, numtag=None):
+    def _calculate_download_size(self, url, pfname_arr):
+        """Calculates the total download size of all files"""
+        total_download_size_bytes = 0
+
+        for pfname in pfname_arr:
+            try:
+                request = urllib.request.Request(url + pfname, method="HEAD")
+                with urllib.request.urlopen(request) as response:
+                    file_size = response.headers.get("Content-Length")
+
+                    if file_size is None:
+                        warnings.warn(
+                            f"Missing Content-Length for {pfname}. Skipping.",
+                            UserWarning,
+                        )
+                        continue
+
+                    file_size = int(file_size)
+                    total_download_size_bytes += file_size
+            except Exception:
+                # Silently skip files that can't be reached - not critical for download
+                pass
+
+        total_download_size_gb = total_download_size_bytes / (1024**3)
+
+        return total_download_size_gb
+
+    def _construct_filenames_and_url(self, ext, molname_simple, tag, molec, numtag):
+        if ext == ".trans.bz2" and numtag is not None:
+            ext = "__" + numtag + ext
+
+        if ext == ".broad":
+            partners_success = np.ones(len(self.broad_partners), dtype=bool)
+            pfname_arr = [tag[0] + "__" + s + ext for s in self.broad_partners]
+            url = EXOMOL_URL + molname_simple + "/" + tag[0] + "/"
+            return pfname_arr, url, partners_success
+        else:
+            pfname_arr = [molec + ext]
+            url = EXOMOL_URL + molname_simple + "/" + tag[0] + "/" + tag[1] + "/"
+            return pfname_arr, url
+
+    def download(self, molec, extension, numtag=None, position=0):
         """Downloading Exomol files
 
         Parameters
@@ -1472,39 +2035,119 @@ class MdbExomol(DatabaseManager):
 
         """
         import os
-        import urllib.request
+
+        import requests
+        from tqdm import tqdm
 
         tag = molec.split("__")
-        molname_simple = e2s(tag[0])
+        molname_simple = exact_molname_exomol_to_simple_molname(tag[0])
+        # TODO: add progress bar
+        total_download_size_gb = 0
+        for ext in extension:
+            if ext == ".trans.bz2" and numtag is not None:
+                ext = "__" + numtag + ext
+
+            if ext == ".broad":
+                pfname_arr, url, partners_success = self._construct_filenames_and_url(
+                    ext, molname_simple, tag, molec, numtag
+                )
+            else:
+                pfname_arr, url = self._construct_filenames_and_url(
+                    ext, molname_simple, tag, molec, numtag
+                )
+
+            total_download_size_gb += self._calculate_download_size(url, pfname_arr)
+
+        self._printer.info(
+            f"Total download size: {total_download_size_gb:.6f} GB", indent=2
+        )
+
+        from radis import config
+
+        MAX_SIZE_GB = config["WARN_LARGE_DOWNLOAD_ABOVE_X_GB"]
+
+        if total_download_size_gb > MAX_SIZE_GB:
+            warning_msg = (
+                f"The total download size is {total_download_size_gb:.2f} GB, which will take time and potential a significant portion of your disk memory.\n"
+                "To prevent this warning, you can increase the limit using `radis.config['WARN_LARGE_DOWNLOAD_ABOVE_X_GB'] =  1`."
+            )
+            warnings.warn(warning_msg, UserWarning)
 
         for ext in extension:
             if ext == ".trans.bz2" and numtag is not None:
                 ext = "__" + numtag + ext
 
             if ext == ".broad":
-                pfname_arr = [
-                    tag[0] + "__H2" + ext,
-                    tag[0] + "__He" + ext,
-                    tag[0] + "__air" + ext,
-                ]
-                url = EXOMOL_URL + molname_simple + "/" + tag[0] + "/"
-            else:
-                pfname_arr = [molec + ext]
-                url = EXOMOL_URL + molname_simple + "/" + tag[0] + "/" + tag[1] + "/"
+                pfname_arr, url, partners_success = self._construct_filenames_and_url(
+                    ext, molname_simple, tag, molec, numtag
+                )
 
-            for pfname in pfname_arr:
+                # Add Broadening subsection only if we're downloading broadening files
+                if self.verbose:
+                    self._printer.section("Broadening")
+            else:
+                pfname_arr, url = self._construct_filenames_and_url(
+                    ext, molname_simple, tag, molec, numtag
+                )
+
+            def _download_single(index_pfname):
+                index, pfname = index_pfname
                 pfpath = url + pfname
                 os.makedirs(str(self.path), exist_ok=True)
-                print(
-                    "Downloading "
-                    + pfpath
-                    + " and saving as "
-                    + str(self.path / pfname)
-                )
+                self._printer.info(f"Downloading {pfname}", indent=2)
                 try:
-                    urllib.request.urlretrieve(pfpath, str(self.path / pfname))
-                except HTTPError:
-                    print(f"Error: Couldn't download {ext} file at {pfpath} and save.")
+                    response = requests.get(pfpath, stream=True)
+                    response.raise_for_status()
+                    total_size = int(response.headers.get("content-length", 0))
+
+                    with open(str(self.path / pfname), "wb") as f:
+                        with tqdm(
+                            total=total_size,
+                            unit="B",
+                            unit_scale=True,
+                            unit_divisor=1024,
+                            desc=f"    {pfname[:30]}",
+                            disable=not self.verbose,
+                            leave=True,
+                            position=position + index,
+                        ) as pbar:
+                            for chunk in response.iter_content(chunk_size=8192):
+                                if chunk:
+                                    f.write(chunk)
+                                    pbar.update(len(chunk))
+                except (HTTPError, requests.HTTPError, requests.RequestException):
+                    if ext == ".broad":
+                        partners_success[index] = False
+                    self._printer.warning(f"Couldn't download {ext} file")
+
+            if self.parallel:
+                with ThreadPoolExecutor(
+                    max_workers=min(4, len(pfname_arr))
+                ) as executor:
+                    list(executor.map(_download_single, enumerate(pfname_arr)))
+            else:
+                for index_pfname in enumerate(pfname_arr):
+                    _download_single(index_pfname)
+
+            # Print broadening summary after attempting all downloads
+            if ext == ".broad":
+                patners_arr = np.array(self.broad_partners)
+                succeeded_count = len(patners_arr[partners_success])
+                failed_count = len(patners_arr[~partners_success])
+
+                if succeeded_count > 0:
+                    # List the successful ones
+                    successful_partners = patners_arr[partners_success]
+                    self._printer.info(
+                        f"Downloaded {succeeded_count} broadening file(s): {', '.join(successful_partners)}",
+                        indent=2,
+                    )
+
+                if failed_count > 0:
+                    self._printer.info(
+                        f"{failed_count} broadening file(s) not available (using default parameters)",
+                        indent=2,
+                    )
 
     def to_partition_function_tabulator(self):
         """Generate a :py:class:`~radis.levels.partfunc.PartFuncExoMol` object"""
@@ -1514,19 +2157,21 @@ class MdbExomol(DatabaseManager):
 
 
 if __name__ == "__main__":
-    print(e2s("12C-1H4"))
-    print(e2s("23Na-16O-1H"))
-    print(e2s("HeH_p"))
-    print(e2s("trans-31P2-1H-2H"))  # not working
+    print(exact_molname_exomol_to_simple_molname("12C-1H4"))
+    print(exact_molname_exomol_to_simple_molname("23Na-16O-1H"))
+    print(exact_molname_exomol_to_simple_molname("HeH_p"))
+    print(exact_molname_exomol_to_simple_molname("trans-31P2-1H-2H"))  # not working
 
     # TODO : move to unitary tests of exomol_utils
-    assert e2s("12C-1H4") == "CH4"
-    assert e2s("23Na-16O-1H") == "NaOH"
-    assert e2s("HeH_p") == "HeH_p"
-    assert e2s("trans-31P2-1H-2H") == "trans-31P2-1H-2H"  # convert not working
+    assert exact_molname_exomol_to_simple_molname("12C-1H4") == "CH4"
+    assert exact_molname_exomol_to_simple_molname("23Na-16O-1H") == "NaOH"
+    assert exact_molname_exomol_to_simple_molname("HeH_p") == "HeH_p"
+    assert (
+        exact_molname_exomol_to_simple_molname("trans-31P2-1H-2H") == "trans-31P2-1H-2H"
+    )  # convert not working
 
-    assert e2s("12C-16O2") == "CO2"
-    assert e2s("13C-16O2") == "CO2"
+    assert exact_molname_exomol_to_simple_molname("12C-16O2") == "CO2"
+    assert exact_molname_exomol_to_simple_molname("13C-16O2") == "CO2"
 
     # mdb=MdbExomol("/home/kawahara/exojax/data/CO/12C-16O/Li2015/")
     # mdb=MdbExomol("/home/kawahara/exojax/data/CH4/12C-1H4/YT34to10/",nurange=[6050.0,6150.0])
@@ -1549,12 +2194,12 @@ if __name__ == "__main__":
     # # sf.fetch_databank('hitran')  # placeholder. Load lines (will be replaced), load partition function.
     # # s_hit = sf.eq_spectrum(500, name='HITRAN')
 
-    #%% Test by direct caclulation
+    # %% Test by direct calculation
     # import pytest
 
     # print("Testing factory:", pytest.main(["../test/io/test_exomol.py"]))
 
-    #%% RADIS-like Example
+    # %% RADIS-like Example
     # uses fetch_exomol() internally
 
     from radis import calc_spectrum
@@ -1568,7 +2213,6 @@ if __name__ == "__main__":
         Tgas=1000,  # K
         mole_fraction=0.1,
         path_length=1,  # cm
-        # broadening_method="fft",  # @ dev: Doesn't work with 'voigt'
         databank=(
             "exomol",
             "YT10to10",
@@ -1660,7 +2304,11 @@ if __name__ == "__main__":
             # Load them: #temperature dependent criterion
             jdict = mdb.load(
                 local_files,
-                columns=[k for k in self.__slots__ if k not in ["logsij0"]],
+                columns=[
+                    k
+                    for k in self.__slots__
+                    if k not in ["logsij0", "eupper", "gupper"]
+                ],
                 lower_bound=([("nu_lines", wavenum_min)] if wavenum_min else [])
                 + ([("Sij0", mdb.crit)] if not np.isneginf(mdb.crit) else []),
                 upper_bound=([("nu_lines", wavenum_max)] if wavenum_max else []),
@@ -1670,6 +2318,11 @@ if __name__ == "__main__":
             # set attributes, accessible as e.g:  mdb.nu_lines
             for k in jdict.keys():
                 setattr(self, k, jdict[k])
+
+            # eupper and gupper are not stored in the cache:
+            # eupper = nu_lines + elower, and the degeneracy is cached as "gup"
+            self.eupper = self.nu_lines + self.elower
+            self.gupper = self.gup
 
     nus = np.linspace(1e7 / 1.630e4, 1e7 / 1.6305e4)
 
@@ -1697,7 +2350,7 @@ if __name__ == "__main__":
     )
     # ... ready to run Jax calculations
 
-    #%%
+    # %%
 
     # """ExoMol lines can be downloaded and accessed separately using
     # :py:func:`~radis.io.exomol.fetch_exomol`

@@ -38,7 +38,7 @@ a condition was added afterwards to the Spectrum class)::
 You can see more examples on the :ref:`Spectrum Database section <label_spectrum_database>`
 of the website.
 
--------------------------------------------------------------------------------
+
 """
 
 # TODO:
@@ -68,7 +68,6 @@ import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
 from numpy import array
-from scipy.interpolate import griddata
 
 from radis.misc.basics import all_in, is_float, list_if_float
 from radis.misc.debug import printdbg
@@ -85,8 +84,13 @@ def is_jsonable(x):
         #        json.dumps(x)
         json_tricks.dumps(x)
         return True
-    except:
+    except (TypeError, ValueError):
         return False
+
+
+def _is_file_like(obj):
+    """Check if obj is a file-like object."""
+    return hasattr(obj, "write") and callable(obj.write)
 
 
 # def jsonize(x):
@@ -153,10 +157,17 @@ def save(
     ----------
     s: Spectrum
         to save
-    path: str
-        filename to save. No extension needed. If filename already
+    path: str or file-like object
+        If a string: filename to save. No extension needed. If filename already
         exists then a digit is added. If filename is a directory then a new
         file is created within this directory.
+
+        If a file-like object (e.g., ``io.BytesIO``, ``io.StringIO``): writes
+        directly to the object without any file system operations. Use
+        ``BytesIO`` when ``compress=True`` (binary output), use ``StringIO``
+        when ``compress=False`` (text output). When using file-like objects,
+        the ``add_date``, ``add_info``, and ``if_exists_then`` parameters are
+        ignored.
     discard: list of str
         parameters to discard. To save some memory.
     compress: boolean
@@ -186,9 +197,10 @@ def save(
 
     Returns
     -------
-    fout: str
-        filename used (may be different from given path as new info or
-        incremental identifiers are added)
+    fout: str or file-like object
+        If path was a string: filename used (may be different from given path
+        as new info or incremental identifiers are added).
+        If path was a file-like object: returns the same object.
 
 
     See Also
@@ -201,12 +213,31 @@ def save(
     # 1) Format to JSON writable dictionary
     sjson = _format_to_jsondict(s, discard, compress, verbose=verbose)
 
-    # 2) Get final output name (add info, extension, increment number if needed)
+    # 2) Write to file-like object if provided
+    if _is_file_like(path):
+        if add_date and warnings:
+            warn("add_date ignored for file-like object")
+        if add_info and warnings:
+            warn("add_info ignored for file-like object")
+
+        if compress:
+            json_tricks.dump(
+                sjson, path, compression=True, properties={"ndarray_compact": True}
+            )
+        else:
+            json_tricks.dump(sjson, path, indent=4)
+
+        if verbose:
+            print(f"Spectrum stored to buffer ({path.tell() / 1e6:.2f} MB)")
+
+        return path
+
+    # 3) Get final output name (add info, extension, increment number if needed)
     fout = _get_fout_name(path, if_exists_then, add_date, add_info, sjson, verbose)
     if exists(fout) and if_exists_then == "ignore":
         return fout
 
-    # 3) Now is time to save
+    # 4) Now is time to save
     if compress:
         with open(fout, "wb") as f:
             json_tricks.dump(
@@ -223,11 +254,7 @@ def save(
             json_tricks.dump(sjson, f, indent=4)  # takes more space but more readable
 
     if verbose:
-        print(
-            "Spectrum stored in {0} ({1:.1f}Mb)".format(
-                fout, getsize(fout) / 1024 * 1e-3
-            )
-        )
+        print(f"Spectrum stored in {fout} ({getsize(fout) / 1024 * 1e-3:.1f}Mb)")
 
     return fout  # return final name
 
@@ -264,14 +291,10 @@ def _format_to_jsondict(s: Spectrum, discard, compress, verbose=True):
         v = sjson["conditions"][k]
         if not is_jsonable(v):
             if verbose:
-                printr(
-                    "Discarded {0} from conditions as not jsonable ({1})".format(
-                        k, type(v)
-                    )
-                )
+                printr(f"Discarded {k} from conditions as not jsonable ({type(v)})")
             del sjson["conditions"][k]
 
-    # if compress>=2, remove unecessary spectral quantities (that can be recomputed
+    # if compress>=2, remove unnecessary spectral quantities (that can be recomputed
     # from the rest)
     if compress >= 2:
         sjson["_q"] = sjson["_q"].copy()
@@ -311,26 +334,26 @@ def _get_fout_name(path, if_exists_then, add_date, add_info, sjson, verbose):
                 if k in ["Tvib"] and is_float(v):
                     # (dev): it can happen in multi-Tvib mode that Tvib is
                     # a str ('Tvib1,Tvib2,Tvib3') and not a float
-                    vs = "{0:.0f}".format(v)
+                    vs = f"{v:.0f}"
                 elif k in ["Telec", "Tgas", "Trot"]:
-                    vs = "{0:.0f}".format(v)
+                    vs = f"{v:.0f}"
                 # ... general case
                 elif is_float(v):
-                    vs = "{0:.3g}".format(v)
+                    vs = f"{v:.3g}"
                 else:
-                    vs = "{0}".format(v)
+                    vs = f"{v}"
 
                 try:
                     un = sjson["cond_units"][k]
                 except KeyError:  # units not defined, or no units for this condition
                     un = ""
-                info.append("{0}{1}{2}".format(k, vs, un))
+                info.append(f"{k}{vs}{un}")
                 # Note: should test for filename validity here.
                 # See https://stackoverflow.com/questions/9532499/check-whether-a-path-is-valid-in-python-without-creating-a-file-at-the-paths-ta
                 # but it looks long. Best is probably to just test write a file
             else:
                 if verbose:
-                    print(("Warning. {0} not a valid condition".format(k)))
+                    print(f"Warning. {k} not a valid condition")
         info = "_".join([_f for _f in info if _f])
     else:
         info = ""
@@ -360,15 +383,15 @@ def _get_fout_name(path, if_exists_then, add_date, add_info, sjson, verbose):
                 fout = join(fold, name)
         elif if_exists_then == "replace":
             if verbose:
-                print(("File exists and will be replaced: {0}".format(name)))
+                print(f"File exists and will be replaced: {name}")
         elif if_exists_then == "ignore":
             if verbose:
-                print(("File already exists : {0}. Ignoring".format(name)))
+                print(f"File already exists : {name}. Ignoring")
             # main function will return after this function returns.
         else:
             raise ValueError(
-                "File already exists {0}. Choose another filename".format(fout)
-                + ", or set the `if_exists_then` option to `replace` or ìncrement`"
+                f"File already exists {fout}. Choose another filename"
+                + ", or set the `if_exists_then` option to `replace` or `increment`"
             )
 
     return fout
@@ -400,12 +423,7 @@ def _compress(s: Spectrum, sjson):
 
     if len(discarded) > 0:
         print(
-            (
-                "Redundant quantities removed: {0}. Use s.update() after ".format(
-                    discarded
-                )
-                + "loading to regenerate them"
-            )
+            f"Redundant quantities removed: {discarded}. Use s.update() after loading to regenerate them"
         )
 
     return sjson
@@ -458,21 +476,13 @@ def load_spec(file, binary=True) -> Spectrum:  # , return_binary_status=False):
     # if it fails, retry with different format
     except (TypeError, Exception):
         print(
-            (
-                "Could not open file {0} with binary={1}. ".format(
-                    basename(file), binary
-                )
-                + "Trying with binary={0}".format(not binary)
-            )
+            f"Could not open file {basename(file)} with binary={binary}. "
+            f"Trying with binary={not binary}"
         )
         binary = not binary
         sload = _load(binary)
         # if it works:
-        print(
-            "Worked! Use binary={0} directly in load_spec for faster loading".format(
-                binary
-            )
-        )
+        print(f"Worked! Use binary={binary} directly in load_spec for faster loading")
 
     # Test format / correct deprecated format:
     sload, fixed = _fix_format(file, sload)
@@ -497,7 +507,7 @@ def _json_to_spec(sload, file="") -> Spectrum:
     Parameters
     ----------
     sload: dict
-        Spectrum object content stored under a dictonary
+        Spectrum object content stored under a dictionary
 
     Returns
     -------
@@ -513,10 +523,7 @@ def _json_to_spec(sload, file="") -> Spectrum:
             k: (np.array(v[0]), array(v[1])) for (k, v) in sload["quantities"].items()
         }
         warn(
-            "File {0}".format(basename(file))
-            + " has a deprecrated structure ("
-            + "quantities are stored with shared wavespace: uses less space). "
-            + "Regenerate database ASAP.",
+            f"File {basename(file)} has a deprecated structure (quantities are stored with shared wavespace: uses less space). Regenerate database ASAP.",
             DeprecationWarning,
         )
     else:
@@ -597,7 +604,7 @@ def _fix_format(file, sload):
     """Test format / correct deprecated format: The goal is to still be able to
     load old format precomputed spectra, and fix their attribute names.
 
-    Save them again to fix the warnigns definitly.
+    Save them again to fix the warnings definitely.
 
     Returns
     -------
@@ -613,10 +620,7 @@ def _fix_format(file, sload):
 
     if "q" in sload:
         printr(
-            "File {0}".format(basename(file))
-            + " has a deprecrated structure (key "
-            + "q replaced with _q). Fixed this time, but regenerate "
-            + "database ASAP."
+            f"File {basename(file)} has a deprecated structure (key q replaced with _q). Fixed this time, but regenerate database ASAP."
         )  # , DeprecationWarning)
         sload["_q"] = sload.pop("q")
         sload["_q_conv"] = sload.pop("q_conv")
@@ -628,10 +632,7 @@ def _fix_format(file, sload):
             del sload["_q_conv"]
         else:
             printr(
-                "File {0}".format(basename(file))
-                + " has a deprecrated structure (key "
-                + "_q_conv removed in 0.9.30). Fixed this time, but regenerate "
-                + "database for faster loading."
+                f"File {basename(file)} has a deprecated structure (key _q_conv removed in 0.9.30). Fixed this time, but regenerate database for faster loading."
             )
             if not "_q" in sload or len(sload["_q"]) == 0:
                 # only convolved quantities; just replace the dict
@@ -657,65 +658,61 @@ def _fix_format(file, sload):
 
         else:
             raise KeyError(
-                "Spectrum 'conditions' dict should at least have a "
-                + "'waveunit' key. Got: {0}".format(list(sload["conditions"].keys()))
+                f"Spectrum 'conditions' dict should at least have a 'waveunit' key. Got: {list(sload['conditions'].keys())}"
             ) from err
 
-    # propagation medium removed in 0.9.22, replaced with 'nm' and 'nm_vac' in
-    # waveunit directly
-    if "medium" in sload["conditions"]:
+    # propagation medium was removed in 0.9.22 (replaced with 'nm' and 'nm_vac'
+    # in waveunit) but reintroduced in PR #982 (issue #707) as a computation
+    # medium stored in conditions. Only treat as the pre-0.9.22 deprecated
+    # structure when waveunit == 'nm' (old files encoded the medium there).
+    if "medium" in sload["conditions"] and sload["conditions"].get("waveunit") == "nm":
         printr(
-            "File {0}".format(basename(file))
-            + " has a deprecrated structure (key "
-            + "medium removed in 0.9.22). Fixing this time, but regenerate "
-            + "database ASAP."
+            f"File {basename(file)} has a deprecated structure (key medium removed in 0.9.22). Fixing this time, but regenerate database ASAP."
         )  # , DeprecationWarning)
-        # Fix: rewrite waveunit
-        assert "waveunit" in sload["conditions"]
-        if sload["conditions"]["waveunit"] == "cm-1":
-            pass  # does not change anything, no need to report
-        else:  # wavelength is in air or vacuum.
-            assert sload["conditions"]["waveunit"] == "nm"
-            if sload["conditions"]["medium"] == "air":
-                sload["conditions"]["waveunit"] = "nm"
-            elif sload["conditions"]["medium"] == "vacuum":
-                sload["conditions"]["waveunit"] = "nm_vac"
-            else:
-                raise ValueError(sload["conditions"]["medium"])
-        # fix: delete medium key
+        if sload["conditions"]["medium"] == "air":
+            sload["conditions"]["waveunit"] = "nm"
+        elif sload["conditions"]["medium"] == "vacuum":
+            sload["conditions"]["waveunit"] = "nm_vac"
+        else:
+            raise ValueError(sload["conditions"]["medium"])
         del sload["conditions"]["medium"]
         fixed = True
 
     if "isotope_identifier" in sload["conditions"]:
         printr(
-            "File {0}".format(basename(file))
-            + " has a deprecrated structure (key "
-            + "isotope_identifier replaced with isotope). Fixed this time, but regenerate "
-            + "database ASAP."
+            f"File {basename(file)} has a deprecated structure (key isotope_identifier replaced with isotope). Fixed this time, but regenerate database ASAP."
         )  # , DeprecationWarning)
         sload["conditions"]["isotope"] = sload["conditions"].pop("isotope_identifier")
         fixed = True
 
+    if "pressure_mbar" in sload["conditions"]:
+        printr(
+            f"File {basename(file)} has a deprecated structure (key pressure_mbar replaced with pressure). Fixed this time, but regenerate database ASAP."
+        )  # , DeprecationWarning)
+        sload["conditions"]["pressure"] = (
+            sload["conditions"].pop("pressure_mbar") * 1e-3
+        )
+        sload["cond_units"]["pressure"] = "bar"
+        fixed = True
+
     if "air_pressure_mbar" in sload["conditions"]:
         printr(
-            "File {0}".format(basename(file))
-            + " has a deprecrated structure (key "
-            + "air_pressure_mbar replaced with pressure_mbar). Fixed this time, but regenerate "
+            f"File {basename(file)}"
+            + " has a deprecated structure (key "
+            + "air_pressure_mbar replaced with pressure). Fixed this time, but regenerate "
             + "database ASAP."
         )  # , DeprecationWarning)
-        sload["conditions"]["pressure_mbar"] = sload["conditions"].pop(
-            "air_pressure_mbar"
+        sload["conditions"]["pressure"] = (
+            sload["conditions"].pop("air_pressure_mbar") * 1e-3
         )
+        sload["cond_units"]["pressure"] = "bar"
         fixed = True
 
     if "isotope" in sload["conditions"]:
         isotope = sload["conditions"]["isotope"]
         if not isinstance(isotope, str):
             printr(
-                "File {0}".format(basename(file))
-                + " has a deprecrated structure (key "
-                + "isotope is now a string). Fixed this time, but regenerate "
-                + "database ASAP."
+                f"File {basename(file)} has a deprecated structure (key isotope is now a string). Fixed this time, but regenerate database ASAP."
             )  # , DeprecationWarning)
             # Fix it:
             sload["conditions"]["isotope"] = ",".join(
@@ -727,8 +724,8 @@ def _fix_format(file, sload):
         dbpath = sload["conditions"]["dbpath"]
         if not isinstance(dbpath, str):
             printr(
-                "File {0}".format(basename(file))
-                + " has a deprecrated structure (key "
+                f"File {basename(file)}"
+                + " has a deprecated structure (key "
                 + "dbpath is now a string). Fixed this time, but regenerate "
                 + "database ASAP."
             )  # , DeprecationWarning)
@@ -759,12 +756,7 @@ def _fix_format(file, sload):
             path = sload["conditions"][key]
             if path is not None and not isinstance(path, str):
                 printr(
-                    "File {0}".format(basename(file))
-                    + " has a deprecrated structure (key "
-                    + "{0} is now a string). Fixed this time, but regenerate ".format(
-                        key
-                    )
-                    + "database ASAP."
+                    f"File {basename(file)} has a deprecated structure (key {key} is now a string). Fixed this time, but regenerate database ASAP."
                 )  # , DeprecationWarning)
                 # Fix it:
                 sload["conditions"][key] = path.replace("\\", "/")
@@ -811,10 +803,7 @@ def _fix_format(file, sload):
                 except KeyError:
                     # Not all keys necessary to decide. Assume False
                     warn(
-                        "Missing keys to tell if Spectrum {0} is at equilibrium".format(
-                            file
-                        )
-                        + ". Update spectrum manually"
+                        f"Missing keys to tell if Spectrum {file} is at equilibrium. Update spectrum manually"
                     )
                     return None
 
@@ -824,12 +813,8 @@ def _fix_format(file, sload):
                 sload["conditions"]["thermal_equilibrium"] = equilibrium
                 fixed = True
                 printr(
-                    "File {0}".format(basename(file))
-                    + " has a deprecrated structure ("
-                    + "thermal_equilibrium not defined). Fixed it this time (guessed {0})".format(
-                        equilibrium
-                    )
-                    + ", but regenerate file ASAP."
+                    f"File {basename(file)} has a deprecated structure (thermal_equilibrium not defined)."
+                    + f"Fixed it this time (guessed {equilibrium}), but regenerate file ASAP."
                 )  # , DeprecationWarning)
 
     # Fix lines format HITRAN_CLASS_1 molecules
@@ -839,8 +824,8 @@ def _fix_format(file, sload):
 
         if "v1u" in lines and get_molecule(lines.id.iloc[0]) in HITRAN_CLASS1:
             printr(
-                "File {0}".format(basename(file))
-                + " has a deprecrated structure "
+                f"File {basename(file)}"
+                + " has a deprecated structure "
                 + "(v1u in lines is now called vu). Fixed this time, but regenerate "
                 + "database ASAP."
             )
@@ -855,18 +840,14 @@ def _fix_format(file, sload):
         for var, unit in sload["units"].items():
             if unit in ["I/I0", "-ln(I/I0)", "eps"]:
                 printr(
-                    "File {0}".format(basename(file))
-                    + " has a deprecrated structure "
-                    + "(adimensioned units are now stored as ''). Fixed this time, but regenerate "
-                    + "database ASAP."
+                    f"File {basename(file)} has a deprecated structure "
+                    f"(adimensioned units are now stored as ''). Fixed this time, but regenerate "
+                    f"database ASAP."
                 )
                 sload["units"][var] = ""
             if "cm_1" in unit:
                 printr(
-                    "File {0}".format(basename(file))
-                    + " has a deprecrated structure "
-                    + "(cm_1 is now written cm-1''). Fixed this time, but regenerate "
-                    + "database ASAP."
+                    f"File {basename(file)} has a deprecated structure (cm_1 is now written cm-1''). Fixed this time, but regenerate database ASAP."
                 )
                 sload["units"][var] = sload["units"][var].replace("cm_1", "cm-1")
 
@@ -905,7 +886,7 @@ def _update_to_latest_format(s, file, binary):
 
         s.store(file, compress=binary, if_exists_then="replace", discard=[])
 
-        printr("File {0} auto-updated to latest RADIS format".format(file))
+        printr(f"File {file} auto-updated to latest RADIS format")
 
         return
 
@@ -944,8 +925,7 @@ def plot_spec(file, what="radiance", title=True, **kwargs):
         s = file
     else:
         raise ValueError(
-            "file should be a string, or a Spectrum object directly. "
-            + "Got {0}".format(type(file))
+            f"file should be a string, or a Spectrum object directly. Got {type(file)}"
         )
 
     try:
@@ -954,12 +934,12 @@ def plot_spec(file, what="radiance", title=True, **kwargs):
         try:
             print((sys.exc_info()[0], sys.exc_info()[1]))
             s.plot(what + "_noslit", **kwargs)  # who knows maybe it will work :)
-            print(("Printing {0} instead".format(what + "_noslit")))
-        except:
+            print(f"Printing {what + '_noslit'} instead")
+        except KeyError:
             print((sys.exc_info()[0], sys.exc_info()[1]))
             # Plot something
             s.plot(s.get_vars()[0], **kwargs)
-            print(("Printing {0} instead".format(s.get_vars()[0])))
+            print(f"Printing {s.get_vars()[0]} instead")
 
     if title and s.file:
         plt.title(basename(s.file))
@@ -972,9 +952,49 @@ def plot_spec(file, what="radiance", title=True, **kwargs):
 # ... loads a list of spectra and manipulate them
 
 
+def query(df, conditions="", **kwconditions):
+
+    # Find Spectrum that match conditions
+    if conditions != "":  # ... with input conditions query directly
+        dg = df.query(conditions)
+    else:  # ... first write input conditions query
+        query = []
+        for k, v in kwconditions.items():
+            if isinstance(v, str):
+                query.append(f"{k} == r'{v}'")
+            elif v is None:
+                # query "k == None" doesn't work. We use a workaround,
+                # checking if the column is different from itself (i.e. : is None):
+                # https://stackoverflow.com/a/32207819/5622825
+                query.append(f"{k} != {k}")
+            else:
+                #                    query.append(f"{k} == {v}")
+                query.append(f"{k} == {v}")
+            print(query)
+        # There is a limitation in numpy: a max of 32 arguments is required.
+        # Below we write a workaround when the Spectrum has more than 32 conditions
+        if len(query) < 32:
+            query = " & ".join(query)
+            if __debug__:
+                printdbg(f"Database query: {query}")
+            dg = df.query(query)
+        else:
+            # cut in <32-long parts
+            N = len(query) // 32 + 1
+            querypart = " & ".join(query[::N])
+            dg = df.query(querypart)
+            for i in range(1, N + 1):
+                querypart = " & ".join(query[i::N])
+                if __debug__:
+                    printdbg(f"Database query: {querypart}")
+                dg = dg.query(querypart)
+
+    return dg
+
+
 class SpecList(object):
     def __init__(self, *spectra, **kwargs):
-        """A list of Spectrum, with various methods to manage them.
+        r"""A list of Spectrum, with various methods to manage them.
 
         .. warning::     still new in 0.9.17
         """
@@ -986,7 +1006,7 @@ class SpecList(object):
         self.verbose = verbose
 
     def _create_df(self, *spectra):
-        """Returns Dataframe of spectra with conditions.
+        r"""Returns Dataframe of spectra with conditions.
 
         Parameters
         ----------
@@ -1012,7 +1032,7 @@ class SpecList(object):
         return pd.DataFrame(db)
 
     def conditions(self):
-        """Show conditions in database."""
+        r"""Show conditions in database."""
 
         cond = list(self.df.columns)
 
@@ -1024,7 +1044,7 @@ class SpecList(object):
         return cond
 
     def see(self, columns=None, *args):
-        """Shows Spectrum database with all conditions (``columns=None``) or
+        r"""Shows Spectrum database with all conditions (``columns=None``) or
         specific conditions.
 
         Parameters
@@ -1041,7 +1061,7 @@ class SpecList(object):
         -----
 
         Makes the 'file' column the index, and also discard the 'Spectrum' column
-        (that holds all the data) for readibility
+        (that holds all the data) for readability
         """
 
         if len(self) == 0:
@@ -1060,15 +1080,13 @@ class SpecList(object):
         for c in columns:
             if not c in self.df.columns:
                 raise ValueError(
-                    "`{0}` is not a column name. Use one of {1}".format(
-                        c, self.df.columns
-                    )
+                    f"`{c}` is not a column name. Use one of {self.df.columns}"
                 )
 
         return dg.reindex(columns=columns)
 
     def view(self, columns=None, *args):
-        """alias of :py:meth:`~radis.tools.database.SpecList.see`
+        r"""alias of :py:meth:`~radis.tools.database.SpecList.see`
 
         See Also
         --------
@@ -1079,7 +1097,7 @@ class SpecList(object):
         return self.see(columns=columns, *args)
 
     def map(self, function):
-        """Apply ``function`` to all Spectra in database.
+        r"""Apply ``function`` to all Spectra in database.
 
         Examples
         --------
@@ -1119,7 +1137,7 @@ class SpecList(object):
             function(s)
 
     def _load_existing_files(self, files):
-        """Loadspectra already registered in the database.
+        r"""Loadspectra already registered in the database.
 
         Parameters
         ----------
@@ -1137,10 +1155,7 @@ class SpecList(object):
             batch_size = self.batch_size
             if self.verbose:
                 print(
-                    "*** Loading the database with {0} ".format(
-                        nJobs if nJobs > 0 else f"all minus {abs(nJobs+1)}"
-                    )
-                    + "processor(s) ({0} files)***".format(len(files))
+                    f"*** Loading the database with {nJobs if nJobs > 0 else f'all minus {abs(nJobs+1)}'} processor(s) ({len(files)} files)***"
                 )
 
             def funLoad(f):
@@ -1148,9 +1163,7 @@ class SpecList(object):
                 indx = self.df.index[self.df.index[self.df["file"] == f]].to_list()
                 if len(indx) > 1:
                     raise ValueError(
-                        "Multiple files found for the name {} of indexes {}. Update the database manually".format(
-                            f, indx
-                        )
+                        f"Multiple files found for the name {f} of indexes {indx}. Update the database manually"
                     )
                 # self.df.loc[indx[0],"Spectrum"] = spectrum
                 return indx[0], spectrum
@@ -1165,16 +1178,14 @@ class SpecList(object):
                 idx = self.df.index[self.df.index[self.df["file"] == f]].to_list()
                 if len(idx) > 1:
                     raise ValueError(
-                        "Multiple files found for the name {} of indexes {}. Update the database manually".format(
-                            f, idx
-                        )
+                        f"Multiple files found for the name {f} of indexes {idx}. Update the database manually"
                     )
                 spectrum = load_spec(join(self.path, f), binary=self.binary)
                 self.df.loc[idx[0], "Spectrum"] = spectrum
         return list(self.df["Spectrum"])
 
     def get(self, conditions="", **kwconditions):
-        """Returns a list of spectra that match given conditions.
+        r"""Returns a list of spectra that match given conditions.
 
         Parameters
         ----------
@@ -1231,12 +1242,10 @@ class SpecList(object):
         scale_if_possible = kwconditions.pop("scale_if_possible", False)
 
         # Test inputs
-        for (k, _) in kwconditions.items():
+        for k, _ in kwconditions.items():
             if not k in self.df.columns:
                 raise ValueError(
-                    "{0} not a correct condition name. Use one of: {1}".format(
-                        k, self.df.columns
-                    )
+                    f"{k} not a correct condition name. Use one of: {self.df.columns}"
                 )
         if len(self.df) == 0:
             warn("Empty database")
@@ -1262,44 +1271,9 @@ class SpecList(object):
             out = list(self.df["Spectrum"])
 
         else:
-            # Find Spectrum that match conditions
-            if conditions != "":  # ... with input conditions query directly
-                dg = self.df.query(conditions)
-            else:  # ... first write input conditions query
-                query = []
-                for (k, v) in kwconditions.items():
-                    if isinstance(v, str):
-                        query.append("{0} == r'{1}'".format(k, v))
-                    elif v is None:
-                        # query "k == None" doesn't work. We use a workaround,
-                        # checking if the column is different from itself (i.e. : is None):
-                        # https://stackoverflow.com/a/32207819/5622825
-                        query.append(f"{k} != {k}")
-                    else:
-                        #                    query.append('{0} == {1}'.format(k,v))
-                        query.append("{0} == {1}".format(k, v.__repr__()))
-                        # ... for som reason {1}.format() would remove some digit
-                        # ... to floats in Python2. Calling .__repr__() keeps
-                        # ... the correct format, and has no other consequences as far
-                        # ... as I can tell
 
-                # There is a limitation in numpy: a max of 32 arguments is required.
-                # Below we write a workaround when the Spectrum has more than 32 conditions
-                if len(query) < 32:
-                    query = " & ".join(query)
-                    if __debug__:
-                        printdbg("Database query: {0}".format(query))
-                    dg = self.df.query(query)
-                else:
-                    # cut in <32-long parts
-                    N = len(query) // 32 + 1
-                    querypart = " & ".join(query[::N])
-                    dg = self.df.query(querypart)
-                    for i in range(1, N + 1):
-                        querypart = " & ".join(query[i::N])
-                        if __debug__:
-                            printdbg("Database query: {0}".format(querypart))
-                        dg = dg.query(querypart)
+            dg = query(self.df, conditions, **kwconditions)
+
             # Get all unloaded Spectrum objects and load them
             files = dg["file"][dg["Spectrum"].isnull()]
 
@@ -1318,12 +1292,12 @@ class SpecList(object):
                     elif k == "mole_fraction":
                         s.rescale_mole_fraction(v)
                     else:
-                        raise KeyError("cant rescale this: {0}".format(k))
+                        raise KeyError(f"can't rescale this: {k}")
 
         return out
 
     def get_unique(self, conditions="", scale_if_possible=False, **kwconditions):
-        """Returns a spectrum that match given conditions.
+        r"""Returns a spectrum that match given conditions.
 
         Raises an error if the spectrum is not unique.
 
@@ -1351,7 +1325,7 @@ class SpecList(object):
                 prevVerbose = kwconditions.get("verbose", None)
                 kwconditions["verbose"] = True
                 self.get_closest(**kwconditions)  # note: wont work with conditions=..
-            except:
+            except Exception:
                 pass
             finally:
                 if prevVerbose is not None:
@@ -1361,14 +1335,14 @@ class SpecList(object):
                 )
         elif len(out) > 1:
             raise ValueError(
-                "Spectrum is not unique ({0} match found)".format(len(out))
+                f"Spectrum is not unique ({len(out)} match found)"
                 + ' Think about using "db.find_duplicates()"'
             )
         else:
             return out[0]
 
     def get_closest(self, scale_if_possible=True, **kwconditions):
-        """Returns the Spectra in the database that is the closest to the input
+        r"""Returns the Spectra in the database that is the closest to the input
         conditions.
 
         Note that for non-numeric values only equals should be given.
@@ -1421,15 +1395,28 @@ class SpecList(object):
         #        split_columns = kwconditions.pop('split_columns', [])     #: type: bool
 
         # Check all conditions exist
-        for (k, _) in kwconditions.items():
+        for k, _ in kwconditions.items():
             if not k in self.df.columns:
                 raise ValueError(
-                    "{0} not a correct condition name. Use one of: {1}".format(
-                        k, self.df.columns
-                    )
+                    f"{k} not a correct condition name. Use one of: {self.df.columns}"
                 )
 
-        dg = self.df.reindex(columns=[k for k in self.df.columns if k != "Spectrum"])
+        numeric_columns = self.df.select_dtypes(include=np.number).columns.tolist()
+
+        # For non numeric values, assert equal :
+        # ....
+        kwconditions_non_numeric = {
+            k: v
+            for (k, v) in kwconditions.items()
+            if k not in numeric_columns and k != "Spectrum"
+        }
+        if len(kwconditions_non_numeric) == 0:
+            df_num = self.df
+        else:
+            df_num = query(self.df, **kwconditions_non_numeric)
+
+        # For Numeric values : find distance
+        dg = df_num.reindex(columns=[k for k in df_num.columns if k in numeric_columns])
 
         if scale_if_possible:
             # Remove scalable inputs from distance calculation variables (unless
@@ -1455,7 +1442,7 @@ class SpecList(object):
                 #            #     a  ->   (a-mean)/std  € [0-1]
                 #            # Distance becomes:
                 #            #     d^2 ->  sum((a-target)/std)^2
-                #            # Problem when std == 0! That means this dimension is not discrimant
+                #            # Problem when std == 0! That means this dimension is not discriminant
                 #            # anyway
                 #            if std[k] == 0:
                 #                # for this conditions all parameters have the same value.
@@ -1476,7 +1463,7 @@ class SpecList(object):
                     except TypeError as err2:
                         print(sys.exc_info())
                         raise TypeError(
-                            "An error occured (see above) when calculating "
+                            "An error occurred (see above) when calculating "
                             + f"(dg[{k}] - {v}). Example: "
                             + f"({dg[k].iloc[0]} - {v}). "
                             + "Check that your requested conditions match "
@@ -1512,33 +1499,19 @@ class SpecList(object):
 
         if verbose > 1:
             print(
-                (
-                    "{:^7} \t".format(self.df.molecule[0])
-                    + "\t".join(["{0}".format(k) for k in kwconditions.keys()])
-                )
+                f"{self.df.molecule[0]:^7} \t"
+                + "\t".join([f"{k}" for k in kwconditions.keys()])
             )
+            print("Look up \t" + "\t".join([f"{v:.3g}" for v in kwconditions.values()]))
             print(
-                (
-                    "Look up \t"
-                    + "\t".join(["{0:.3g}".format(v) for v in kwconditions.values()])
-                )
-            )
-            print(
-                (
-                    "Got     \t"
-                    + "\t".join(
-                        [
-                            "{0:.3g}".format(sout.conditions[k])
-                            for k in kwconditions.keys()
-                        ]
-                    )
-                )
+                "Got     \t"
+                + "\t".join([f"{sout.conditions[k]:.3g}" for k in kwconditions.keys()])
             )
 
         return sout
 
     def get_items(self, condition):
-        """Returns all Spectra in database under a dictionary; indexed by
+        r"""Returns all Spectra in database under a dictionary; indexed by
         ``condition``
 
         Requires that ``condition`` is unique
@@ -1568,21 +1541,19 @@ class SpecList(object):
 
         if not self.df[condition].is_unique:
             raise ValueError(
-                "Values in {0} must be unique to use get_items(). Got {1}".format(
-                    condition, self.see(condition)[self.see(condition).duplicated()]
-                )
+                f"Values in {condition} must be unique to use get_items(). Got {self.see(condition)[self.see(condition).duplicated()]}"
             )
 
         return dict(zip(self.df[condition], self.df.Spectrum))
 
     def create_fname_grid(self, conditions):
-        """Create a 2D-grid of filenames for the list of parameters ``conditions``
+        r"""Create a 2D-grid of filenames for the list of parameters ``conditions``
 
         Examples
         --------
         ::
 
-            db.create_fname_grid(["Tgas", "pressure_mbar"])
+            db.create_fname_grid(["Tgas", "pressure"])
 
         See Also
         --------
@@ -1600,7 +1571,7 @@ class SpecList(object):
         )
 
     def __iter__(self):
-        """Iterate over all Spectra in database.
+        r"""Iterate over all Spectra in database.
 
         .. warning::
 
@@ -1637,7 +1608,7 @@ class SpecList(object):
         return self.get(inplace=True).__iter__()
 
     def keys(self):
-        """Iterate over all {path} in database.
+        r"""Iterate over all {path} in database.
 
         See Also
         --------
@@ -1650,7 +1621,7 @@ class SpecList(object):
         return list(self.to_dict().keys())
 
     def values(self):
-        """Iterate over all {Spectrum} in database.
+        r"""Iterate over all {Spectrum} in database.
 
         See Also
         --------
@@ -1663,7 +1634,7 @@ class SpecList(object):
         return list(self.to_dict().values())
 
     def items(self):
-        """Iterate over all :py:class:`~radis.spectrum.spectrum.Spectrum` in
+        r"""Iterate over all :py:class:`~radis.spectrum.spectrum.Spectrum` in
         database.
 
         Examples
@@ -1691,7 +1662,7 @@ class SpecList(object):
         return list(self.to_dict().items())
 
     def plot(self, nfig=None, legend=True, **kwargs):
-        """Plot all spectra in database.
+        r"""Plot all spectra in database.
 
         Parameters
         ----------
@@ -1736,7 +1707,7 @@ class SpecList(object):
         return fig, ax
 
     def plot_cond(self, cond_x, cond_y, z_value=None, nfig=None):
-        """Plot database conditions available:
+        r"""Plot database conditions available:
 
         Parameters
         ----------
@@ -1791,6 +1762,8 @@ class SpecList(object):
             xarr = np.linspace(min(x), max(x))
             yarr = np.linspace(min(y), max(y))
             mx, my = np.meshgrid(xarr, yarr)
+            from scipy.interpolate import griddata
+
             zgrid = griddata((x, y), z, (mx, my), method="linear", fill_value=np.nan)
             levels = np.linspace(min(z), max(z), 20)
             ax.contourf(
@@ -1856,10 +1829,10 @@ class SpecDatabase(SpecList):
 
     Other Parameters
     ----------------
-    *input for :class:`~joblib.parallel.Parallel` loading of database*
+    Input for :class:`~joblib.parallel.Parallel` loading of database:
 
     nJobs: int
-        Number of processors to use to load a database (usefull for big
+        Number of processors to use to load a database (useful for big
         databases). BE CAREFULL, no check is done on processor use prior
         to the execution ! Default ``-2``: use all but 1 processors.
         Use ``1`` for single processor.
@@ -1940,13 +1913,13 @@ class SpecDatabase(SpecList):
         update_register_only=False,
     ):
         # TODO @devs: generate a SpecDatabase from a dict.
-        # use the key of the dict insted of the file.
+        # use the key of the dict instead of the file.
 
         # Assert name looks like a directory
         name, ext = splitext(str(path))
 
         if ext != "":
-            raise ValueError("Database should be a directory: {0}".format(path))
+            raise ValueError(f"Database should be a directory: {path}")
 
         self.name = basename(abspath(name))
         self.path = path
@@ -1955,12 +1928,10 @@ class SpecDatabase(SpecList):
             # create it
             os.mkdir(path)
             if verbose:
-                print(
-                    ("Database {0} initialised in {1}".format(self.name, dirname(path)))
-                )
+                print(f"Database {self.name} initialised in {dirname(path)}")
         else:
             if verbose:
-                print(("Loading database {0}".format(self.name)))
+                print(f"Loading database {self.name}")
 
         #        self.df = None               # created in SpecList.__init__()
         #        self.verbose = verbose       # created in SpecList.__init__()
@@ -1995,10 +1966,7 @@ class SpecDatabase(SpecList):
                 return self.update(force_reload=True, filt=filt)
             if len(csv_file) > 1:
                 raise ValueError(
-                    "Only 1 csv file should be in the database directory but {0} found : {1}".format(
-                        len(csv_file), csv_file
-                    )
-                    + ". Clean the files then initialize the database with lazy_loading=False"
+                    f"Only 1 csv file should be in the database directory but {len(csv_file)} found: {csv_file}. Clean the files then initialize the database with lazy_loading=False"
                 )
             spec_files = [f for f in os.listdir(self.path) if f.endswith(".spec")]
             # Initialize database without loading the spectra
@@ -2008,17 +1976,13 @@ class SpecDatabase(SpecList):
 
             if len(self.df["file"]) != len(spec_files):
                 raise ValueError(
-                    "Number of files stored in {0} ({1}) doesn't match the number of files found in the database folder ({2}). Update the csv first by setting lazy_loading=False".format(
-                        csv_file[0], len(self.df["file"]), len(spec_files)
-                    )
+                    f"Number of files stored in {csv_file[0]} ({len(self.df['file'])}) doesn't match the number of files found in the database folder ({len(spec_files)}). Update the csv first by setting lazy_loading=False"
                 )
             # Check file was not modified since it was registered in the .csv
             for f in spec_files:
                 if not f in self.df["file"].values:
                     raise ValueError(
-                        "{} not found in the csv registry.  Update the csv first with `SpecDatabase(..., lazy_loading=False)`".format(
-                            f
-                        )
+                        f"{f} not found in the csv registry. Update the csv first with `SpecDatabase(..., lazy_loading=False)`"
                     )
                 else:
                     if "last_modified" in self.df:
@@ -2031,9 +1995,7 @@ class SpecDatabase(SpecList):
                             os.path.getmtime(join(self.path, f)), 2
                         ):  # take rounded numbers to prevent errors
                             raise ValueError(
-                                "Spectrum {} last modification don't match the date stored in the csv. Update the database first with `SpecDatabase(..., lazy_loading=False)`".format(
-                                    f
-                                )
+                                f"Spectrum {f} last modification doesn't match the date stored in the csv. Update the database first with `SpecDatabase(..., lazy_loading=False)`"
                             )
                     else:
                         raise ValueError(
@@ -2041,7 +2003,7 @@ class SpecDatabase(SpecList):
                         )
 
     def update(self, force_reload=False, filt=".spec", update_register_only=False):
-        """Reloads database, updates internal index structure and export it in
+        r"""Reloads database, updates internal index structure and export it in
         ``<database>.csv``.
 
         Parameters
@@ -2092,7 +2054,7 @@ class SpecDatabase(SpecList):
         self.print_index()
 
     def compress_to(self, new_folder, compress=True, if_exists_then="error"):
-        """Saves the Database in a new folder with all Spectrum objects under
+        r"""Saves the Database in a new folder with all Spectrum objects under
         compressed (binary) format. Read/write is much faster. After the
         operation, a new database should be initialized in the new_folder to
         access the new Spectrum.
@@ -2104,7 +2066,7 @@ class SpecDatabase(SpecList):
             it is created.
         compress: boolean, or 2
             if ``True``, saves under binary format. Faster and takes less space.
-            If ``2``, additionaly remove all redundant quantities.
+            If ``2``, additionally remove all redundant quantities.
         if_exists_then: ``'increment'``, ``'replace'``, ``'error'``, ``'ignore'``
             what to do if file already exists. If ``'increment'`` an incremental digit
             is added. If ``'replace'`` file is replaced (!). If ``'ignore'`` the
@@ -2129,7 +2091,7 @@ class SpecDatabase(SpecList):
             )
 
         if self.verbose:
-            print("Database compressed to {0}".format(new_folder))
+            print(f"Database compressed to {new_folder}")
 
     def print_index(self, file=None):
         if file is None:
@@ -2139,21 +2101,17 @@ class SpecDatabase(SpecList):
             try:
                 self.see().to_csv(file)
             except PermissionError:
-                warn(
-                    "Database index could not be updated: {0}".format(sys.exc_info()[1])
-                )
+                warn(f"Database index could not be updated: {sys.exc_info()[1]}")
         else:
             try:
                 os.remove(file)  # if database existed but files were deleted
             except PermissionError:
-                warn(
-                    "Database index could not be updated: {0}".format(sys.exc_info()[1])
-                )
+                warn(f"Database index could not be updated: {sys.exc_info()[1]}")
             except FileNotFoundError:
                 pass
 
     def find_duplicates(self, columns=None):
-        """Find spectra with same conditions. The first duplicated spectrum
+        r"""Find spectra with same conditions. The first duplicated spectrum
         will be ``'False'``, the following will be ``'True'`` (see
         .duplicated()).
 
@@ -2178,17 +2136,12 @@ class SpecDatabase(SpecList):
 
         """
         dg = self.see(columns=columns).astype(str).duplicated()
-        # need to convert eveything as a str to avoid comparaison problems (Minou)
+        # need to convert everything as a str to avoid comparison problems (Minou)
         if columns is None:
             columns = "all"
 
         if self.verbose:
-            print(
-                (
-                    "{0} duplicate(s) found".format(dg.sum())
-                    + " based on columns: {0}".format(columns)
-                )
-            )
+            print(f"{dg.sum()} duplicate(s) found based on columns: {columns}")
 
         onlyDuplicatedFiles = dg[dg == True]
         return onlyDuplicatedFiles
@@ -2196,7 +2149,7 @@ class SpecDatabase(SpecList):
     def add(
         self, spectrum: Spectrum, store_name=None, if_exists_then="increment", **kwargs
     ):
-        """Add Spectrum to database, whether it's a
+        r"""Add Spectrum to database, whether it's a
         :py:class:`~radis.spectrum.spectrum.Spectrum` object or a file that
         stores one. Check it's not in database already.
 
@@ -2284,7 +2237,7 @@ class SpecDatabase(SpecList):
         store_path = join(self.path, str(store_name))
         if exists(store_path) and if_exists_then == "ignore":
             if self.verbose:
-                print(("File already exists : {0}. Ignoring".format(store_name)))
+                print(f"File already exists : {store_name}. Ignoring")
             return
 
         # First, store the spectrum in a file
@@ -2313,24 +2266,21 @@ class SpecDatabase(SpecList):
         # ... input is a file name. Copy it in database and load it
         elif isinstance(spectrum, str):
             if not exists(spectrum):
-                raise FileNotFoundError("File doesnt exist: {0}".format(spectrum))
+                raise FileNotFoundError(f"File doesn't exist: {spectrum}")
 
             fd, name = split(spectrum)
 
             # Assert a similar case name is not in database already
             if spectrum in list(self.df["file"]):
                 raise ValueError(
-                    "File already in database: {0}. Database filenames should be unique".format(
-                        spectrum
-                    )
+                    f"File already in database: {spectrum}. Database filenames should be unique"
                 )
 
             if abspath(fd) != abspath(self.path):
                 # Assert file doesnt exist in database already
                 if name in os.listdir(self.path):
                     raise ValueError(
-                        "File already in database folder: {0}".format(name)
-                        + ". Use db.update() if you added it there manually"
+                        f"File already in database folder: {name}. Use db.update() if you added it there manually"
                     )
                 # Ok. Copy it.
                 file = join(self.path, name)
@@ -2343,11 +2293,13 @@ class SpecDatabase(SpecList):
                 file = spectrum
 
         else:
-            raise ValueError("Unvalid Spectrum type: {0}".format(type(spectrum)))
+            raise ValueError(f"Invalid Spectrum type: {type(spectrum)}")
 
         # Now register the spectrum in the database :
         spectrum_conditions = self._load_new_file(file, binary=compress)
-        self.df = self.df.append(spectrum_conditions, ignore_index=True)
+        self.df = pd.concat(
+            [self.df, pd.DataFrame([spectrum_conditions])], ignore_index=True
+        )
 
         # Update index .csv
         self.print_index()
@@ -2355,7 +2307,7 @@ class SpecDatabase(SpecList):
         return file
 
     def interpolate(self, **kwconditions):
-        """Interpolate existing spectra from the database to generate a new spectrum
+        r"""Interpolate existing spectra from the database to generate a new spectrum
         with conditions kwargs
 
         Examples
@@ -2413,9 +2365,9 @@ class SpecDatabase(SpecList):
         # case, use s_left.take(var)   with 'var' given in parameters of interpolate()
         # Or tell user to generate a subdatabase with only one spectral array
 
-        s_interp.conditions[
-            "interpolated_from"
-        ] = f"{spectra[index]}, {spectra[index+1]}"
+        s_interp.conditions["interpolated_from"] = (
+            f"{spectra[index]}, {spectra[index+1]}"
+        )
 
         return s_interp
 
@@ -2423,12 +2375,14 @@ class SpecDatabase(SpecList):
         self,
         s_exp,
         residual=None,
+        var=None,
         normalize=False,
         normalize_how="max",
+        plot=False,
         conditions="",
         **kwconditions,
     ):
-        """Returns the Spectrum in the database that has the lowest residual
+        r"""Returns the Spectrum in the database that has the lowest residual
         with ``s_exp``.
 
         Parameters
@@ -2439,18 +2393,15 @@ class SpecDatabase(SpecList):
 
         Other Parameters
         ----------------
-        residual: func, or ``None``
-            which residual function to use. If ``None``, use
-            :func:`~radis.spectrum.compare.get_residual` with option
-            ``ignore_nan=True`` and options ``normalize`` and ``normalize_how``
-            as defined by the user.
-
-            ``get_residual`` should have the form::
-
-                lambda s_exp, s, normalize: func(s_exp, s, normalize=normalize)
-
-            where the output is a float.
-            Default ``None``
+        var: str
+            spectral variable to compare (e.g., 'radiance', 'absorbance').
+            Required if ``s_exp`` has multiple variables and ``residual``
+            is not provided.
+        plot: bool
+            if ``True``, plot the residuals against the varying conditions.
+            If one condition varies, a 1D plot is generated. If two conditions
+            vary, a 2D contour plot is generated using :meth:`~radis.tools.database.SpecList.plot_cond`.
+            Default ``False``.
         conditions, **kwconditions: str, **dict
             restrain fitting to only Spectrum that match the given conditions
             in the database. See :meth:`~radis.tools.database.SpecList.get`
@@ -2468,11 +2419,21 @@ class SpecDatabase(SpecList):
 
         Examples
         --------
+
+        Compare an experimental spectrum to a database of precomputed spectra::
+
+            from radis.tools import SpecDatabase
+            db = SpecDatabase('path/to/database')
+            s_best = db.fit_spectrum(s_exp, plot=True)
+            s_best.plot(nfig='same')
+
+        .. minigallery:: radis.tools.database.SpecDatabase.fit_spectrum
+
         Using a customized residual function (below: to get the transmittance)::
 
             from radis import get_residual
             db = SpecDatabase('...')
-            db.fit_spectrum(s_exp, get_residual=lambda s_exp, s: get_residual(s_exp, s, var='transmittance'))
+            db.fit_spectrum(s_exp, residual=lambda s_exp, s: get_residual(s_exp, s, var='transmittance'))
 
         You can see more examples on the :ref:`Spectrum Database section <label_spectrum_database>`
         More advanced tools for interactive fitting of multi-dimensional, multi-slabs
@@ -2487,18 +2448,23 @@ class SpecDatabase(SpecList):
         if residual is None:
             from radis.spectrum.compare import get_residual
 
-            if len(s_exp.get_vars()) != 1:
-                raise ValueError(
-                    "Multiple variables in fitted Spectrum. Please "
-                    + "define which residual to use with, for instance: "
-                    + "`get_residual=lambda s_exp, s: get_residual(s_exp, s, var=SOMETHING)`)"
-                )
+            if var is None:
+                vars_exp = s_exp.get_vars()
+                if len(vars_exp) == 1:
+                    var = vars_exp[0]
+                else:
+                    raise ValueError(
+                        f"Multiple variables in fitted Spectrum ({vars_exp}). Please "
+                        + "define which spectral variable to use with the `var=` "
+                        + "argument (e.g., `var='radiance'`) or define a custom "
+                        + "residual function with `residual=`."
+                    )
 
             def residual(s_exp, s, normalize):
                 return get_residual(
                     s_exp,
                     s,
-                    var=s_exp.get_vars()[0],
+                    var=var,
                     ignore_nan=True,
                     normalize=normalize,
                     normalize_how=normalize_how,
@@ -2511,10 +2477,64 @@ class SpecDatabase(SpecList):
 
         i = np.argmin(np.array(res))
 
+        if plot:
+            # 1. Find varying conditions
+            # Remove keys that query() doesn't handle from a kwconditions copy
+            kw = kwconditions.copy()
+            for k in ["inplace", "verbose", "scale_if_possible"]:
+                if k in kw:
+                    kw.pop(k)
+            if conditions == "" and not kw:
+                df = self.df
+            else:
+                df = query(self.df, conditions=conditions, **kw)
+
+            varying_cols = []
+            for col in df.columns:
+                if col in [
+                    "file",
+                    "last_modified",
+                    "name",
+                    "Spectrum",
+                    "calculation_time",
+                    "memory_usage",
+                ]:
+                    continue
+                try:
+                    if df[col].nunique() > 1:
+                        varying_cols.append(col)
+                except (TypeError, ValueError):
+                    # Skip columns that are not hashable (e.g., dicts, lists)
+                    continue
+
+            if len(varying_cols) == 0:
+                warn("No conditions vary in the database. Cannot plot residuals.")
+            elif len(varying_cols) == 1:
+                import matplotlib.pyplot as plt
+
+                from radis.misc.plot import set_style
+
+                set_style()
+                col = varying_cols[0]
+                plt.figure()
+                plt.plot(df[col], res, "ok")
+                plt.xlabel(col)
+                plt.ylabel("Residual")
+                plt.title(f"Residual vs {col}")
+                plt.tight_layout()
+            elif len(varying_cols) == 2:
+                self.plot_cond(varying_cols[0], varying_cols[1], z_value=res)
+            else:
+                warn(
+                    f"Too many varying conditions ({len(varying_cols)}: {varying_cols}) "
+                    + "to plot residuals. At most 1 or 2 conditions can vary. "
+                    + "Try to restrain the search using `conditions` or `**kwconditions`."
+                )
+
         return spectra[i].copy()  # dont forget to copy the Spectrum we return
 
     def _load_new_files(self, files, update_register_only=False):
-        """Parse files and generate a database.
+        r"""Parse files and generate a database.
 
         Other Parameters
         ----------------
@@ -2549,8 +2569,7 @@ class SpecDatabase(SpecList):
         if nJobs == 1 or len(files) < minimum_nfiles:
             if self.verbose:
                 print(
-                    "*** Loading the database with 1 processor "
-                    + "({0} files)***".format(len(files))
+                    f"*** Loading the database with 1 processor ({len(files)} files)***"
                 )
             for f in files:
                 db.append(funLoad(f))
@@ -2558,8 +2577,7 @@ class SpecDatabase(SpecList):
         else:
             if self.verbose:
                 print(
-                    "*** Loading the database with {0} ".format(nJobs)
-                    + "processor(s) ({0} files)***".format(len(files))
+                    f"*** Loading the database with {nJobs} processor(s) ({len(files)} files)***"
                 )
 
             db = Parallel(
@@ -2568,7 +2586,7 @@ class SpecDatabase(SpecList):
         return pd.DataFrame(db)
 
     def _load_new_file(self, file, binary=False, update_register_only=False):
-        """Load spectrum and return Spectrum attributes for insertion in database.
+        r"""Load spectrum and return Spectrum attributes for insertion in database.
 
         The Spectrum itself is stored under the "Spectrum" key, and the filename
         under "file".
@@ -2585,7 +2603,7 @@ class SpecDatabase(SpecList):
 
         s = load_spec(file, binary=binary)
         if self.verbose:
-            print(("loaded {0}".format(basename(file))))
+            print(f"loaded {basename(file)}")
 
         out = s.get_conditions().copy()
 
@@ -2604,7 +2622,7 @@ class SpecDatabase(SpecList):
         return out
 
     def update_conditions(self):
-        """Reloads conditions of all Spectrum in database."""
+        r"""Reloads conditions of all Spectrum in database."""
 
         # Fetch new conditions, including file and Spectrum object itself
         new_conditions_list = []
@@ -2619,7 +2637,7 @@ class SpecDatabase(SpecList):
         self.df = pd.DataFrame(new_conditions_list)
 
     def to_dict(self):
-        """Returns all Spectra in database under a dictionary, indexed by file.
+        r"""Returns all Spectra in database under a dictionary, indexed by file.
 
         Returns
         -------

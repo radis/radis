@@ -5,11 +5,9 @@ Summary
 
 GEISA database parser
 
------------------------
 
 
 """
-
 
 # import re
 import time
@@ -22,7 +20,11 @@ import radis
 
 try:
     from .cache_files import load_h5_cache_file, save_to_hdf
-    from .tools import drop_object_format_columns, parse_hitran_file
+    from .tools import (
+        drop_object_format_columns,
+        parse_hitran_file,
+        replace_PQR_with_m101,
+    )
 except ImportError:
     if __name__ == "__main__":  # running from this file, as a script
         from radis.api.cache_files import load_h5_cache_file, save_to_hdf
@@ -32,6 +34,10 @@ except ImportError:
 # from typing import Union
 from radis.api.dbmanager import DatabaseManager
 from radis.api.hdf5 import DataFileManager
+from radis.db.classes import HITRAN_GROUP2
+from radis.misc.config import getDatabankEntries
+from radis.misc.database_progress import DatabaseProgressPrinter
+from radis.misc.warning import DatabaseAlreadyExists
 
 # %% Parsing functions
 
@@ -232,8 +238,8 @@ def gei2df(
         assert load_wavenum_min < load_wavenum_max
     # Verbose
     if verbose >= 2:
-        print("Opening file {0}, cache={1})".format(fname, cache))
-        print("Last Modification time: {0}".format(metadata["last_modification"]))
+        print(f"Opening file {fname}, cache={cache})")
+        print(f"Last Modification time: {metadata['last_modification']}")
 
     # Attempt to use cache file
     fcache = DataFileManager(engine).cache_file(fname)
@@ -286,11 +292,7 @@ def gei2df(
             "wavenum_max": df.wav.max(),
         }
         if verbose:
-            print(
-                "Generating cache file {0} with metadata :\n{1}".format(
-                    fcache, new_metadata
-                )
-            )
+            print(f"Generating cache file {fcache} with metadata :\n{new_metadata}")
         try:
             save_to_hdf(
                 df,
@@ -305,14 +307,14 @@ def gei2df(
         except PermissionError:
             if verbose:
                 print(
-                    "An error occured in cache file generation. Lookup access rights."
+                    "An error occurred in cache file generation. Lookup access rights."
                 )
             pass
 
     return df
 
 
-#%%
+# %%
 def get_last(b):
     """Get non-empty lines of a chunk b, parsing the bytes."""
     element_length = np.vectorize(lambda x: len(x.__str__()))(b)
@@ -321,6 +323,57 @@ def get_last(b):
     assert (non_zero[: threshold + 1] == 1).all()
     assert (non_zero[threshold + 1 :] == 0).all()
     return b[non_zero]
+
+
+def add_geisa_local_quanta(df, mol=None):
+    r"""Extract branch and lower-state rotational quantum number (jl) from GEISA local quanta.
+
+    This helper is meant for GEISA diatomic / linear molecules (e.g. CO), where the
+    local lower-state quantum string ``locl`` encodes the branch and J in a compact
+    form such as::
+
+        "R  0", "R 12", "P 59", "P130", ...
+
+    The function parses:
+
+    - ``branch`` as the first non-space character (``"P"``, ``"Q"``, ``"R"``, ...),
+    - ``jl`` as the integer formed by the remaining characters.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        DataFrame returned by :func:`gei2df`, containing at least a ``locl`` column.
+    mol : str, optional
+        Molecule name. If not in HITRAN_GROUP2 (diatomic / linear), the DataFrame
+        is returned unchanged.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The same DataFrame with two additional columns:
+
+        - ``branch`` : str
+        - ``jl`` : int
+    """
+    # Only apply to diatomic / linear molecules (HITRAN Group 2)
+    if mol is None or mol not in HITRAN_GROUP2:
+        return df
+
+    # Ensure we have a clean string representation of locl
+    locl = df["locl"].astype(str).str.strip()
+
+    # 1) Branch: first character of locl (e.g. 'R' in "R 12")
+    df["branch"] = locl.str[0]
+
+    # 2) jl (lower-state J): numeric part after the branch letter
+    #    "R  0"  -> "  0" -> "0"
+    #    "R 12"  -> " 12" -> "12"
+    #    "P130"  -> "130"
+    #    "R21E"  -> "21E" -> "21" // Ignore E/F Parities
+    # jl: extract numeric J value only (ignore E/F parity)
+    df["jl"] = locl.str.extract(r"(\d+)", expand=False).fillna("0").astype("int64")
+
+    return df
 
 
 class GEISADatabaseManager(DatabaseManager):
@@ -350,8 +403,11 @@ class GEISADatabaseManager(DatabaseManager):
         self.wmax = None
         self.urlnames = None
 
+        self.actual_file = None
+        self.actual_url = None
+
     def fetch_urlnames(self):
-        """requires connexion"""
+        r"""requires connexion"""
 
         if self.urlnames is not None:
             return self.urlnames
@@ -359,7 +415,14 @@ class GEISADatabaseManager(DatabaseManager):
         molecule = self.molecule
         geisa_url = "https://aeris-geisa.ipsl.fr/geisa_files/2020/Lines/line_GEISA2020_asc_gs08_v1.0_"
 
-        print(f"Molecule: {molecule}")
+        # Initialize progress printer for consistent output
+        printer = DatabaseProgressPrinter(
+            database_name="GEISA",
+            molecule=molecule,
+            verbose=self.verbose,
+            version="2020",
+        )
+        printer.header("Fetching database")
 
         if molecule.upper() in GEISA_MOLECULES:
             url = geisa_url + molecule.lower()
@@ -384,7 +447,7 @@ class GEISADatabaseManager(DatabaseManager):
         pbar_Nlines_already=0,
         pbar_last=True,
     ):
-        """Uncompress ``urlname`` into ``local_file``.
+        r"""Uncompress ``urlname`` into ``local_file``.
         Also add metadata
 
         Parameters
@@ -401,6 +464,10 @@ class GEISADatabaseManager(DatabaseManager):
 
             gfile  #  so the linter doesn't annoy us. We're not using this file anyway, just unzipping the cache file directly :
             df = gei2df(opener.abspath(urlname), drop_non_numeric=False, cache=False)
+            df = add_geisa_local_quanta(df, mol=self.molecule)
+            # Switch 'P', 'Q', 'R' to -1, 0, 1
+            if "branch" in df:
+                replace_PQR_with_m101(df)
 
             writer.write(local_file, df, append=False)
 
@@ -431,27 +498,46 @@ class GEISADatabaseManager(DatabaseManager):
 
         return Nlines
 
-    def register(self):
-        """register in ~/radis.json"""
+    def register(self, download_files):
+        r"""register in ~/radis.json"""
 
-        local_files, urlnames = self.get_filenames()
-        info = f"GEISA {self.molecule} lines ({self.wmin:.1f}-{self.wmax:.1f} cm-1)"
+        if self.is_registered():
+            dict_entries = getDatabankEntries(
+                self.name
+            )  # just update previous register details
+        else:
+            dict_entries = {}
 
-        dict_entries = {
-            "info": info,
-            "path": local_files,
-            "format": "geisa-radisdb",
-            "parfuncfmt": "hapi",
-            "wavenumber_min": self.wmin,
-            "wavenumber_max": self.wmax,
-            "download_date": self.get_today(),
-            "download_url": urlnames,
-        }
+        if download_files:
+            files = [self.actual_file]
+            urls = [self.actual_url]
+            dict_entries.update(
+                {
+                    "path": files,
+                    "format": "geisa-radisdb",
+                    "download_date": self.get_today(),
+                    "download_url": urls,
+                }
+            )
+            if self.wmin and self.wmin:
+                info = f"GEISA {self.molecule} lines ({self.wmin:.1f}-{self.wmax:.1f} cm-1)."
+                dict_entries.update(
+                    {
+                        "info": info,
+                        "wavenumber_min": self.wmin,
+                        "wavenumber_max": self.wmax,
+                    }
+                )
 
-        super().register(dict_entries)
+        try:
+            super().register(dict_entries)
+        except DatabaseAlreadyExists as e:
+            raise Exception(
+                'If you want RADIS to overwrite the existing entry for a registered databank, set the config option "ALLOW_OVERWRITE" to True.'
+            ) from e
 
 
-#%%
+# %%
 
 if __name__ == "__main__":
 
