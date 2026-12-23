@@ -33,10 +33,8 @@ RADIS calculates infrared spectra line by line. This file only holds what is not
 - **Avoid new dependencies.** A new dependency goes in both `pyproject.toml` and
   `environment.yml`; `radis/test/test_sync_dependencies.py` checks it. Ask the user whether a
   new dependency is really needed before adding one.
-- **Pull request summary file.** Open a pull request with a short `Summary_PR####.MD` file at
-  the repository root: the *what* and *why* in 30 seconds, facts and numbers first
-  (before/after tables), the exact commands used to measure, and a small snippet of the key
-  change. It is the single source of truth for the pull request description.
+- **Pull request description.** Write a short PR description, readable for humans: the
+  *what* and *why* in 30 seconds, facts and numbers first. Paste it into the pull request.
 
 ## Set-up
 
