@@ -115,6 +115,20 @@ def cost(Tgas):
 minimize_scalar(cost, bounds=(250, 500), method="bounded").x
 ```
 
+## Scientific attribution
+
+- **`s.cite()` prints the references to use.** After computing a spectrum, call `s.cite()`:
+  it prints the BibTeX entries of the publications and databases that contributed to the
+  calculation (algorithms, line database, partition functions, retrieval tools). The set of
+  references depends on the algorithms, databases and methods used. Include the printed
+  references in any scientific publication that uses the spectrum.
+- **When you write a scientific script with RADIS, remind the user** to call `s.cite()` on the
+  result and to include the printed references in the paper.
+- **Adapting or extracting a RADIS algorithm for another package:** acknowledge RADIS and cite
+  the relevant RADIS publication(s), plus the original publication describing the algorithm
+  itself where applicable (it is referenced in the RADIS source code). This is scientific
+  attribution; the licence (LGPL) does not itself require academic citation.
+
 More: [examples](https://radis.readthedocs.io/en/latest/auto_examples/index.html),
 [Spectrum](https://radis.readthedocs.io/en/latest/spectrum/spectrum.html),
 [databases](https://radis.readthedocs.io/en/latest/lbl/lbl.html).

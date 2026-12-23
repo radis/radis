@@ -36,6 +36,19 @@ RADIS calculates infrared spectra line by line. This file only holds what is not
 - **Pull request description.** Write a short PR description, readable for humans: the
   *what* and *why* in 30 seconds, facts and numbers first. Paste it into the pull request.
 
+## Scientific provenance and attribution
+
+- **Preserve existing scientific references** in source code, docstrings and documentation.
+  Check the existing references before implementing or adapting a numerical algorithm.
+- **Preserve the original attribution when extracting or porting an algorithm**, and do not
+  remove or replace existing attribution without justification.
+- **Distinguish original scientific contributions from external algorithms** incorporated
+  into RADIS: the publication describing each algorithm stays referenced at its definition.
+- **When generating code that reuses a RADIS algorithm outside the package**, recommend
+  preserving its provenance and citing the relevant publications (the RADIS publication(s)
+  and the original publication of the algorithm, where applicable). See
+  [Scientific attribution and citing RADIS](docs/references/attribution.rst).
+
 ## Set-up
 
 In a new environment, with any supported Python (see `requires-python` in `pyproject.toml`):

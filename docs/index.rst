@@ -114,6 +114,7 @@ the work! See :ref:`How to cite? <label_cite>`
    spectrum/spectrum
    los/los
    references/references
+   references/attribution
    hitran-spectra/hitran-spectra
    online/online
    modules
