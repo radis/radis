@@ -28,8 +28,8 @@ RADIS calculates infrared spectra line by line. This file only holds what is not
   (large allocations, caching that could exhaust RAM) and there is a reasonable trade-off, ask
   the user instead of guessing. Never degrade correctness for speed or memory: results must
   match the physics.
-- **Push only where the user asked.** Branch from `develop`, open the pull request against
-  `develop`, never push to `master`, never change the version number.
+- **Branch from `develop`**, open the pull request against `develop`, never push to `master`,
+  never change the version number.
 - **Avoid new dependencies.** A new dependency goes in both `pyproject.toml` and
   `environment.yml`; `radis/test/test_sync_dependencies.py` checks it. Ask the user whether a
   new dependency is really needed before adding one.
