@@ -383,6 +383,15 @@ def test_get_baseline(plot=False, *args, **kwargs):
     sb2 = get_baseline(s.crop(4480, 5000), algorithm="als")
     sb2.name = "asymmetric least square"
 
+    # Check the Spectrum method forwards ``algorithm`` to the function
+    s_crop = s.crop(4480, 5000)
+    sb3 = s_crop.get_baseline(algorithm="polynomial", deg=3)
+    assert np.allclose(sb3.get("radiance")[1], sb1.get("radiance")[1], equal_nan=True)
+
+    # Unknown algorithms must raise a clear error
+    with pytest.raises(ValueError, match="banana"):
+        s_crop.get_baseline(algorithm="banana")
+
     if plot:
         import matplotlib.pyplot as plt
 

@@ -1129,6 +1129,10 @@ def get_baseline(
         alsargs = {"asymmetry_param": 0.05, "smoothness_param": 1e6}
         alsargs.update(kwargs)
         baseline = als_baseline(I1, **alsargs)
+    else:
+        raise ValueError(
+            f"Unknown algorithm: {algorithm!r}. Choose 'als' or 'polynomial'."
+        )
 
     baselineSpectrum = Spectrum.from_array(
         w1, baseline, var, wunit=wunit, Iunit=Iunit, name=s.get_name() + "_baseline"
