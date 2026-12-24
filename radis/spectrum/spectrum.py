@@ -5951,7 +5951,7 @@ class Spectrum(object):
 
         var = self._get_unique_var(operation_name="get_baseline")
 
-        return get_baseline(self, var, **kwargs)
+        return get_baseline(self, var, algorithm=algorithm, **kwargs)
 
     # %% Performance / profilers
 
