@@ -251,7 +251,9 @@ def save(
     else:
         with open(fout, "w") as f:
             #        json.dump(sjson, f)
-            json_tricks.dump(sjson, f, indent=4, allow_nan=True)  # takes more space but more readable
+            json_tricks.dump(
+                sjson, f, indent=4, allow_nan=True
+            )  # takes more space but more readable
 
     if verbose:
         print(f"Spectrum stored in {fout} ({getsize(fout) / 1024 * 1e-3:.1f}Mb)")
