@@ -12,7 +12,15 @@ from scipy.integrate import trapezoid
 
 from radis.los import MergeSlabs, SerialSlabs
 from radis.spectrum.compare import get_diff, plot_diff
-from radis.spectrum.operations import add_constant, crop, multiply, offset, sub_baseline
+from radis.spectrum.operations import (
+    add_constant,
+    concat_spectra,
+    crop,
+    multiply,
+    offset,
+    sub_baseline,
+)
+from radis.spectrum.spectrum import Spectrum
 from radis.test.utils import getTestFile
 from radis.tools.database import load_spec
 
@@ -419,6 +427,39 @@ def test_resample_even(*args, **kwargs):
     assert evenly_distributed_fast(s_nm.get_wavelength())
 
 
+@pytest.mark.fast
+def test_concat_spectra(*args, **kwargs):
+    """Test that spectra are concatenated in either order, unless they overlap"""
+
+    def spectrum(wmin, wmax):
+        w = np.arange(wmin, wmax, dtype=float)
+        return Spectrum.from_array(
+            w, 2 * w, "radiance", wunit="nm", unit="mW/cm2/sr/nm"
+        )
+
+    left, right = spectrum(400, 410), spectrum(500, 510)
+    for s1, s2 in [(left, right), (right, left)]:
+        w, I = concat_spectra(s1, s2).get("radiance", wunit="nm")
+        assert np.allclose(w, np.hstack((np.arange(400, 410), np.arange(500, 510))))
+        assert np.allclose(I, 2 * w)
+
+    # different waveunits: wavenumbers are in the opposite order
+    w_cm = np.arange(2000, 2010, dtype=float)
+    s_cm = Spectrum.from_array(
+        w_cm, w_cm, "radiance", wunit="cm-1", unit="mW/cm2/sr/cm-1"
+    )
+    w = concat_spectra(left, s_cm).get("radiance", wunit="nm")[0]
+    assert len(w) == 20
+    assert (np.diff(w) > 0).all()
+
+    # partial overlap, one range inside the other, and a shared point
+    for wmin, wmax in [(405, 415), (402, 405), (409, 420)]:
+        other = spectrum(wmin, wmax)
+        for s1, s2 in [(left, other), (other, left)]:
+            with pytest.raises(ValueError, match="overlapping"):
+                concat_spectra(s1, s2)
+
+
 def _run_testcases(verbose=True, plot=False, *args, **kwargs):
     """Test procedures"""
 
@@ -434,6 +475,7 @@ def _run_testcases(verbose=True, plot=False, *args, **kwargs):
     test_dimensioned_operations(*args, **kwargs)
     test_get_baseline(plot=plot, *args, **kwargs)
     test_resample_even()
+    test_concat_spectra()
 
 
 if __name__ == "__main__":
