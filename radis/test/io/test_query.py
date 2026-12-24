@@ -168,6 +168,26 @@ def test_hitran_isotopologues(*args, **kwargs):
     assert get_hitran_isotopologues("CO2") == list(range(1, 10))
 
 
+@pytest.mark.fast
+def test_check_hitran_isotopologue():
+    """Downloaded HITRAN tables must match the requested molecule and isotopologue."""
+    import pandas as pd
+
+    from radis.api.hitranapi import _check_hitran_isotopologue
+
+    ok_df = pd.DataFrame({"molec_id": [5, 5], "local_iso_id": [6, 6]})
+    assert _check_hitran_isotopologue(ok_df, expected_mol_id=5, expected_iso=6) is None
+
+    wrong_iso = pd.DataFrame({"molec_id": [5, 5], "local_iso_id": [2, 2]})
+    assert "isotopologue" in _check_hitran_isotopologue(wrong_iso, 5, 6)
+
+    wrong_mol = pd.DataFrame({"molec_id": [1, 1], "local_iso_id": [1, 1]})
+    assert "molecule" in _check_hitran_isotopologue(wrong_mol, 2, 1)
+
+    mixed_iso = pd.DataFrame({"molec_id": [5, 5], "local_iso_id": [6, 2]})
+    assert _check_hitran_isotopologue(mixed_iso, 5, 6) is not None
+
+
 @pytest.mark.needs_connection
 def test_calc_hitran_spectrum(verbose=True, plot=False, *args, **kwargs):
     """
