@@ -168,6 +168,122 @@ def test_hitran_isotopologues(*args, **kwargs):
     assert get_hitran_isotopologues("CO2") == list(range(1, 10))
 
 
+@pytest.mark.fast
+def test_check_hitran_isotopologue():
+    """Downloaded HITRAN tables must match the requested molecule and isotopologue."""
+    import pandas as pd
+
+    from radis.api.hitranapi import _check_hitran_isotopologue
+
+    ok_df = pd.DataFrame({"molec_id": [5, 5], "local_iso_id": [6, 6]})
+    assert _check_hitran_isotopologue(ok_df, expected_mol_id=5, expected_iso=6) is None
+
+    wrong_iso = pd.DataFrame({"molec_id": [5, 5], "local_iso_id": [2, 2]})
+    assert "isotopologue" in _check_hitran_isotopologue(wrong_iso, 5, 6)
+
+    wrong_mol = pd.DataFrame({"molec_id": [1, 1], "local_iso_id": [1, 1]})
+    assert "molecule" in _check_hitran_isotopologue(wrong_mol, 2, 1)
+
+    mixed_iso = pd.DataFrame({"molec_id": [5, 5], "local_iso_id": [6, 2]})
+    assert _check_hitran_isotopologue(mixed_iso, 5, 6) is not None
+
+
+@pytest.mark.fast
+def test_hitran_download_retries_wrong_isotopologue_and_raises(tmp_path, monkeypatch):
+    """download_and_parse retries on wrong isotopologue, cleans bad cache/files, and raises ConnectionError."""
+    import hapi
+
+    from radis.api.hitranapi import HITRANDatabaseManager
+
+    fake_cache = {}
+    calls = []
+
+    def fake_fetch(table_name, mol_id, iso, wmin, wmax, **kwargs):
+        calls.append((table_name, mol_id, iso))
+        tempdir = tmp_path / "temp" / "CO"
+        tempdir.mkdir(parents=True, exist_ok=True)
+        (tempdir / f"{table_name}.data").write_bytes(b"dummy\n")
+        (tempdir / f"{table_name}.header").write_bytes(b"header\n")
+        # Return iso=2 when iso=6 was requested (mirrors #1049 CI failure)
+        fake_cache[table_name] = {
+            "data": {"molec_id": [mol_id, mol_id], "local_iso_id": [2, 2]}
+        }
+
+    monkeypatch.setattr(hapi, "LOCAL_TABLE_CACHE", fake_cache)
+    monkeypatch.setattr(hapi, "db_begin", lambda d: None)
+    monkeypatch.setattr(hapi, "fetch", fake_fetch)
+    monkeypatch.setattr("radis.api.hitranapi.get_hitran_isotopologues", lambda m: [6])
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    mgr = HITRANDatabaseManager(
+        name="HITRAN-CO-test",
+        molecule="CO",
+        local_databases=str(tmp_path),
+        engine="pytables",
+        verbose=False,
+    )
+    mgr.tempdir = str(tmp_path / "temp")
+
+    with pytest.warns(UserWarning, match="Wrong data returned by HITRAN"):
+        with pytest.raises(ConnectionError, match="wrong molecule/isotopologue"):
+            mgr.download_and_parse(str(tmp_path / "CO.h5"))
+
+    assert len(calls) == 3
+    assert "CO_6" not in fake_cache
+    assert not (tmp_path / "temp" / "CO" / "CO_6.data").exists()
+    assert not (tmp_path / "temp" / "CO" / "CO_6.header").exists()
+
+
+@pytest.mark.fast
+def test_hitran_download_recovers_after_wrong_isotopologue(tmp_path, monkeypatch):
+    """download_and_parse succeeds if a retry returns the requested isotopologue."""
+    import hapi
+
+    from radis.api.hitranapi import HITRANDatabaseManager
+
+    class _StopAfterDownload(Exception):
+        pass
+
+    fake_cache = {}
+    attempts = {"n": 0}
+
+    def fake_fetch(table_name, mol_id, iso, wmin, wmax, **kwargs):
+        attempts["n"] += 1
+        tempdir = tmp_path / "temp" / "CO"
+        tempdir.mkdir(parents=True, exist_ok=True)
+        (tempdir / f"{table_name}.data").write_bytes(b"dummy\n")
+        (tempdir / f"{table_name}.header").write_bytes(b"header\n")
+        returned_iso = 2 if attempts["n"] == 1 else iso
+        fake_cache[table_name] = {
+            "data": {"molec_id": [mol_id], "local_iso_id": [returned_iso]}
+        }
+
+    monkeypatch.setattr(hapi, "LOCAL_TABLE_CACHE", fake_cache)
+    monkeypatch.setattr(hapi, "db_begin", lambda d: None)
+    monkeypatch.setattr(hapi, "fetch", fake_fetch)
+    monkeypatch.setattr("radis.api.hitranapi.get_hitran_isotopologues", lambda m: [6])
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    mgr = HITRANDatabaseManager(
+        name="HITRAN-CO-test",
+        molecule="CO",
+        local_databases=str(tmp_path),
+        engine="pytables",
+        verbose=False,
+    )
+    mgr.tempdir = str(tmp_path / "temp")
+    monkeypatch.setattr(
+        mgr, "get_datafile_manager", lambda: (_ for _ in ()).throw(_StopAfterDownload())
+    )
+
+    with pytest.warns(UserWarning, match="Wrong data returned by HITRAN"):
+        with pytest.raises(_StopAfterDownload):
+            mgr.download_and_parse(str(tmp_path / "CO.h5"))
+
+    assert attempts["n"] == 2
+    assert fake_cache["CO_6"]["data"]["local_iso_id"] == [6]
+
+
 @pytest.mark.needs_connection
 def test_calc_hitran_spectrum(verbose=True, plot=False, *args, **kwargs):
     """

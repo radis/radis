@@ -136,6 +136,27 @@ def get_hitran_isotopologues(molecule, max_isotopologue=9):
     return [iso for (m, iso) in sorted(ISO) if m == mol_id and iso <= max_isotopologue]
 
 
+def _check_hitran_isotopologue(df, expected_mol_id, expected_iso):
+    """Return an error reason string if ``df`` contains unexpected molecule or
+    isotopologue IDs, or ``None`` if all rows match the requested target."""
+    mol_ids = set(pd.to_numeric(df["molec_id"], errors="coerce").dropna().astype(int))
+    if mol_ids != {expected_mol_id}:
+        return (
+            f"Expected molecule id {expected_mol_id}, "
+            f"but got {sorted(mol_ids)}."
+        )
+    if "local_iso_id" in df:
+        iso_ids = set(
+            pd.to_numeric(df["local_iso_id"], errors="coerce").dropna().astype(int)
+        )
+        if iso_ids != {expected_iso}:
+            return (
+                f"Expected isotopologue id {expected_iso} for molecule {expected_mol_id}, "
+                f"but got {sorted(iso_ids)}."
+            )
+    return None
+
+
 PARAMETER_GROUPS_HITRAN = {
     "par_line": "PARLIST_DOTPAR",
     "id": "PARLIST_ID",
@@ -1681,6 +1702,7 @@ class HITRANDatabaseManager(DatabaseManager):
                     f.seek(-1, os.SEEK_END)
                     return f.read(1) == b"\n"
 
+            expected_mol_id = get_molecule_identifier(molecule)
             for iso in tqdm(
                 get_hitran_isotopologues(molecule),
                 desc="Downloading isotopologues",
@@ -1697,6 +1719,7 @@ class HITRANDatabaseManager(DatabaseManager):
 
                 retry_delay = 1
                 truncated = False
+                bad_data_reason = None
                 for attempt in range(max_fetch_retries):
                     # Suppress HAPI's verbose output (65536 bytes written...)
                     old_stdout = sys.stdout
@@ -1716,6 +1739,7 @@ class HITRANDatabaseManager(DatabaseManager):
                     ### We test if the download went well ###
                     df = pd.DataFrame(LOCAL_TABLE_CACHE[file]["data"])
                     truncated = False
+                    bad_data_reason = None
                     if len(df["molec_id"]) == 0:
                         reason = "The database looks empty."
                     elif not is_complete(data_file):
@@ -1725,7 +1749,17 @@ class HITRANDatabaseManager(DatabaseManager):
                         truncated = True
                         reason = "The response was cut short."
                     else:
-                        break  # everything worked well
+                        bad_data_reason = _check_hitran_isotopologue(
+                            df, expected_mol_id, iso
+                        )
+                        if bad_data_reason is None:
+                            break  # everything worked well
+                        reason = f"Wrong data returned by HITRAN. {bad_data_reason}"
+                    LOCAL_TABLE_CACHE.pop(file, None)
+                    for ext in (".data", ".header"):
+                        bad_path = join(directory, file + ext)
+                        if exists(bad_path):
+                            os.remove(bad_path)
                     warning_msg = (
                         f"HITRAN fetch failed. {reason} "
                         f"Waiting {retry_delay} seconds and trying again (attempt {attempt + 1}/{max_fetch_retries})."
@@ -1740,6 +1774,11 @@ class HITRANDatabaseManager(DatabaseManager):
                     raise ConnectionError(
                         f"Download of {file} from HITRAN was truncated every time "
                         f"({max_fetch_retries} attempts). The line list would be incomplete."
+                    )
+                if bad_data_reason is not None:
+                    raise ConnectionError(
+                        f"Download of {file} from HITRAN returned wrong molecule/isotopologue "
+                        f"data on all {max_fetch_retries} attempts: {bad_data_reason}"
                     )
 
                 isotope_list.append(iso)
