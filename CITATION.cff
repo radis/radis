@@ -1,0 +1,56 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using these metadata."
+authors:
+  - family-names: Pannier
+    given-names: Erwan
+  - family-names: van den Bekerom
+    given-names: Dirk
+  - family-names: Minesi
+    given-names: Nicolas
+  - name: "RADIS contributors"
+    website: https://github.com/radis/radis/graphs/contributors
+title: "RADIS: A fast line-by-line code for high-resolution infrared molecular spectra"
+version: 0.17.1
+license: LGPL-3.0-only
+repository-code: https://github.com/radis/radis
+url: https://radis.github.io/
+keywords:
+  - spectrum
+  - infrared
+  - spectra
+  - radiation
+  - nonequilibrium
+  - spectroscopy
+  - molecules
+  - HITRAN
+  - hitemp
+  - exomol
+  - GEISA
+  - NIST
+  - Kurucz
+  - line-by-line
+references:
+  - type: article
+    title: "RADIS: A nonequilibrium line-by-line radiative code for CO2 and HITRAN-like database species"
+    authors:
+      - family-names: Pannier
+        given-names: Erwan
+      - family-names: Laux
+        given-names: Christophe O.
+    journal: "Journal of Quantitative Spectroscopy and Radiative Transfer"
+    volume: "222-223"
+    pages: "12-25"
+    year: 2019
+    doi: 10.1016/j.jqsrt.2018.09.027
+  - type: article
+    title: "A discrete integral transform for rapid spectral synthesis"
+    authors:
+      - family-names: "van den Bekerom"
+        given-names: D.C.M.
+      - family-names: Pannier
+        given-names: E.
+    journal: "Journal of Quantitative Spectroscopy and Radiative Transfer"
+    volume: "261"
+    pages: "107476"
+    year: 2021
+    doi: 10.1016/j.jqsrt.2020.107476

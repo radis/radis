@@ -115,3 +115,55 @@ Methods from the Flow Chart: this methods are called successively from the
 
     - :py:meth:`radis.lbl.factory.SpectrumFactory.eq_spectrum`
     - :py:meth:`radis.lbl.factory.SpectrumFactory.non_eq_spectrum`
+
+
+-------------------------------------------------------------------------
+
+Where things live:
+
+- ``radis/lbl``: the line-by-line calculation (``calc.py``, ``factory.py``, ``loader.py``, ``base.py``, ``broadening.py``)
+- ``radis/api``: parsers and cache files of the line databases, one ``*api.py`` per database
+- ``radis/io``: the ``fetch_*`` functions, which download once, then load the lines in the requested range
+- ``radis/levels``: energy levels and partition functions
+- ``radis/spectrum``: the :py:class:`~radis.spectrum.spectrum.Spectrum` class, comparison and rescaling
+- ``radis/los``: several slabs along a line of sight (``SerialSlabs``, ``MergeSlabs``)
+- ``radis/tools``: slit functions, fitting (``new_fitting.py``, ``fitting.py``), line survey, spectrum database
+- ``radis/gpu``: GPU version of the broadening step, with its own shaders. A change in ``broadening.py`` does not reach it
+- ``radis/db``: molecular constants shipped with RADIS
+- ``radis/default_radis.json``: default configuration, overridden by ``~/radis.json``
+
+-------------------------------------------------------------------------
+
+Which broadening code runs by default:
+
+The defaults are ``optimization="simple"`` and ``broadening_method="voigt_poly"``. At equilibrium the calls are:
+
+- ``_calc_broadening``, then ``_broaden_lines``
+- ``_calc_lineshape_LDM``: one line profile per pair of Gaussian and Lorentzian widths, from ``olivero_1977``
+  (Voigt width) and ``voigt_lineshape(jit=False)``, which calls ``whiting1968``
+- ``_apply_lineshape_LDM``: adds the lines to the grid and convolves them with these profiles
+
+At nonequilibrium, ``_calc_broadening_noneq`` and ``_broaden_lines_noneq`` use the same profiles.
+``_calc_lineshape``, ``_voigt_broadening`` and ``_whiting_jit`` run only with ``optimization=None``: a change made
+only there has no effect on a default calculation. Some tests compare the two modes, so change both.
+
+-------------------------------------------------------------------------
+
+Add a line database:
+
+GEISA is a good example to copy. To add ``databank="mydb"``:
+
+1. ``radis/api/mydbapi.py``: a parser that returns a DataFrame with the RADIS column names, and a subclass of
+   :py:class:`~radis.api.dbmanager.DatabaseManager` that defines ``fetch_urlnames``, ``parse_to_local_file`` and
+   ``register``.
+2. ``radis/io/mydb.py``: ``fetch_mydb``. Export it in ``radis/io/__init__.py`` and ``radis/__init__.py``.
+3. ``radis/lbl/loader.py``, ``fetch_databank``: add the name to the list of sources, set its ``dbformat``, and add the
+   branch that calls ``fetch_mydb``. Add a new format to both ``KNOWN_DBFORMAT`` and
+   ``drop_auto_columns_for_dbformat``: an ``assert`` at import checks that they match.
+4. ``radis/lbl/calc.py``, ``_calc_spectrum_one_molecule``: add the name to the list of databases, and add its ``elif``.
+5. ``radis/lbl/base.py``, ``_calc_degeneracies``: add the format, unless the lines already have ``gp`` or ``gu``.
+6. ``radis/db/references.py``: the DOI to cite. ``radis/tools/line_survey.py``: the format, for the line labels.
+7. A small extract of the database in ``radis/test/files`` and a test in ``radis/test/io``.
+8. The name in the docstrings of ``calc_spectrum`` and ``fetch_databank``, and in ``docs/lbl/_databases.rst``.
+
+Partition functions come from HAPI (TIPS) by default, so use the HITRAN numbers for molecules and isotopes.

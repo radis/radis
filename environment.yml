@@ -37,7 +37,6 @@ dependencies:
 - pip
 - pip:
   - cryptography
-  - getpass4
   - hitran-api     # HAPI, used to access TIPS partition functions
   - hjson          # Json with comments (for default_radis.json)
   - json-tricks>=3.15.0  # to deal with non jsonable formats
