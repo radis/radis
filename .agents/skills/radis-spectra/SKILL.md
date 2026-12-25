@@ -1,6 +1,6 @@
 ---
 name: radis-spectra
-description: Calculate, compare and fit infrared molecular spectra with the RADIS Python package. Use when writing or debugging a script that calls radis (calc_spectrum, SpectrumFactory, Spectrum, fit_spectrum), or when choosing a line database, wstep, truncation, neighbour_lines or a slit. Not for changing the RADIS source code.
+description: Calculate, compare and fit spectra with the RADIS Python package, for molecules (infrared) and for atoms and ions (plasma emission, NIST and Kurucz lines). Use when writing or debugging a script that calls radis (calc_spectrum, SpectrumFactory, Spectrum, fit_spectrum), or when choosing a line database, wstep, truncation, neighbour_lines or a slit. Not for changing the RADIS source code.
 ---
 
 # Spectra with RADIS
@@ -52,10 +52,41 @@ w, T = s.get("transmittance", wunit="cm-1")
 | `"hitemp"` | hot gas | Needs a free HITRAN account; large files. RADIS asks for the login or reads `HITRAN_EMAIL` and `HITRAN_PASSWORD`. Let the user enter them; never print them or `~/radis.json` |
 | `"exomol"` | hot gas, molecules missing from HITRAN | `("exomol", "NAME")` selects a line list |
 | `"geisa"` | same use as HITRAN | |
-| `"kurucz"`, `"nist"` | atoms | |
+| `"kurucz"` | atoms and ions | Has broadening data. Set the electrons yourself, see below |
+| `"nist"` | atoms and ions | Fewer lines, no broadening data: `lbfunc` is compulsory |
 | `"path/to/file.par"` | your own file, or no internet | |
 
 RADIS stores downloads in `~/.radisdb` and lists them in `~/radis.json`.
+
+## Atoms and ions
+
+```python
+s = calc_spectrum(
+    wavelength_min=498, wavelength_max=508,   # nm, in air
+    species="N_II",       # N_I is neutral, N_II is N+, N_III is N2+
+    Tgas=20000, pressure=1, mole_fraction=0.1, path_length=1,
+    diluent={"e-": 0.1, "He": 0.8},
+    databank="kurucz",
+    verbose=False,
+)
+w, I = s.get("radiance_noslit", wunit="nm", Iunit="mW/cm2/sr/nm")   # s.units still shows "per cm-1"
+```
+
+- **The default diluent is atomic hydrogen, so there is no Stark broadening.** For a plasma, put the electron mole
+  fraction in `diluent`, as above. Only `"H"`, `"H2"`, `"He"` and `"e-"` are known; `"Ar"` or `"air"` stops with a
+  `ValueError`. For another gas, or your own widths, use `lbfunc`.
+- **`lbfunc`** is a function that receives keywords (`Tgas`, `pressure_atm`, `df`...) and returns
+  `(Lorentzian HWHM in cm-1, shift in cm-1 or None)`.
+- **`mole_fraction` is that of the ion itself.** RADIS does not solve the ionisation equilibrium (Saha).
+- **`pfsource`** chooses the partition function. `"nist"` (default) sums the NIST levels. `"barklem"` stops at 10,000 K.
+  `"kurucz"` needs `potential_lowering` (-500, -1000, -2000... -32000 cm-1/Zeff²; the other two ignore it) and has no
+  table for some species, such as C I. For a hot neutral the choice matters: N I at 30,000 K gives 15 to 34.
+- **Lines only:** no bound-free or free-free (bremsstrahlung) continuum. Say so when you give a plasma spectrum.
+- **Out of equilibrium**, use `SpectrumFactory.non_eq_spectrum(Ttrans=..., Telec=...)`, without `Tvib` and `Trot`.
+
+Examples: [first atomic spectrum](https://radis.readthedocs.io/en/latest/auto_examples/1_Spectra_handling/plot_0simpleAtomicSpectrum.html),
+[partition functions](https://radis.readthedocs.io/en/latest/auto_examples/1_Spectra_handling/plot_1partitionFunction_potentialLowering.html),
+[own broadening](https://radis.readthedocs.io/en/latest/auto_examples/1_Spectra_handling/plot_2custom_Lorentzian_broadening.html).
 
 ## Compare
 
