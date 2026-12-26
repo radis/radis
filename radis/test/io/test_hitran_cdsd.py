@@ -43,7 +43,6 @@ def test_format_dtype_with_legacy_string_alias():
 
 @pytest.mark.fast
 @pytest.mark.parametrize("dataframe_type", ["pandas", "vaex"])
-@pytest.mark.parametrize("fast_parsing", [False, True])
 @pytest.mark.parametrize(
     "molecule,upper,lower,expected",
     [
@@ -131,9 +130,7 @@ def test_format_dtype_with_legacy_string_alias():
         ),
     ],
 )
-def test_hitran_global_class_formats(
-    molecule, upper, lower, expected, dataframe_type, fast_parsing
-):
+def test_hitran_global_class_formats(molecule, upper, lower, expected, dataframe_type):
     assert len(upper) == len(lower) == 15
     data = pd.DataFrame({"globu": [upper], "globl": [lower]})
     if dataframe_type == "vaex":
@@ -145,7 +142,6 @@ def test_hitran_global_class_formats(
         molecule,
         verbose=False,
         dataframe_type=dataframe_type,
-        fast_parsing=fast_parsing,
     )
     if dataframe_type == "vaex":
         result = result.to_pandas_df()
@@ -572,8 +568,7 @@ def test_hitran_local_group_formats(molecule, upper, lower, expected, dataframe_
 
 @pytest.mark.fast
 @pytest.mark.parametrize("dataframe_type", ["pandas", "vaex"])
-@pytest.mark.parametrize("fast_parsing", [False, True])
-def test_hitran_group2_magnetic_field(dataframe_type, fast_parsing):
+def test_hitran_group2_magnetic_field(dataframe_type):
     from radis.api.hitranapi import parse_local_quanta
 
     data = pd.DataFrame(
@@ -583,9 +578,7 @@ def test_hitran_group2_magnetic_field(dataframe_type, fast_parsing):
         import vaex
 
         data = vaex.from_pandas(data)
-    result = parse_local_quanta(
-        data, "CO2", dataframe_type=dataframe_type, fast_parsing=fast_parsing
-    )
+    result = parse_local_quanta(data, "CO2", dataframe_type=dataframe_type)
     if dataframe_type == "vaex":
         result = result.to_pandas_df()
     assert result["magnetic"][0] == "m"
@@ -609,7 +602,6 @@ def test_hitran_group1_vaex_lower_labels():
 
 @pytest.mark.fast
 @pytest.mark.parametrize("dataframe_type", ["pandas", "vaex"])
-@pytest.mark.parametrize("fast_parsing", [False, True])
 @pytest.mark.parametrize(
     "parser,molecule,upper,lower,expected",
     [
@@ -645,7 +637,7 @@ def test_hitran_group1_vaex_lower_labels():
     ],
 )
 def test_hitran_legacy_parsers_preserve_unassigned(
-    parser, molecule, upper, lower, expected, dataframe_type, fast_parsing
+    parser, molecule, upper, lower, expected, dataframe_type
 ):
     from radis.api.hitranapi import parse_local_quanta
 
@@ -656,9 +648,7 @@ def test_hitran_legacy_parsers_preserve_unassigned(
 
         data = vaex.from_pandas(data)
     parse = parse_global_quanta if parser == "global" else parse_local_quanta
-    result = parse(
-        data, molecule, dataframe_type=dataframe_type, fast_parsing=fast_parsing
-    )
+    result = parse(data, molecule, dataframe_type=dataframe_type)
     if dataframe_type == "vaex":
         result = result.to_pandas_df()
     for column, value in expected.items():

@@ -1583,7 +1583,9 @@ def rescale_radiance_noslit(
             radiance_noslit[~b] = (
                 emisscoeff[~b]
                 / abscoeff[~b]
-                * -rescaled["_transmittance_noslitm1"][~b]  # (1 - transmittance_noslit[~b])
+                * -rescaled["_transmittance_noslitm1"][
+                    ~b
+                ]  # (1 - transmittance_noslit[~b])
             )
         else:
             radiance_noslit[~b] = (
