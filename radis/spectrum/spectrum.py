@@ -1473,6 +1473,14 @@ class Spectrum(object):
         else:
             raise ValueError(self.get_waveunit())
 
+        if medium == "air" and len(w) > 0 and np.nanmin(w) < 175:
+            warn(
+                "Air wavelengths below 175 nm (Schumann-Runge continuum / air "
+                "dispersion cutoff) are not physically valid. Use "
+                "`medium='vacuum'` or `wunit='nm_vac'` instead.",
+                UserWarning,
+            )
+
         return w
 
     def get_wavenumber(self, copy=True):
