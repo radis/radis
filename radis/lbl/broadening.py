@@ -1726,6 +1726,11 @@ class BroadenFactory(BaseFactory):
 
         :py:meth:`~radis.lbl.broadening.BroadenFactory._apply_lineshape`
         """
+
+        if self._get_xi() != 2:
+            raise NotImplementedError(
+                "`chi_correction` does not work with `optimization=None`"
+            )
         # TODO automatic wavenumber spacing: ~10 wsteps / FWHM
 
         self.profiler.start(key="init_vectors", verbose_level=3)
@@ -1883,9 +1888,11 @@ class BroadenFactory(BaseFactory):
 
         line_profile_LDM = {}
         broadening_method = self.params.broadening_method
-        apply_chi_correction = (
-            self.params.chi_correction and self.input.species == "CO2"
-        )
+        apply_chi_correction = self._get_xi() != 2
+        if apply_chi_correction and broadening_method == "fft":
+            raise NotImplementedError(
+                "`chi_correction` does not work with `broadening_method='fft'`"
+            )
         if broadening_method == "voigt_poly":
             jit = False  # not enough lines to make the just-in-time FORTRAN compilation useful
             wbroad_centered = self.wbroad_centered
@@ -2609,6 +2616,7 @@ class BroadenFactory(BaseFactory):
             h=self.params.wstep,
             S=len(self.wavenumber_calc),
             trunc=self.params.truncation,  # None: lines are not cut
+            xi=self._get_xi(),
         )
 
         # Keep only the output grid
@@ -3341,6 +3349,23 @@ class BroadenFactory(BaseFactory):
             abscoeff_v += k_continuum
         return abscoeff_v
 
+    def _get_xi(self):
+        """Exponent of the line wings: 2 for normal lines, more with the CO2 correction
+
+        Written by AI [Claude Opus 5.6]
+        """
+        if not self.params.chi_correction or self.input.species != "CO2":
+            return 2.0
+        if self.params.xi_factor is not None:
+            return self.params.xi_factor
+        # Recalculate when a factory is reused at different gas conditions.
+        return get_xiFactor(
+            self.input.pressure,
+            self.input.mole_fraction,
+            self.input.Tgas,
+            self.input.Tref,
+        )
+
     def _add_CO2_chiCorrection(self, molecule, w_centered, gamma_v):
         """Return the high-pressure CO2 line-shape correction for the 4.3 µm band.
 
@@ -3352,16 +3377,7 @@ class BroadenFactory(BaseFactory):
         if molecule != "CO2":
             raise NotImplementedError("Chi correction is only implemented for CO2.")
 
-        xi_factor = self.params.xi_factor
-        if xi_factor is None:
-            # Recalculate when a factory is reused at different gas conditions.
-            xi_factor = get_xiFactor(
-                self.input.pressure,
-                self.input.mole_fraction,
-                self.input.Tgas,
-                self.input.Tref,
-            )
-
+        xi_factor = self._get_xi()
         alpha_xi = xi_factor * np.sin(np.pi / xi_factor) / (2 * np.pi * gamma_v)
         pseudo_lorentzian = alpha_xi / (1 + np.abs(w_centered / gamma_v) ** xi_factor)
         return pseudo_lorentzian / lorentzian_lineshape(w_centered, gamma_v)

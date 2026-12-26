@@ -306,7 +306,7 @@ class SpectrumFactory(BandFactory):
         they still work, with a warning.
     chi_correction : bool
         Enable the high-pressure CO2 pseudo-Lorentzian line-shape correction
-        for the 4.3 µm band. Applies to CO2 with LDM optimization and either
+        for the 4.3 µm band. Only for CO2 above 1 bar, with the ladder or the LDM, and
         ``broadening_method="voigt_poly"`` or ``"convolve"``. Default ``False``.
     xi_factor : float or None
         Optional exponent for the CO2 correction. If ``None`` (default), the
@@ -1159,6 +1159,9 @@ class SpectrumFactory(BandFactory):
             # the GPU code always uses the LDM, with linear weights
             self.params.optimization = "LDM-linear"
 
+        if self.params.chi_correction and self.input.species == "CO2":
+            raise NotImplementedError("`chi_correction` does not work on the GPU")
+
         if self.input.isatom:
             raise NotImplementedError(
                 "eq_spectrum_gpu hasn't been implemented for atomic spectra"
@@ -1505,6 +1508,9 @@ class SpectrumFactory(BandFactory):
             :add-heading:
 
         """
+        if self.params.chi_correction and self.input.species == "CO2":
+            raise NotImplementedError("`chi_correction` does not work on the GPU")
+
         if self.input.isatom:
             raise NotImplementedError(
                 "eq_spectrum_gpu hasn't been implemented for atomic spectra"
