@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Prototype: the ladder (:py:mod:`radis.lbl.ladder`) on a GPU.
 
-Not used by the rest of RADIS. Only for GPUs that share memory with the CPU.
+Not used by the rest of RADIS.
 
 The line list is sent once. Then, for each temperature, the CPU computes the kernels (step
 4b.1) with ``ladder.py``, and the GPU does all the rest: line strengths, widths, and steps
@@ -17,7 +17,7 @@ import vulkan as vk
 
 from radis.gpu.gpu import shader_path
 from radis.gpu.params import c2, init_L_params
-from radis.gpu.vulkan.vulkan_compute_lib import GPUApplication, GPUBuffer
+from radis.gpu.vulkan.vulkan_compute_lib import GPUApplication, GPUBuffer, GPUCommand
 from radis.lbl import ladder
 
 LOCAL = 64  # threads per group
@@ -99,11 +99,6 @@ class LadderGPU(GPUApplication):
         self.cached = vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT
         self.out_d = GPUBuffer(4 * int(offsets[-1]), binding=8)
 
-        # shortcut: no copy between two memories, add it (and barriers) for these cards
-        if not all(buffer._combined for buffer in self._bufferObjects):
-            self.free()
-            raise NotImplementedError("Only for GPUs that share memory with the CPU")
-
         self.params = self.params_d.getHostStructPtr(_Params)
         self.params.p, self.params.h, self.params.trunc = p, h, trunc
         self.params.start, self.params.S = start - pad * h, sizes[0]
@@ -115,7 +110,12 @@ class LadderGPU(GPUApplication):
             constants = LOCAL, 1, 1, step, grid
             return self.cmdScheduleShader("cmdLadderConvolve.spv", groups, constants)
 
+        # GPUs with their own memory: copy the numbers of this temperature to the GPU, and the
+        # result back. These copies do nothing if the memory is shared
+        inputs = self.params_d, self.kernels_d, self.to_wings_d, self.conv_kernels_d
         self.command_list = [
+            *(buffer.cmdTransferStagingBuffer("H2D") for buffer in inputs),
+            GPUCommand(self._wait, [], {}),
             self.cmdScheduleShader(
                 "cmdLadderSticks.spv", (sizes[0] // LOCAL + 1, 1, 1), (LOCAL, 1, 1)
             ),
@@ -123,21 +123,45 @@ class LadderGPU(GPUApplication):
             *(convolve(1, grid) for grid in range(1, self.n_grids)),
             *(convolve(2, grid) for grid in range(self.n_grids)),
             *(convolve(3, grid) for grid in range(self.n_grids - 2, -1, -1)),
+            GPUCommand(self._wait, [], {}),
+            self.out_d.cmdTransferStagingBuffer("D2H", size=4 * sizes[0]),
+            GPUCommand(self._wait, [], {}),
         ]
         self.writeCommandBuffer()
 
     cached = 0
 
-    def createBuffer(self, bufferSize, kind=0, **kwargs):
-        """Same as in RADIS, but use memory that the CPU reads fast for the result
+    def createBuffer(self, bufferSize, kind=0, usage=0, **kwargs):
+        """Same as in RADIS, but the buffer can be copied, and the result is in memory that
+        the CPU reads fast
 
         Written by AI [Claude Opus 5.6]
         """
+        copies = vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+        kwargs["usage"] = usage | copies
         if self.cached:
             buffer = super().createBuffer(bufferSize, kind | self.cached, **kwargs)
             if buffer[0]:
                 return buffer
         return super().createBuffer(bufferSize, kind, **kwargs)
+
+    def _wait(self):
+        """Finish all writes (copies and shaders) before the next command, or the CPU, reads
+
+        Written by AI [Claude Opus 5.6]
+        """
+        everything = vk.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+        barrier = vk.VkMemoryBarrier(
+            sType=vk.VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            srcAccessMask=vk.VK_ACCESS_MEMORY_WRITE_BIT,
+            dstAccessMask=vk.VK_ACCESS_MEMORY_READ_BIT | vk.VK_ACCESS_MEMORY_WRITE_BIT,
+        )
+        vk.vkCmdPipelineBarrier(
+            self._commandBuffer,
+            everything,
+            everything | vk.VK_PIPELINE_STAGE_HOST_BIT,
+            *(0, 1, barrier, 0, None, 0, None),
+        )
 
     def kernels(self, T):
         """Step 4b.1: kernels at the temperature T, computed on the CPU by ladder.py
