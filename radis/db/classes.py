@@ -557,6 +557,7 @@ EXOMOL_MOLECULES = [
     "HCN",
     "HF",
     "HNO3",
+    "HOCl",
     "HeH_p",
     # "K", #not anymore since 01/07/2024
     "KCl",
