@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Test of the prototype of the ladder on a GPU. Skipped if there is no GPU
+"""Test of the prototype of the ladder on a GPU. Needs a GPU
 
 Written by AI [Claude Opus 5.6]
 """
@@ -13,7 +13,7 @@ from radis.lbl.ladder import sum_lines
 @pytest.mark.needs_gpu
 @pytest.mark.fast
 @pytest.mark.parametrize("own_memory", [False, True])
-def test_ladder_gpu_equals_cpu(own_memory, monkeypatch):
+def test_ladder_gpu_equals_cpu(own_memory, monkeypatch, capsys):
     """Same lines on the GPU and on the CPU, at 2 temperatures. The result is repeatable
 
     With ``own_memory``, the GPU is used like a card that has its own memory: every number
@@ -21,15 +21,14 @@ def test_ladder_gpu_equals_cpu(own_memory, monkeypatch):
 
     Written by AI [Claude Opus 5.6]
     """
-    try:
-        from radis.gpu.vulkan.vulkan_compute_lib import GPUApplication
-
-        GPUApplication(verbose=False).free()
-    except Exception as err:  # no Vulkan, or no device
-        pytest.skip(f"no GPU: {err!r}")
     import vulkan as vk
 
     from radis.gpu.ladder_gpu import LadderGPU, c2
+    from radis.gpu.vulkan.vulkan_compute_lib import GPUApplication
+
+    # Fails without a GPU: a skipped test would hide it. The log gives the name of the GPU
+    with capsys.disabled():
+        GPUApplication(verbose=True).free()
 
     if own_memory:
         create = GPUApplication.createBuffer
