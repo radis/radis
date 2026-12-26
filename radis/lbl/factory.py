@@ -304,6 +304,14 @@ class SpectrumFactory(BandFactory):
 
         ``"LDM-linear"`` and ``"LDM-min-RMS"`` were named ``"simple"`` and ``"min-RMS"``. These names are deprecated:
         they still work, with a warning.
+    chi_correction : bool
+        Enable the high-pressure CO2 pseudo-Lorentzian line-shape correction
+        for the 4.3 µm band. Only for CO2 above 1 bar, with the ladder or the LDM, and
+        ``broadening_method="voigt_poly"`` or ``"convolve"``. Default ``False``.
+    xi_factor : float or None
+        Optional exponent for the CO2 correction. If ``None`` (default), the
+        exponent is calculated from the pressure, temperature and CO2 mole
+        fraction for each spectrum calculation.
     warnings: bool, or one of ``['warn', 'error', 'ignore']``, dict
         If one of ``['warn', 'error', 'ignore']``, set the default behaviour
         for all warnings. Can also be a dictionary to set specific warnings only.
@@ -473,6 +481,8 @@ class SpectrumFactory(BandFactory):
         potential_lowering=None,
         pfsource="default",
         parallel=True,
+        chi_correction=False,
+        xi_factor=None,
         **kwargs,
     ):
 
@@ -723,6 +733,8 @@ class SpectrumFactory(BandFactory):
         self.params.broadening_method = broadening_method
         self.params.optimization = optimization
         self.params.folding_thresh = folding_thresh
+        self.params.chi_correction = chi_correction
+        self.params.xi_factor = xi_factor
         self.misc.zero_padding = zero_padding
         self.params.lbfunc = lbfunc
 
@@ -1147,6 +1159,9 @@ class SpectrumFactory(BandFactory):
             # the GPU code always uses the LDM, with linear weights
             self.params.optimization = "LDM-linear"
 
+        if self.params.chi_correction and self.input.species == "CO2":
+            raise NotImplementedError("`chi_correction` does not work on the GPU")
+
         if self.input.isatom:
             raise NotImplementedError(
                 "eq_spectrum_gpu hasn't been implemented for atomic spectra"
@@ -1493,6 +1508,9 @@ class SpectrumFactory(BandFactory):
             :add-heading:
 
         """
+        if self.params.chi_correction and self.input.species == "CO2":
+            raise NotImplementedError("`chi_correction` does not work on the GPU")
+
         if self.input.isatom:
             raise NotImplementedError(
                 "eq_spectrum_gpu hasn't been implemented for atomic spectra"

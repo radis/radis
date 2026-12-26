@@ -423,6 +423,77 @@ def test_ladder_spectrum(*args, **kwargs):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize(
+    "xi, h, trunc, gamma_L",
+    [(2.16, 0.02, 250, 0.05), (2.54, 0.05, 50, 0.3), (2.85, 0.1, 250, 1.2)],
+)
+def test_ladder_chi_factor(xi, h, trunc, gamma_L, *args, **kwargs):
+    """CO2 at high pressure: same result as a direct sum, line by line and with kernels
+
+    Written by AI [Claude Opus 5.6]
+    """
+    start, S = 2000.0, int(400 / h) + 1
+    a = lines(60, start, start + 400, (gamma_L, 3 * gamma_L), (0.002, 0.004))
+    w, ref, full = start + h * np.arange(S), np.zeros(S), np.zeros(S)
+    for p, s, l, g in zip(*a):
+        width = olivero_1977(2 * g, 2 * l)
+        half = whiting1968(np.arange(int(round(trunc / h)) + 1) * h, 2 * l, width)
+        x = np.abs(w - p)
+        y = 2 * x / width
+        k = s / (h * (2 * half.sum() - half[0] - half[-1]))
+        k = k * whiting1968(x, 2 * l, width) * (x <= trunc)
+        k *= xi / 2 * np.sin(np.pi / xi) * (1 + y**2) / (1 + y**xi)
+        full += k
+        ref += k * end(x, trunc)
+    for first in (None, 3, 99):
+        k = sum_lines(*a, start, h, S, trunc, first_shared_grid=first, xi=xi)
+        assert error(k, (ref, full)) < 1e-3, f"first shared grid: {first}"
+
+
+@pytest.mark.fast
+def test_ladder_chi_correction_spectrum(*args, **kwargs):
+    """``chi_correction`` gives the same CO2 spectrum with the ladder and with the LDM
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis import SpectrumFactory
+    from radis.test.utils import setup_test_line_databases
+
+    setup_test_line_databases()
+
+    def spectrum(**options):
+        p = dict(
+            wavenum_min=2380,
+            wavenum_max=2400,
+            molecule="CO2",
+            isotope="1",
+            wstep=0.01,
+            truncation=50,
+            pressure=20,
+            verbose=False,
+            warnings="ignore",
+        )
+        sf = SpectrumFactory(**{**p, **options})
+        sf.load_databank("HITRAN-CO2-TEST")
+        return sf.eq_spectrum(500).get("abscoeff")[1]
+
+    ladder = dict(optimization="ladder")
+    on, off = spectrum(chi_correction=True, **ladder), spectrum(**ladder)
+    ldm = spectrum(chi_correction=True, optimization="LDM-linear")
+    # the LDM itself is 1 to 2 % away from a direct sum here, see test_ladder_chi_factor
+    assert np.abs(on / ldm - 1).max() < 0.02
+    assert np.abs(on / off - 1).max() > 0.05  # the correction does something
+    assert np.array_equal(spectrum(chi_correction=True, xi_factor=2, **ladder), off)
+    # modes without the correction: error, instead of a wrong spectrum
+    for options in (
+        dict(optimization=None),
+        dict(optimization="LDM-linear", broadening_method="fft", truncation=None),
+    ):
+        with pytest.raises(NotImplementedError, match="chi_correction"):
+            spectrum(chi_correction=True, **options)
+
+
+@pytest.mark.fast
 def test_optimization_default_and_old_names(*args, **kwargs):
     """The default is the ladder, or the LDM if the ladder does not work. Old names work
 
