@@ -98,7 +98,6 @@ def test_broadening_from_recipes_layers_a0_m0():
     assert alpha_ref.tolist() == [0.11, 0.11, 0.10, 0.11, 0.10, 0.10, 0.10]
 
 
-
 @pytest.mark.fast
 def test_broadening_from_recipes_signed_m0():
     """Older m0 tables (e.g. 27Al-1H__air.broad) use the signed m (-J'' for P,
@@ -160,6 +159,7 @@ def test_broadening_from_recipes_half_integer_signed_m0():
     )
     alpha_ref, _ = broadening_from_recipes(m0_abs, jlower, jupper)
     np.testing.assert_allclose(alpha_ref, [0.08, 0.07, 0.07, 0.07, 0.06, 0.08])
+
 
 @pytest.mark.parametrize("engine", ["pytables", "vaex"])
 @pytest.mark.parametrize("with_trans_wavenumber", [True, False])

@@ -38,8 +38,8 @@ delete the .bz2 files after caching them); later runs reuse the files in ``--dat
 
 import argparse
 import os
-import time
 import shutil
+import time
 import urllib.request
 
 import numpy as np
@@ -140,7 +140,9 @@ def radis_xsec(nu, T, P, databank, data_dir, cutoff, optimization="simple"):
             load_columns=["equilibrium", "diluent"],
             db_use_cached=True,
         )
-        for col in [c for c in sf.df0.columns if c == "Pshft" or c.startswith("delta_")]:
+        for col in [
+            c for c in sf.df0.columns if c == "Pshft" or c.startswith("delta_")
+        ]:
             sf.df0[col] = 0.0
         abundance = hitran_abundance()
     else:
@@ -255,22 +257,32 @@ def plot(
         gridspec_kw={"height_ratios": [3, 1.4]},
         constrained_layout=True,
     )
-    ratio_style = {PAIRS[0][0]: ENGINES["HITRAN, RADIS"],
-                   PAIRS[1][0]: ENGINES["ExoMol, RADIS"],
-                   PAIRS[2][0]: ("#6b6a63", "-")}
+    ratio_style = {
+        PAIRS[0][0]: ENGINES["HITRAN, RADIS"],
+        PAIRS[1][0]: ENGINES["ExoMol, RADIS"],
+        PAIRS[2][0]: ("#6b6a63", "-"),
+    }
     for j, (T, P) in enumerate(CONDITIONS):
         res = results[(T, P)]
         ax, axr = axes[0, j], axes[1, j]
         for label, (color, ls) in ENGINES.items():
-            ax.plot(nu, res[label], color=color, ls=ls, lw=1.2 if ls == "-" else 1.0,
-                    label=label)
+            ax.plot(
+                nu,
+                res[label],
+                color=color,
+                ls=ls,
+                lw=1.2 if ls == "-" else 1.0,
+                label=label,
+            )
         ax.set_yscale("log")
         top = max(r.max() for r in res.values())
         ax.set_ylim(top * 1e-5, top * 3)
         ax.set_title(f"{T:g} K, {P:g} bar", fontsize=11)
         for label, num, den in PAIRS:
             ref = res[den]
-            ratio = np.where(ref > ref.max() * 1e-3, res[num] / np.where(ref > 0, ref, 1), np.nan)
+            ratio = np.where(
+                ref > ref.max() * 1e-3, res[num] / np.where(ref > 0, ref, 1), np.nan
+            )
             color, ls = ratio_style[label]
             axr.plot(nu, ratio, color=color, ls=ls, lw=0.9, label=label)
         axr.axhline(1, color="#9a998f", lw=0.6)
@@ -289,18 +301,34 @@ def plot(
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--data-dir", default=os.path.abspath("NH3_validation_data"),
-                   help="where HITRAN (HAPI), RADIS and ExoMol files are stored")
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    p.add_argument(
+        "--data-dir",
+        default=os.path.abspath("NH3_validation_data"),
+        help="where HITRAN (HAPI), RADIS and ExoMol files are stored",
+    )
     p.add_argument("--wmin", type=float, default=955.0, help="cm-1 (NH3 nu2 band)")
     p.add_argument("--wmax", type=float, default=975.0, help="cm-1")
-    p.add_argument("--wstep", type=float, default=2e-4,
-                   help="cm-1; resolves the Doppler width (~1.4e-3 cm-1 HWHM at 270 K)")
-    p.add_argument("--cutoff", type=float, default=1e-27,
-                   help="ExoMol line intensity threshold at T (cm/molecule), RADIS and PyExoCross")
+    p.add_argument(
+        "--wstep",
+        type=float,
+        default=2e-4,
+        help="cm-1; resolves the Doppler width (~1.4e-3 cm-1 HWHM at 270 K)",
+    )
+    p.add_argument(
+        "--cutoff",
+        type=float,
+        default=1e-27,
+        help="ExoMol line intensity threshold at T (cm/molecule), RADIS and PyExoCross",
+    )
     p.add_argument("--threads", type=int, default=os.cpu_count())
-    p.add_argument("--optimization", default="simple",
-                   help="RADIS optimization: 'simple' (LDM, default), 'min-RMS' or 'none' (line by line)")
+    p.add_argument(
+        "--optimization",
+        default="simple",
+        help="RADIS optimization: 'simple' (LDM, default), 'min-RMS' or 'none' (line by line)",
+    )
     p.add_argument("--out", default="validation_NH3_H2He_hitran_exomol.png")
     args = p.parse_args()
     os.makedirs(args.data_dir, exist_ok=True)
@@ -312,19 +340,40 @@ def main():
         res, seconds = {}, {}
         for label, fn in [
             ("HITRAN, HAPI", lambda: hapi_xsec(nu, T, P, args.data_dir)),
-            ("HITRAN, RADIS", lambda: radis_xsec(nu, T, P, "hitran", args.data_dir, args.cutoff, optimization)),
-            ("ExoMol, RADIS", lambda: radis_xsec(nu, T, P, "exomol", args.data_dir, args.cutoff, optimization)),
-            ("ExoMol, PyExoCross", lambda: pyexocross_xsec(nu, T, P, args.data_dir, args.cutoff, args.threads)),
+            (
+                "HITRAN, RADIS",
+                lambda: radis_xsec(
+                    nu, T, P, "hitran", args.data_dir, args.cutoff, optimization
+                ),
+            ),
+            (
+                "ExoMol, RADIS",
+                lambda: radis_xsec(
+                    nu, T, P, "exomol", args.data_dir, args.cutoff, optimization
+                ),
+            ),
+            (
+                "ExoMol, PyExoCross",
+                lambda: pyexocross_xsec(
+                    nu, T, P, args.data_dir, args.cutoff, args.threads
+                ),
+            ),
         ]:
             t0 = time.time()
             res[label] = np.asarray(fn(), dtype=float)
             seconds[label] = time.time() - t0
         results[(T, P)] = res
-        print(f"\n{T:g} K, {P:g} bar  (" + ", ".join(f"{k} {v:.0f} s" for k, v in seconds.items()) + ")")
+        print(
+            f"\n{T:g} K, {P:g} bar  ("
+            + ", ".join(f"{k} {v:.0f} s" for k, v in seconds.items())
+            + ")"
+        )
         for label, num, den in PAIRS:
             med, integral = compare(res[num], res[den])
             rows.append((T, P, label, med, integral))
-            print(f"  {label:38s} median |ratio - 1| {med:8.2e}   integral ratio {integral:.4f}")
+            print(
+                f"  {label:38s} median |ratio - 1| {med:8.2e}   integral ratio {integral:.4f}"
+            )
 
     out_csv = os.path.splitext(args.out)[0] + ".csv"
     with open(out_csv, "w") as f:

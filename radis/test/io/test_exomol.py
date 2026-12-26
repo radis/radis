@@ -196,7 +196,6 @@ def test_exomol_parallel_vs_sequential(tmp_path, verbose=True, *args, **kwargs):
     pd.testing.assert_frame_equal(df_seq, df_par)
 
 
-
 @pytest.mark.fast
 def test_exomol_broadening_partners(tmp_path):
     """Diluents are matched case-insensitively to ExoMol .broad files; air and self
@@ -239,7 +238,9 @@ def test_fetch_exomol_diluent_broadening(tmp_path):
     path = tmp_path / "CO" / "12C-16O" / "Li2015"
     for partner, col in (("H2", "h2"), ("He", "he"), ("air", None)):
         bdat = read_broad(path / f"12C-16O__{partner}.broad", output="pandas")
-        gamma_col, n_col = ("airbrd", "Tdpair") if col is None else (f"gamma_{col}", f"n_{col}")
+        gamma_col, n_col = (
+            ("airbrd", "Tdpair") if col is None else (f"gamma_{col}", f"n_{col}")
+        )
         if partner == "air" and (bdat["code"] != "a0").any():
             continue  # only check a0 (J'') recipes here
         table = bdat.set_index("jlower")

@@ -16,6 +16,7 @@ from radis.api.exomolapi import (
 )
 from radis.db.classes import get_molecule_identifier
 
+
 def _exomol_broadening_partners(diluent, mdb):
     """ExoMol broadening partners (``.broad`` file names) to load for ``diluent``,
     other than air and self (always loaded). Diluent names are matched
@@ -34,6 +35,8 @@ def _exomol_broadening_partners(diluent, mdb):
         ):
             out.append(partner)
     return out
+
+
 # Columns expected in an ExoMol transition cache file written by a recent
 # RADIS version. ``eupper`` (= ``nu_lines + elower``), ``i_upper`` and
 # ``i_lower`` are not cached: they are either redundant or only needed during
