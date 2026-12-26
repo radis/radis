@@ -1,0 +1,88 @@
+#version 450
+layout (local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2 ) in;
+
+// Ladder (radis/lbl/ladder.py), steps 4b.2 and 4b.3: strengths and widths of the lines at
+// the temperature T, their heights at the M chosen distances, and the M stick spectra.
+//
+// Lines are sorted by position, so each thread takes one grid point and adds the lines of
+// this point only. Two threads never write at the same place: no atomic operation, no retry,
+// and always the same result.
+//
+// Written by AI [Claude Opus 5.6]
+
+#define PI 3.14159265
+// areas of the terms of the Whiting formula, see ladder.py
+#define AREA_GAUSS 1.06458005
+#define AREA_LORENTZ 1.57079633
+#define AREA_REST -5.22832958  // AREA_EXP - AREA_FRACTION
+
+layout(std140, binding = 0) uniform params {
+    float c2T;      // hc / kT (cm)
+    float log_rT;   // log(296 / T)
+    float p;        // bar
+    float gG;       // Gauss half width / position
+    float start;    // position of the first grid point (cm-1)
+    float h;        // step (cm-1)
+    float trunc;    // truncation (cm-1)
+    int S;          // number of grid points, with the extra points on each side
+    int M;          // number of kernels
+};
+// for each line: offset (line - grid point, in steps), log of strength, lower energy,
+// Lorentz half width at 296 K, temperature exponent
+layout(std430, binding = 1) readonly buffer lines_SSBO { float lines[]; };
+// lines first[j] to first[j + 1] - 1 are the lines of the grid point j
+layout(std430, binding = 2) readonly buffer first_SSBO { uint first[]; };
+// for each kernel: distance, scale, and window (a0, i0, a1, i1)
+layout(std430, binding = 3) readonly buffer kernels_SSBO { float kernels[]; };
+layout(std430, binding = 4) writeonly buffer sticks_SSBO { float sticks[]; };
+
+float smooth_step(float u) {
+    u = clamp(u, 0.0, 1.0);
+    float u2 = u * u;
+    return u2 * u2 * u * (126.0 + u * (-420.0 + u * (540.0 + u * (-315.0 + u * 70.0))));
+}
+
+void main() {
+    uint j = gl_GlobalInvocationID.x;
+    if (j >= S) return;
+
+    float sum[48];
+    for (int k = 0; k < M; k++) sum[k] = 0.0;
+
+    // the same for all lines of this grid point, with a relative error of h / position
+    float v = start + float(j) * h;
+    float gamma_G = gG * v;
+    float emission = 1.0 - exp(-c2T * v);
+
+    for (uint i = first[j]; i < first[j + 1]; i++) {
+        float offset = lines[5 * i] * h;
+        float strength = exp(lines[5 * i + 1] - c2T * lines[5 * i + 2]) * emission;
+        float gamma_L = p * lines[5 * i + 3] * exp(lines[5 * i + 4] * log_rT);
+
+        // Voigt width and area: same formulas as _widths in ladder.py, if trunc > 7 widths
+        float l = 2.0 * gamma_L, g = 2.0 * gamma_G;
+        float s = (l - g) / (l + g);
+        float width = (l + g) * (1.0 - 0.18121 * (1.0 - s * s)
+            - (0.023665 * exp(0.6 * s) + 0.00418 * exp(-1.9 * s)) * sin(PI * s));
+        float rL = l / width, rG = 1.0 - rL;
+        float c = 0.016 * rG * rL;
+        float x = trunc / width;
+        float x125 = x * sqrt(sqrt(x));
+        float tails = rL * atan(1.0 / (2.0 * x))
+            - 20.0 * c * (1.0 / (1.25 * x125) - 10.0 / (3.5 * x125 * x125 * x));
+        float area = width * (rG * AREA_GAUSS + rL * AREA_LORENTZ + c * AREA_REST - tails);
+        float factor = strength / area, i_width = 1.0 / width;
+
+        for (int k = 0; k < M; k++) {
+            float d = abs(kernels[6 * k] - offset);
+            float y = d * i_width, y2 = y * y;
+            float y225 = y2 * sqrt(sqrt(y));
+            float shape = rG * exp(-2.772 * y2) + rL / (1.0 + 4.0 * y2)
+                + c * (exp(-0.4 * y225) - 10.0 / (10.0 + y225));
+            float window = smooth_step((d - kernels[6 * k + 2]) * kernels[6 * k + 3])
+                - smooth_step((d - kernels[6 * k + 4]) * kernels[6 * k + 5]);
+            sum[k] += factor * kernels[6 * k + 1] * shape * window;
+        }
+    }
+    for (int k = 0; k < M; k++) sticks[j * M + k] = sum[k];
+}
