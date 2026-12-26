@@ -19,6 +19,7 @@ Run only fast tests (i.e: tests that a  'fast' label)::
 
 import os
 from os.path import basename, exists
+import warnings
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -680,6 +681,36 @@ def _run_testcases(
 
     # Test spectrum fitting
     test_fitting_lineshape(plot=plot, *args, **kwargs)
+
+def test_get_wavelength_vacuum_cutoff_warning():
+    """Test that get_wavelength(medium='air') warns below 175 nm."""
+    # Below 175 nm (e.g. 150-160 nm in vacuum)
+    s_uv = Spectrum.from_array(
+        np.linspace(150, 160, 10),
+        np.ones(10),
+        "abscoeff",
+        wunit="nm_vac",
+        Iunit="cm-1",
+    )
+    with pytest.warns(UserWarning, match="175 nm"):
+        s_uv.get_wavelength(medium="air")
+
+    # Vacuum medium should not warn below 175 nm
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        s_uv.get_wavelength(medium="vacuum")
+
+    # Above 175 nm (e.g. 500-510 nm) should not warn in air
+    s_vis = Spectrum.from_array(
+        np.linspace(500, 510, 10),
+        np.ones(10),
+        "abscoeff",
+        wunit="nm_vac",
+        Iunit="cm-1",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        s_vis.get_wavelength(medium="air")
 
 
 if __name__ == "__main__":
