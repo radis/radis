@@ -802,8 +802,8 @@ def make_j2b(
 
     Args:
         bdat: exomol .broad data given by exomolapi.read_broad
-        alpha_ref_default: default value, used for jlower missing inside the table
-        n_Texp_default: default value, used for jlower missing inside the table
+        alpha_ref_default: default value, used for jlower missing inside the table or if no broadening file is given.
+        n_Texp_default: default value, used for jlower missing inside the table or if no broadening file is given.
         jlower_max: maximum number of jlower; jlower above the table's largest
             jlower get the values of that largest jlower
         engine: "pytables" (default) for NumPy/Pandas processing, "vaex" for Vaex processing.
@@ -860,8 +860,8 @@ def make_j2b(
     # J'' beyond the table: carry the values of the largest tabulated J''
     # (as PyExoCross does, Zhang, Tennyson & Yurchenko 2024, Sect. 3.4.1)
     # instead of jumping to the .def defaults
-    jmax = int(np.nanmax(jlower_arr))
-    if Nblower > jmax + 1:
+    jlower_arr_max = int(np.nanmax(jlower_arr))
+    if Nblower > jlower_arr_max + 1:
         import warnings
 
         from radis.misc.warning import AccuracyWarning
@@ -869,12 +869,12 @@ def make_j2b(
         imax = int(np.nanargmax(np.asarray(jlower_arr, dtype=float)))
         j2alpha_ref = np.array(j2alpha_ref, dtype=float)
         j2n_Texp = np.array(j2n_Texp, dtype=float)
-        j2alpha_ref[jmax + 1 :] = np.asarray(alpha_ref_arr)[imax]
-        j2n_Texp[jmax + 1 :] = np.asarray(n_Texp_arr)[imax]
+        j2alpha_ref[jlower_arr_max + 1 :] = np.asarray(alpha_ref_arr)[imax]
+        j2n_Texp[jlower_arr_max + 1 :] = np.asarray(n_Texp_arr)[imax]
 
         warnings.warn(
             AccuracyWarning(
-                f"The broadening parameters of J'' = {jmax} (alpha = {j2alpha_ref[jmax]} cm^-1 and n = {j2n_Texp[jmax]}) are used for J'' > {jmax} up to J'' = {int(Nblower) - 1}"
+                f"The broadening parameters of J'' = {jlower_arr_max} (alpha = {j2alpha_ref[jlower_arr_max]} cm^-1 and n = {j2n_Texp[jlower_arr_max]}) are used for J'' > {jlower_arr_max} up to J'' = {int(Nblower) - 1}"
             )
         )
 
