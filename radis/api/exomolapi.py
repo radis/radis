@@ -806,8 +806,7 @@ def make_j2b(
         bdat: exomol .broad data given by exomolapi.read_broad
         alpha_ref_default: default value, used for jlower missing inside the table or if no broadening file is given.
         n_Texp_default: default value, used for jlower missing inside the table or if no broadening file is given.
-        jlower_max: maximum number of jlower; jlower above the table's largest
-            jlower get the values of that largest jlower
+        jlower_max: maximum number of jlower; jlower above the table's largest jlower get the values of that largest jlower
         engine: "pytables" (default) for NumPy/Pandas processing, "vaex" for Vaex processing.
     Returns:
         j2alpha_ref[jlower] provides alpha_ref for jlower

@@ -1098,7 +1098,7 @@ class DatabankLoader(object):
 
         Notes
         -----
-        HITRAN is fetched with Astroquery or HAPI, and HITEMP with :py:func:`~radis.io.hitemp.fetch_hitemp`.
+        HITRAN is fetched with Astroquery [#]_ or HAPI, and HITEMP with :py:func:`~radis.io.hitemp.fetch_hitemp`.
         HITEMP files are generated in a ~/.radisdb database.
 
         See Also
@@ -1780,7 +1780,7 @@ class DatabankLoader(object):
         parfunc: filename or None
             path to tabulated partition function to use.
 
-            If not given, then the hapi.py embedded in RADIS is used (check version). This argument only affects molecules.
+            If not given, then the hapi.py [#]_ embedded in RADIS is used (check version). This argument only affects molecules.
         levels: dict of str or None
             path to energy levels (needed for non-eq calculations). Format:
             {1:path_to_levels_iso_1, 3:path_to_levels_iso3}. Default ``None``.
@@ -3361,7 +3361,7 @@ class DatabankLoader(object):
         defined in the :attr:`~radis.lbl.loader.DatabankLoader.warnings`
         dictionary.
         The warnings can thus be deactivated selectively by setting the SpectrumFactory
-         :attr:`~radis.lbl.loader.DatabankLoader.warnings`sattribute
+        :attr:`~radis.lbl.loader.DatabankLoader.warnings`sattribute
 
         Parameters
         ----------

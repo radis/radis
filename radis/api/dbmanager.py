@@ -706,7 +706,8 @@ class DatabaseManager(object):
             df[key] = value
 
     def rename_columns(self, df, rename_dict):
-        """Example::
+        """
+        Example::
 
             mdb.rename_columns(df, {"nu_lines":"wav"})
         """
