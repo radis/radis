@@ -119,7 +119,7 @@ def read_def(deff):
         molecular mass
     numinf : List[float]
         limit points (``[w(0), w(1), ..., w(n)]``, n+1 elements) defining
-        the spectral ranges appearing in the name of *.trans.bz2 files
+        the spectral ranges appearing in the name of `*.trans.bz2` files
         (``["w(0)-w(1)", "w(1)-w(2)", ..., w(n-1)-w(n)]``, n elements)
     numtag : List[str]
         tag for wavelength ranges.
@@ -388,18 +388,18 @@ def read_states(
         If False, fetch all fields which are marked as available in the ExoMol definition
         file. If True, load only the first 4 columns of the states file
         ("i", "E", "g", "J"). The structure of the columns above 5 depend on the
-        the definitions file (*.def) and the Exomol version.
+        the definitions file (`*.def`) and the Exomol version.
         If ``skip_optional_data=False``, two errors may occur:
 
-            - a field is marked as present/absent in the *.def field but is
-              absent/present in the *.states file (ie both files are inconsistent).
+            - a field is marked as present/absent in the `*.def` field but is
+              absent/present in the `*.states` file (ie both files are inconsistent).
             - in the updated version of Exomol, new fields have been added in the
               states file of some species. But it has not been done for all species,
               so both structures exist. For instance, the states file of
               https://exomol.com/data/molecules/HCl/1H-35Cl/HITRAN-HCl/ follows the
-              structure described in [1]_, unlike the states file of
+              structure described in [#]_, unlike the states file of
               https://exomol.com/data/molecules/NO/14N-16O/XABC/ which follows the
-              structure described in [2]_.
+              structure described in [#]_.
     print_states: bool
         print some info. When .def file looks inconsistent with .states file, turn ON and report them in Issue.
 
@@ -414,8 +414,8 @@ def read_states(
     References
     ----------
 
-    .. [1] Tennyson, J., Yurchenko, S. N., Al-Refaie, A. F., Barton, E. J., Chubb, K. L., Coles, P. A., … Zak, E. (2016). The ExoMol database: molecular line lists for exoplanet and other hot atmospheres. https://doi.org/10.1016/j.jms.2016.05.002
-    .. [2] Tennyson, J., Yurchenko, S. N., Al-Refaie, A. F., Clark, V. H. J., Chubb, K. L., Conway, E. K., … Yurchenko, O. P. (2020). The 2020 release of the ExoMol database: Molecular line lists for exoplanet and other hot atmospheres. Journal of Quantitative Spectroscopy and Radiative Transfer, 255, 107228. https://doi.org/10.1016/j.jqsrt.2020.107228
+    .. [#] Tennyson, J., Yurchenko, S. N., Al-Refaie, A. F., Barton, E. J., Chubb, K. L., Coles, P. A., … Zak, E. (2016). The ExoMol database: molecular line lists for exoplanet and other hot atmospheres. https://doi.org/10.1016/j.jms.2016.05.002
+    .. [#] Tennyson, J., Yurchenko, S. N., Al-Refaie, A. F., Clark, V. H. J., Chubb, K. L., Conway, E. K., … Yurchenko, O. P. (2020). The 2020 release of the ExoMol database: Molecular line lists for exoplanet and other hot atmospheres. Journal of Quantitative Spectroscopy and Radiative Transfer, 255, 107228. https://doi.org/10.1016/j.jqsrt.2020.107228
 
     """
     # we read first 4 columns for ("i", "E", "g", "J"),
@@ -436,9 +436,9 @@ def read_states(
         N_except = np.sum(mask)
         usecol = np.arange(0, N_mandatory_fields + N_except + N_otherfields)
         names = mandatory_fields + tuple(label[mask]) + tuple(quantum_labels)
-        # The definitions file (*.def) specifies which fields are available
-        # in the states fiel (*.states). Check the number of available fields
-        # (see *.def) match the numbers of columns in the states file (*.states).
+        # The definitions file (`*.def`) specifies which fields are available
+        # in the states fiel (`*.states`). Check the number of available fields
+        # (see `*.def`) match the numbers of columns in the states file (`*.states`).
         # Otherwise, both files are inconsistent.
         with bz2.open(statesf, "rb") as f:
             firstline = f.readline().decode("utf-8")  # read 1dt line
@@ -726,6 +726,7 @@ def compact_trans_cache_columns(trans):
 
 def read_broad(broadf, output="pytables"):
     """Reading broadening file (.broad)
+
     Parameters
     ----------
     broadf: .broad file
@@ -769,6 +770,7 @@ def read_broad(broadf, output="pytables"):
 
 def check_code_level(bdat, output="pytables"):
     """checking code level in .broad
+
     Args:
         bdat: exomol .broad data given by exomolapi.read_broad
         output: "pytables" (default) for NumPy/Pandas processing, "vaex" for Vaex processing.
@@ -804,8 +806,7 @@ def make_j2b(
         bdat: exomol .broad data given by exomolapi.read_broad
         alpha_ref_default: default value, used for jlower missing inside the table or if no broadening file is given.
         n_Texp_default: default value, used for jlower missing inside the table or if no broadening file is given.
-        jlower_max: maximum number of jlower; jlower above the table's largest
-            jlower get the values of that largest jlower
+        jlower_max: maximum number of jlower; jlower above the table's largest jlower get the values of that largest jlower
         engine: "pytables" (default) for NumPy/Pandas processing, "vaex" for Vaex processing.
     Returns:
         j2alpha_ref[jlower] provides alpha_ref for jlower
@@ -947,14 +948,14 @@ def broadening_from_recipes(
     """Lorentzian HWHM (alpha_ref) and temperature exponent (n_Texp) of each line
     from the recipes of an ExoMol .broad file (ExoMol 2024 release, Table 13).
 
-    Recipes are layered as in PyExoCross: a0 (J''), then a1 (J'', J') and m0 (|m|,
+    Recipes are layered as in PyExoCross: a0 (J''), then a1 (J'', J') and m0 (`|m|`,
     with m = -J'' for P, J'' for Q and J'' + 1 for R branch lines) wherever their
-    tables have an entry. The ExoMol 2024 specification tabulates m0 against |m|,
+    tables have an entry. The ExoMol 2024 specification tabulates m0 against `|m|`,
     but older files (e.g. most ``__air.broad`` files, such as 27Al-1H__air.broad)
     tabulate the signed m, with different P and R branch values: if the table has
     a negative m, lines are looked up by signed m. J'' beyond the a0 table get the
     values of its largest J''; without a0 or a1, m beyond the m0 table get the
-    values of its largest (or, for signed tables, smallest) m. m1 (|m|, K'') needs
+    values of its largest (or, for signed tables, smallest) m. m1 (`|m|`, K'') needs
     K'', which is not loaded, and is skipped.
 
     Args:
@@ -1010,7 +1011,7 @@ def broadening_from_recipes(
         dj = np.rint(jupper - jlower).astype(int)
         pqr = np.isin(dj, (-1, 0, 1))  # other lines have no m
         m_table = np.rint(2 * np.asarray(m0["jlower"], dtype=float)).astype(int)
-        # ExoMol 2024 tabulates |m|; older files (most air ones) the signed m
+        # ExoMol 2024 tabulates `|m|`; older files (most air ones) the signed m
         signed = (m_table < 0).any()
         m = np.where(dj == -1, -jlower, np.where(dj == 1, jlower + 1, jlower))
         m = np.rint(2 * m).astype(int)  # 2m
@@ -1082,7 +1083,7 @@ def _map_m0_parameter(values, mapping, default):
 
 
 def make_j2b_m0(bdat, alpha_ref_default=0.07, n_Texp_default=0.5, jlower_max=None):
-    """compute j2b (code m0, map from |m| to alpha_ref)
+    """compute j2b (code m0, map from `|m|` to alpha_ref)
 
     Args:
         bdat: exomol .broad data given by exomolapi.read_broad
@@ -1388,18 +1389,18 @@ class MdbExomol(DatabaseManager):
         If False, fetch all fields which are marked as available in the ExoMol definition
         file. If True, load only the first 4 columns of the states file
         ("i", "E", "g", "J"). The structure of the columns above 5 depend on the
-        the definitions file (*.def) and the Exomol version.
+        the definitions file (`*.def`) and the Exomol version.
         If ``skip_optional_data=False``, two errors may occur:
 
-            - a field is marked as present/absent in the *.def field but is
-              absent/present in the *.states file (ie both files are inconsistent).
+            - a field is marked as present/absent in the `*.def` field but is
+              absent/present in the `*.states` file (ie both files are inconsistent).
             - in the updated version of Exomol, new fields have been added in the
               states file of some species. But it has not been done for all species,
               so both structures exist. For instance, the states file of
               https://exomol.com/data/molecules/HCl/1H-35Cl/HITRAN-HCl/ follows the
-              structure described in [1]_, unlike the states file of
+              structure described in [#]_, unlike the states file of
               https://exomol.com/data/molecules/NO/14N-16O/XABC/ which follows the
-              structure described in [2]_.
+              structure described in [#]_.
     parallel : bool
         If True, downloads multiple files concurrently using a thread pool, significantly
         speeding up the fetching process especially for databases with many transition
@@ -1468,8 +1469,8 @@ class MdbExomol(DatabaseManager):
     References
     ----------
 
-    .. [1] Tennyson, J., Yurchenko, S. N., Al-Refaie, A. F., Barton, E. J., Chubb, K. L., Coles, P. A., … Zak, E. (2016). The ExoMol database: molecular line lists for exoplanet and other hot atmospheres. https://doi.org/10.1016/j.jms.2016.05.002
-    .. [2] Tennyson, J., Yurchenko, S. N., Al-Refaie, A. F., Clark, V. H. J., Chubb, K. L., Conway, E. K., … Yurchenko, O. P. (2020). The 2020 release of the ExoMol database: Molecular line lists for exoplanet and other hot atmospheres. Journal of Quantitative Spectroscopy and Radiative Transfer, 255, 107228. https://doi.org/10.1016/j.jqsrt.2020.107228
+    .. [#] Tennyson, J., Yurchenko, S. N., Al-Refaie, A. F., Barton, E. J., Chubb, K. L., Coles, P. A., … Zak, E. (2016). The ExoMol database: molecular line lists for exoplanet and other hot atmospheres. https://doi.org/10.1016/j.jms.2016.05.002
+    .. [#] Tennyson, J., Yurchenko, S. N., Al-Refaie, A. F., Clark, V. H. J., Chubb, K. L., Conway, E. K., … Yurchenko, O. P. (2020). The 2020 release of the ExoMol database: Molecular line lists for exoplanet and other hot atmospheres. Journal of Quantitative Spectroscopy and Radiative Transfer, 255, 107228. https://doi.org/10.1016/j.jqsrt.2020.107228
 
     See also
     --------

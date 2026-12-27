@@ -265,7 +265,7 @@ def check_cache_file(
         compare with ``np.isclose(a,b)`` rather than ``a==b``
     verbose: boolean
         print stuff
-     engine: ``'h5py'``, ``'pytables'``, ``'vaex'``, ``'guess'``
+    engine: ``'h5py'``, ``'pytables'``, ``'vaex'``, ``'guess'``
         which HDF5 library to use. If ``'guess'``, try to guess.
 
     Returns
@@ -356,7 +356,7 @@ def check_not_deprecated(
     last_backward_compatible_version: str
         If the file was generated in a non-compatible version, an error is raised.
         (useful parameter to force regeneration of certain cache files after a
-         breaking change in a new version)
+        breaking change in a new version)
     engine: ``'h5py'``, ``'pytables'``, ``'vaex'``, ``'guess'``
         which HDF5 library to use. If ``'guess'``, try to guess.
     """
@@ -551,37 +551,37 @@ def save_to_hdf(
 ):
     """Save energy levels or lines to HDF5 file. Add metadata and version.
 
-     Parameters
-     ----------
-     df: a pandas/vaex DataFrame
-         data will be stored in this key.
-     fname: str
-         ``.h5`` file where to store.
-     metadata: dict
-          dictionary of values that were used to generate the DataFrame. Metadata
-          will be asked again on file load to ensure it hasnt changed. ``None``
-          values are not stored.
-     version: str, or ``None``
-         file version. If ``None``, the current :data:`radis.__version__` is used.
-         On file loading, a warning will be raised if the current version is
-         posterior, or an error if the file version is set to be uncompatible.
-     key: str
-         dataset name. Default ``'df'``
-     overwrite: boolean
-         if ``True``, overwrites file. Else, raise an error if it exists.
+    Parameters
+    ----------
+    df: a pandas/vaex DataFrame
+        data will be stored in this key.
+    fname: str
+        ``.h5`` file where to store.
+    metadata: dict
+        dictionary of values that were used to generate the DataFrame. Metadata
+        will be asked again on file load to ensure it hasnt changed. ``None``
+        values are not stored.
+    version: str, or ``None``
+        file version. If ``None``, the current :data:`radis.__version__` is used.
+        On file loading, a warning will be raised if the current version is
+        posterior, or an error if the file version is set to be uncompatible.
+    key: str
+        dataset name. Default ``'df'``
+    overwrite: boolean
+        if ``True``, overwrites file. Else, raise an error if it exists.
 
-     Other Parameters
-     ----------------
-     verbose: bool
-         If >=2, also warns if non numeric values are present (it would make
-         calculations slower)
+    Other Parameters
+    ----------------
+    verbose: bool
+        If >=2, also warns if non numeric values are present (it would make
+        calculations slower)
     engine: ``'h5py'``, ``'pytables'``, ``'vaex'``, ``'pytables-fixed'``
         which HDF5 library to use. Note: ``'vaex'``
         uses ``'h5py'`` compatible HDF5. Default ``pytables``
 
-     Notes
-     -----
-     ``None`` values are not stored
+    Notes
+    -----
+    ``None`` values are not stored
     """
     # Check file
     assert str(fname).endswith(".h5") or str(fname).endswith(".hdf5")

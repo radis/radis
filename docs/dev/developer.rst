@@ -11,12 +11,12 @@ know spectroscopy or not. The project is organized around a
 `GitHub repository <https://github.com/radis/radis/>`__.
 
 Installation for developers
-=======
+===========================
 .. include:: _install.rst
 
 
 GitHub repository
-=======
+=================
 .. include:: _github.rst
 
 
@@ -26,13 +26,13 @@ AI Policy
 
 
 Dependency Management
-===================
+=====================
 
 RADIS uses modern Python packaging with ``pyproject.toml`` for pip installations and ``environment.yml`` for conda installations.
 These files are kept in sync through automated tests.
 
 Adding Dependencies
------------------
+-------------------
 
 When adding new dependencies:
 

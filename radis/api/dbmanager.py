@@ -254,13 +254,14 @@ class DatabaseManager(object):
         return local_files, urlnames
 
     def fetch_urlnames(self) -> list:
-        """ "This function should be overwritten by the DatabaseManager subclass
+        """This function should be overwritten by the DatabaseManager subclass
 
         Returns
         -------
         list: list of urlnames
 
-        See for instance :py:class:`radis.api.hitempapi.HITEMPDatabaseManager"""
+        See for instance :py:class:`radis.api.hitempapi.HITEMPDatabaseManager`
+        """
 
         raise NotImplementedError(
             "This function should be overwritten by the DatabaseManager subclass"
@@ -572,7 +573,8 @@ class DatabaseManager(object):
         -------
         list: list of urlnames
 
-        See for instance :py:class:`radis.api.hitempapi.HITEMPDatabaseManager"""
+        See for instance :py:class:`radis.api.hitempapi.HITEMPDatabaseManager`
+        """
 
         raise NotImplementedError(
             "This function should be overwritten by the DatabaseManager subclass"
@@ -704,9 +706,10 @@ class DatabaseManager(object):
             df[key] = value
 
     def rename_columns(self, df, rename_dict):
-        """Example::
+        """
+        Example::
 
-        mdb.rename_columns(df, {"nu_lines":"wav"})
+            mdb.rename_columns(df, {"nu_lines":"wav"})
         """
         if not isinstance(vaex, NotInstalled) and isinstance(
             df, vaex.dataframe.DataFrameLocal

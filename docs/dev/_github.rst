@@ -24,7 +24,7 @@ We use the `GitHub Flow <https://guides.github.com/introduction/flow/index.html>
 For small changes (like fixing typos), you can edit directly on GitHub and open a PR.
 
 Keeping Your Fork Updated
-----------------------
+-------------------------
 
 If you're a regular contributor, keep your fork in sync with the main repository:
 
@@ -47,7 +47,7 @@ If you're a regular contributor, keep your fork in sync with the main repository
 
 
 Contributing Securely: HITRAN Credentials
-----------------------
+-----------------------------------------
 
 Some RADIS features (e.g., fetching HITEMP databases from HITRAN) require a valid
 HITRAN account. These credentials are provided to GitHub Actions as secrets:
@@ -84,7 +84,7 @@ If you prefer to work in your fork:
    Only the GitHub actions on your fork will have access to your secrets. This way, you do the tests on your side before asking for changes to be merged on `radis/radis` repository.
 
 Option 2: Work on a branch inside the main ``radis/radis`` repository. Applies to regular contributors.
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 1. Request **Write**, **Maintain**, or **Admin** access from the RADIS maintainers.
 2. Push your work to a branch inside the main repository, for example
@@ -95,12 +95,12 @@ RADIS will use these environment variables for authentication.
 
 
 Code Style and Linting
---------------------
+----------------------
 
 We use the `Black <https://black.readthedocs.io/en/stable/>`__ and `Flake8 <https://flake8-nb.readthedocs.io/en/latest/>`__ coding style to ensure consistent code formatting.
 Code style is checked using CI services which run automatically on each pull request.
 The linting is executed by the file linting.yml in the .github/workflows folder.
- **Black** is automatically installed when radis is set-up in developer mode.
+**Black** is automatically installed when radis is set-up in developer mode.
 
 To format any file/files::
 

@@ -185,6 +185,7 @@ def gei2df(
     engine="pytables",
 ):
     """Convert a GEISA [1]_ file to a Pandas dataframe.
+
     Parameters
     ----------
     fname: str
@@ -197,9 +198,11 @@ def gei2df(
         file are reconstructed. Default ``True``.
     load_columns: list
         columns to load. If ``None``, loads everything.
+
         .. note::
             this is only relevant when loading from a cache file. To generate
             the cache file, all columns are loaded anyway.
+
     Other Parameters
     ----------------
     drop_non_numeric: boolean
@@ -213,17 +216,21 @@ def gei2df(
         Default ``'None'``.
     engine: 'pytables', 'vaex'
         format for Hdf5 cache file, `pytables` by default.
+
     Returns
     -------
     df: pandas Dataframe
         dataframe containing all lines and parameters.
+
     Notes
     -----
     GEISA Database 2020 release can be downloaded from [2]_
+
     References
     ----------
     .. [1] `The 2020 edition of the GEISA spectroscopic database, Thibault Delahaye et al., 2021 <https://www.sciencedirect.com/science/article/abs/pii/S0022285221000928>`_
     .. [2] `GEISA Database 2020 release <https://geisa.aeris-data.fr/interactive-access/?db=2020&info=ftp>`_
+    
     See Also
     --------
     :func:`~radis.io.hitran.hit2df`

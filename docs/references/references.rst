@@ -85,7 +85,7 @@ RADIS features and updates at the ASA-HITRAN 2022 Conference, by E. Pannier :
 
 
 Spectroscopy Tutorials
-=====================
+======================
 Tutorials for molecular spectroscopy can be found here at https://github.com/radis/spectro101
 
 - Lab Spectroscopy: https://github.com/radis/spectro101/blob/main/102_lab_spectroscopy.ipynb

@@ -33,6 +33,7 @@ Most methods are written in inherited class with the following inheritance schem
 :py:class:`~radis.lbl.loader.DatabankLoader` > :py:class:`~radis.lbl.base.BaseFactory` >
 :py:class:`~radis.lbl.broadening.BroadenFactory` > :py:class:`~radis.lbl.bands.BandFactory` >
 :py:class:`~radis.lbl.factory.SpectrumFactory`
+
 .. inheritance-diagram:: radis.lbl.factory.SpectrumFactory
    :parts: 1
 
@@ -285,7 +286,9 @@ class ConditionDict(dict):
     (:py:class:`~radis.lbl.loader.Parameters`), or miscellaneous parameters
     (:py:class:`~radis.lbl.loader.MiscParams`).
     Works like a dict except you can also access attribute with::
+
         v = a.key   # equivalent to v = a[key]
+
     Also can be copied, deepcopied, and parallelized in multiprocessing
 
     Notes
@@ -383,6 +386,7 @@ class Input(ConditionDict):
     :py:attr:`~radis.lbl.loader.DatabankLoader.input` of
     :py:class:`~radis.lbl.factory.SpectrumFactory`.
     Works like a dict except you can also access attribute with::
+
         v = sf.input.key   # equivalent to v = sf.input[key]
 
     See Also
@@ -466,7 +470,9 @@ class Parameters(ConditionDict):
     :py:class:`~radis.lbl.factory.SpectrumFactory`.
     Works like
     a dict except you can also access attribute with::
+
         v = sf.params.key    # equivalent to v = sf.params[key]
+
     Also can be copied, deepcopied, and parallelized in multiprocessing
 
     See Also
@@ -558,6 +564,7 @@ class MiscParams(ConditionDict):
     precomputed spectra in :class:`~radis.tools.database.SpecDatabase`
     Works like
     a dict except you can also access attribute with::
+
         v = a.key
 
     See Also
@@ -623,7 +630,9 @@ constant for all rovibrational lines. Thus, it's faster and much more
 memory efficient to transport them as attributes of the DataFrame
 rather than columns. The syntax is the same, thus the operations do
 not change, i.e::
+
     k_b / df.molar_mass
+
 will work whether molar_mass is a float or a column.
 
 .. warning::
@@ -791,6 +800,7 @@ class DatabankLoader(object):
             sf.load_databank('HITRAN-CO-TEST')
             sf.df0.drop(sf.df0[sf.df0.vu!=1].index, inplace=True)   # keep lines emitted by v'=1 only
             sf.eq_spectrum(Tgas=3000, name='vu=1').plot()
+
         :py:attr:`~radis.lbl.loader.DatabankLoader.df0` contains the lines as they are loaded from the database.
         :py:attr:`~radis.lbl.loader.DatabankLoader.df1` is generated during the spectrum calculation, after the
         line database reduction steps, population calculation, and scaling of intensity and broadening parameters
@@ -894,7 +904,7 @@ class DatabankLoader(object):
             and ``'cdsd-4000'`` for the different CDSD versions. Default ``'hitran'``
 
             format to read tabulated partition function file. If ``hapi``, then
-            HAPI (HITRAN Python interface) [1]_ is used to retrieve them (valid if
+            [HAPI]_ is used to retrieve them (valid if
             your database is HITRAN data). HAPI is embedded into RADIS. Check the
             version. If partfuncfmt is None then it is inferred from ``format`` (e.g. ``hapi`` for ``hitran``, ``exomol`` for ``exomol``). Default ``None``.
         parfunc: filename or None
@@ -946,7 +956,7 @@ class DatabankLoader(object):
                 if using ``'equilibrium'``, not all parameters will be available
                 for a Spectrum :py:func:`~radis.spectrum.spectrum.Spectrum.line_survey`.
 
-        **Other arguments are related to how to open the files:**
+        Other arguments are related to how to open the files:
 
         Notes
         -----
@@ -1088,7 +1098,7 @@ class DatabankLoader(object):
 
         Notes
         -----
-        HITRAN is fetched with Astroquery or HAPI, and HITEMP with :py:func:`~radis.io.hitemp.fetch_hitemp`.
+        HITRAN is fetched with Astroquery [#]_ or HAPI, and HITEMP with :py:func:`~radis.io.hitemp.fetch_hitemp`.
         HITEMP files are generated in a ~/.radisdb database.
 
         See Also
@@ -1098,7 +1108,7 @@ class DatabankLoader(object):
 
         References
         ----------
-        .. [1] `Astroquery <https://astroquery.readthedocs.io>`_
+        .. [#] `Astroquery <https://astroquery.readthedocs.io>`_
         """
         # @dev TODO: also add cache file to fetch_databank, similar to load_databank
         # | Should store the waverange, molecule and isotopes in the cache file
@@ -1770,7 +1780,7 @@ class DatabankLoader(object):
         parfunc: filename or None
             path to tabulated partition function to use.
 
-            If not given, then the hapi.py embedded in RADIS is used (check version). This argument only affects molecules.
+            If not given, then the hapi.py [#]_ embedded in RADIS is used (check version). This argument only affects molecules.
         levels: dict of str or None
             path to energy levels (needed for non-eq calculations). Format:
             {1:path_to_levels_iso_1, 3:path_to_levels_iso3}. Default ``None``.
@@ -1797,7 +1807,7 @@ class DatabankLoader(object):
             ``True``, includes off-range, neighbouring lines that contribute
             because of lineshape broadening. The ``neighbour_lines``
             parameter is used to determine the limit. Default ``True``.
-        **Other arguments are related to how to open the files:**
+        Other arguments are related to how to open the files:
 
         drop_columns: list
             columns names to drop from Line DataFrame after loading the file.
@@ -1830,13 +1840,15 @@ class DatabankLoader(object):
         --------
         - Only load when needed: :meth:`~radis.lbl.loader.DatabankLoader.init_databank`
         - Download from HITRAN: :meth:`~radis.lbl.loader.DatabankLoader.fetch_databank`
+        
         :ref:`Configuration file <label_lbl_config_file>` with:
+        
         - all line database formats: :py:data:`~radis.misc.config.DBFORMAT`
         - all energy levels database formats: :py:data:`~radis.misc.config.LVLFORMAT`
 
         References
         ----------
-        .. [1] `HAPI: The HITRAN Application Programming Interface <http://hitran.org/hapi>`_
+        .. [#] `HAPI: The HITRAN Application Programming Interface <http://hitran.org/hapi>`_
         """
         self.profiler.start("db_loading", self._db_loading_profiler_level())
 
@@ -2202,7 +2214,7 @@ class DatabankLoader(object):
 
         Other Parameters
         ----------------
-        **kwargs: **dict
+        **kwargs: dict
             arguments sent to :py:class:`~radis.tools.database.SpecDatabase` initialization.
 
         Returns
@@ -3349,7 +3361,7 @@ class DatabankLoader(object):
         defined in the :attr:`~radis.lbl.loader.DatabankLoader.warnings`
         dictionary.
         The warnings can thus be deactivated selectively by setting the SpectrumFactory
-         :attr:`~radis.lbl.loader.DatabankLoader.warnings` attribute
+        :attr:`~radis.lbl.loader.DatabankLoader.warnings` attribute
 
         Parameters
         ----------
@@ -3367,6 +3379,7 @@ class DatabankLoader(object):
         Examples
         --------
         ::
+        
             if not ((df.Erotu > tol).all() and (df.Erotl > tol).all()):
                 self.warn(
                     "There are negative rotational energies in the database",
