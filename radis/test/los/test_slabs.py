@@ -246,3 +246,58 @@ def _run_testcases(
 
 if __name__ == "__main__":
     print("test_slabs: ", _run_testcases(verbose=True))
+
+
+@pytest.mark.fast
+def test_serial_slabs_recomputes_rte_from_abscoeff():
+    """SerialSlabs should recompute transmittance/radiance when a slab only
+    has abscoeff and emisscoeff. Regression test for #1064."""
+    from radis import Spectrum
+
+    w = np.array([2000.0, 2001.0, 2002.0, 2003.0])
+    k = np.array([0.1, 0.5, 0.05, 0.3])
+
+    def slab(L, S):
+        return Spectrum(
+            {"abscoeff": (w, k), "emisscoeff": (w, S * k)},
+            wunit="cm-1",
+            units={"abscoeff": "cm-1", "emisscoeff": "mW/cm3/sr/cm-1"},
+            conditions={"path_length": L, "thermal_equilibrium": False},
+            cond_units={"path_length": "cm"},
+        )
+
+    def derived(L, S):
+        s = slab(L, S)
+        s.update("transmittance_noslit", verbose=False)
+        s.update("radiance_noslit", verbose=False)
+        return s
+
+    s1, s2 = slab(1.0, 2.0), slab(0.5, 0.7)
+    I1 = 2.0 * (1.0 - np.exp(-k * 1.0))
+    I2 = 0.7 * (1.0 - np.exp(-k * 0.5))
+    T1 = np.exp(-k * 1.0)
+    T2 = np.exp(-k * 0.5)
+    expected_I = I1 * T2 + I2
+    expected_T = T1 * T2
+
+    originals = (s1.get("abscoeff")[1].copy(), s2.get("abscoeff")[1].copy())
+
+    combos = [
+        (s1, s2),
+        (derived(1.0, 2.0), s2),
+        (s1, derived(0.5, 0.7)),
+        (derived(1.0, 2.0), derived(0.5, 0.7)),
+    ]
+    for a, b in combos:
+        out = SerialSlabs(a, b)
+        assert "radiance_noslit" in out.get_vars()
+        assert "transmittance_noslit" in out.get_vars()
+        _, I = out.get("radiance_noslit", Iunit="mW/cm2/sr/cm-1")
+        _, T = out.get("transmittance_noslit", Iunit="")
+        assert np.allclose(I, expected_I)
+        assert np.allclose(T, expected_T)
+
+    assert np.array_equal(s1.get("abscoeff")[1], originals[0])
+    assert np.array_equal(s2.get("abscoeff")[1], originals[1])
+    assert "transmittance_noslit" not in s1.get_vars()
+    assert "transmittance_noslit" not in s2.get_vars()
