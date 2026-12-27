@@ -730,12 +730,13 @@ def MergeSlabs(*slabs, **kwargs) -> Spectrum:
                     if "id" in s.lines.attrs:  # stored in attributes
                         s.lines["id"] = s.lines.attrs["id"]
                     else:  # add molecule from conditions
+                        molecule = s.c.get("molecule") or s.c.get("species")
                         try:
-                            from radis.db.molecules import get_molecule_id
+                            from radis.db.classes import get_molecule_identifier
 
-                            s.lines["id"] = get_molecule_id(s.c["molecule"])
-                        except (KeyError, ValueError):
-                            s.lines["id"] = s.c["molecule"]
+                            s.lines["id"] = get_molecule_identifier(molecule)
+                        except (KeyError, ValueError, TypeError):
+                            s.lines["id"] = molecule
             import pandas as pd
 
             lines = pd.concat([s.lines for s in slabs], ignore_index=True)
