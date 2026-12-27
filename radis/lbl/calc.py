@@ -220,8 +220,11 @@ def calc_spectrum(
     Other Parameters
     ----------------
     medium: ``'air'``, ``'vacuum'``
-        propagating medium when giving inputs with ``'wavenum_min'``, ``'wavenum_max'``.
-        Does not change anything when giving inputs in wavenumber. Default ``'air'``​
+        propagating medium when giving inputs in wavelength (e.g. ``'wavelength_min'``,
+        ``'wavelength_max'``, or ``wmin``/``wmax`` with ``wunit='nm'``).
+        Also stored in ``Spectrum.conditions['medium']`` and used as the default
+        medium when calling ``get(wunit='nm')`` or ``plot(wunit='nm')``.
+        Default ``'air'``.
     wstep: float (:math:`cm^{-1}`)  or `'auto'`
         Resolution of wavenumber grid. Default ``0.01`` cm-1.
         If `'auto'`, it is ensured that there
