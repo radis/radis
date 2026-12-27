@@ -182,10 +182,8 @@ def _create_dtype(columns, linereturnformat):
 # String fields of the fixed-width HITRAN 2004 format that no HITEMP parser
 # ever reads (the HITRAN ``fetch_hitran`` path can ask for ierr/iref via
 # add_HITRAN_uncertainty_code=True, but HITEMP has no such option). Skipping
-# them at read time keeps ~0.18-0.2 GB of pandas object expansion per ~527 MB
-# .par file from ever happening. globu/globl/locu/locl must NOT be dropped
-# (quanta parsers).
-_NEVER_USED_HITEMP_STRING_FIELDS = ("ierr", "iref", "lmix")
+# them at read time keeps saves memory and reading time.
+_NEVER_USED_HITEMP_STRING_FIELDS = ("iref", "lmix")
 
 
 def _create_dtype_skipping_never_used_strings(columns, linereturnformat):
