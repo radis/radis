@@ -552,7 +552,7 @@ def save_to_hdf(
     """Save energy levels or lines to HDF5 file. Add metadata and version.
 
     Parameters
-     ----------
+    ----------
     df: a pandas/vaex DataFrame
         data will be stored in this key.
     fname: str

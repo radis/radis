@@ -3361,7 +3361,7 @@ class DatabankLoader(object):
         defined in the :attr:`~radis.lbl.loader.DatabankLoader.warnings`
         dictionary.
         The warnings can thus be deactivated selectively by setting the SpectrumFactory
-        :attr:`~radis.lbl.loader.DatabankLoader.warnings`sattribute
+        :attr:`~radis.lbl.loader.DatabankLoader.warnings` attribute
 
         Parameters
         ----------
