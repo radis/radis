@@ -104,9 +104,6 @@ sphinx_gallery_conf = {
     "gallery_dirs": "auto_examples",  # path to where to save gallery generated output
     # to make references clickable
     "doc_module": "radis",
-    "reference_url": {
-        "radis": None,
-    },
     # directory where function/class granular galleries are stored
     "backreferences_dir": "source/backreferences",
     "inspect_global_variables": True,
@@ -219,7 +216,7 @@ def setup(app):
 # Reference other packages
 intersphinx_mapping = {
     "astropy": ("https://docs.astropy.org/en/stable/", None),
-    "astroquery": ("https://astroquery.readthedocs.io/en/latest/", None),
+    "astroquery": ("https://docs.astropy.org/projects/astroquery/en/latest/", None),
     "exojax": ("https://secondearths.sakura.ne.jp/exojax/", None),
     "fitroom": ("https://fitroom.readthedocs.io/en/latest/", None),
     "habanero": ("https://habanero.readthedocs.io/en/latest/", None),
@@ -231,7 +228,7 @@ intersphinx_mapping = {
     "pytexit": ("https://pytexit.readthedocs.io/en/latest/", None),
     "scipy": ("https://docs.scipy.org/doc/scipy/", None),
     "seaborn": ("https://seaborn.pydata.org/", None),
-    "specutils": ("https://specutils.readthedocs.io/en/stable/", None),
+    "specutils": ("https://docs.astropy.org/projects/specutils/en/stable/", None),
     "vaex": ("https://vaex.readthedocs.io/en/latest/", None),
 }
 

@@ -1,6 +1,6 @@
-========
+===================
 General description
-========
+===================
 
 .. include:: description.rst
 

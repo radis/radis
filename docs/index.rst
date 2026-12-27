@@ -41,9 +41,9 @@ Had a problem or want something different?
 
 .. _label_first_example:
 
-===========
+=============
 First example
-===========
+=============
 
 Calculate a CO equilibrium spectrum from the [HITRAN-2020]_ database, using the
 :py:func:`~radis.lbl.calc.calc_spectrum` function. Lines are downloaded automatically::

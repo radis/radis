@@ -1,5 +1,5 @@
 Introduction
-===========
+============
 
 Written as a general purpose radiative solver, the code is built around the spectroscopy databases
 (`HITRAN/HITEMP <https://hitran.org>`_, `GEISA <https://geisa.aeris-data.fr/>`_, `ExoMol <https://www.exomol.com/>`_, etc.)

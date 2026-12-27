@@ -16,14 +16,14 @@ Documentation of each module and each function in RADIS
 .. autosummary::
    :toctree: gen_modules/
 
-   radis.api
-   radis.db
-   radis.gpu
-   radis.io
-   radis.lbl
-   radis.levels
-   radis.los
-   radis.misc
-   radis.phys
-   radis.spectrum
-   radis.tools
+   api
+   db
+   gpu
+   io
+   lbl
+   levels
+   los
+   misc
+   phys
+   spectrum
+   tools

@@ -12,7 +12,7 @@
 
 
 🌱RADIS-app
-=========
+===========
 
 A simple web-app for RADIS. The app is continuously improving, see more `on GitHub <https://github.com/radis/radis-ui>`__.
 🌱 Try it : https://radis.app/
@@ -25,7 +25,7 @@ A simple web-app for RADIS. The app is continuously improving, see more `on GitH
 .. _label_radis_lab:
 
 🔬RADIS-lab
-=========
+===========
 
 An online environment for advanced spectrum processing and comparison with experimental data :
 
