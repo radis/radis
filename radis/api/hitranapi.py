@@ -137,23 +137,34 @@ def get_hitran_isotopologues(molecule, max_isotopologue=9):
 
 
 def _check_hitran_isotopologue(df, expected_mol_id, expected_iso):
-    """Return an error reason string if ``df`` contains unexpected molecule or
-    isotopologue IDs, or ``None`` if all rows match the requested target."""
-    mol_ids = set(pd.to_numeric(df["molec_id"], errors="coerce").dropna().astype(int))
+    """Return an error reason string if ``df`` contains missing, NaN, or unexpected
+    molecule/isotopologue IDs, or ``None`` if all rows match the requested target."""
+    if "molec_id" not in df:
+        return "Missing 'molec_id' column in downloaded HITRAN table."
+    mol_series = pd.to_numeric(df["molec_id"], errors="coerce")
+    if mol_series.isna().any():
+        return f"Found NaN or non-numeric values in 'molec_id' (expected {expected_mol_id})."
+    mol_ids = set(mol_series.astype(int))
     if mol_ids != {expected_mol_id}:
         return (
             f"Expected molecule id {expected_mol_id}, "
             f"but got {sorted(mol_ids)}."
         )
-    if "local_iso_id" in df:
-        iso_ids = set(
-            pd.to_numeric(df["local_iso_id"], errors="coerce").dropna().astype(int)
+
+    if "local_iso_id" not in df:
+        return "Missing 'local_iso_id' column in downloaded HITRAN table."
+    iso_series = pd.to_numeric(df["local_iso_id"], errors="coerce")
+    if iso_series.isna().any():
+        return (
+            f"Found NaN or non-numeric values in 'local_iso_id' "
+            f"(expected {expected_iso} for molecule {expected_mol_id})."
         )
-        if iso_ids != {expected_iso}:
-            return (
-                f"Expected isotopologue id {expected_iso} for molecule {expected_mol_id}, "
-                f"but got {sorted(iso_ids)}."
-            )
+    iso_ids = set(iso_series.astype(int))
+    if iso_ids != {expected_iso}:
+        return (
+            f"Expected isotopologue id {expected_iso} for molecule {expected_mol_id}, "
+            f"but got {sorted(iso_ids)}."
+        )
     return None
 
 
