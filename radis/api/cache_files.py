@@ -265,7 +265,7 @@ def check_cache_file(
         compare with ``np.isclose(a,b)`` rather than ``a==b``
     verbose: boolean
         print stuff
-     engine: ``'h5py'``, ``'pytables'``, ``'vaex'``, ``'guess'``
+    engine: ``'h5py'``, ``'pytables'``, ``'vaex'``, ``'guess'``
         which HDF5 library to use. If ``'guess'``, try to guess.
 
     Returns
@@ -356,7 +356,7 @@ def check_not_deprecated(
     last_backward_compatible_version: str
         If the file was generated in a non-compatible version, an error is raised.
         (useful parameter to force regeneration of certain cache files after a
-         breaking change in a new version)
+        breaking change in a new version)
     engine: ``'h5py'``, ``'pytables'``, ``'vaex'``, ``'guess'``
         which HDF5 library to use. If ``'guess'``, try to guess.
     """

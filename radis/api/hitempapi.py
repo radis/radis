@@ -919,6 +919,7 @@ def read_and_write_chunked_for_CO2(
 ):
     """
     Download, parse and cache CO2 data chunks for specified wavenumber range.
+    
     Parameters
     ----------
     load_wavenum_min, load_wavenum_max : float
@@ -1144,6 +1145,7 @@ def download_and_decompress_CO2_into_df(
         If an integer N > 1, uses exactly N parallel workers. This is useful
         on memory-constrained machines where auto-detected parallelism may
         cause MemoryError (e.g. ``parallel=2``). Default ``True``.
+        
     Returns
     -------
     DataFrame or object
