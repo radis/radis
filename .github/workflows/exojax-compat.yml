@@ -37,7 +37,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install jax jaxlib hitran-api PyMieScatt zarr json_tricks
+          python -m pip install jax jaxlib hitran-api PyMieScatt zarr json_tricks pytest
           pip install -e .
       - name: Install ExoJAX (master)
         run: |
@@ -46,8 +46,7 @@ jobs:
       - name: Run ExoJAX offline tests (ExoMol/RADIS backend)
         run: |
           # ExoMol/RADIS backend surface of the ExoJAX suite (offline tests).
-          # --ignore: exojax-internal bug unrelated to RADIS (read_cia does
-          # not skip the header line of H2-H2_TEST.cia).
+          # --ignore: exojax-internal bug unrelated to RADIS
           JAX_PLATFORMS=cpu python -m pytest \
             "$RUNNER_TEMP/exojax/tests/unittests/database" \
             "$RUNNER_TEMP/exojax/tests/unittests/opacity" \
