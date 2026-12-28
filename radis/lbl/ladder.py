@@ -195,7 +195,7 @@ def _chi(x, i_width, chi):
     - ``(1, xi, 0, 0, 0, 0, 0)``: pseudo-Lorentzian with exponent xi / Lorentzian, as in
       :py:meth:`~radis.lbl.broadening.BroadenFactory._add_CO2_chiCorrection`
     - ``(6, s1, s2, s3, b1, b2, b3)``: function of the distance only, same as
-      :py:func:`~radis.lbl.broadening.chi_perrin1989` with numbers of 32 bits.
+      :py:func:`~radis.lbl.broadening.chi_far_wings` with numbers of 32 bits.
 
     Written by AI [Claude Opus 5.6]
     """
@@ -1619,7 +1619,7 @@ def sum_lines(
     chi: tuple
         chi factor of the far wings, for CO2. Default ``()``: normal Voigt lines. ``(xi,)``:
         exponent of the wings, see :py:func:`~radis.lbl.broadening.get_xiFactor`. 6 numbers:
-        function of the distance, see :py:func:`~radis.lbl.broadening.get_chi_perrin1989`.
+        function of the distance, see :py:func:`~radis.lbl.broadening.get_chi_far_wings`.
 
     Returns
     -------

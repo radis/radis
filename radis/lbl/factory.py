@@ -96,6 +96,7 @@ except ImportError:  # if ran from here
 
 from radis import config
 from radis.db.classes import is_atom, is_neutral
+from radis.lbl.broadening import FAR_WINGS
 from radis.misc.basics import flatten, is_float, is_range, list_if_float, round_off
 from radis.misc.utils import Default
 from radis.phys.constants import k_b
@@ -201,10 +202,11 @@ class SpectrumFactory(BandFactory):
           on the 4.3 µm band and applied to all bands). It does nothing at 1 bar or less: lines are then
           normal Voigt lines, not cut unless ``"truncation"`` is given. A number sets the exponent of the
           wings: ``2`` for normal lines, more for lower wings. Not available with ``optimization=None``, ``broadening_method="fft"`` or on GPU.
-          ``"perrin1989"``: CO2 far wings at any pressure, for pure CO2 and CO2 in N2 (see
-          :py:func:`~radis.lbl.broadening.chi_perrin1989`). It matters at 1 bar for long paths. Fitted on
-          190-800 K and 2400-2600 cm-1, and applied to all bands; O2 of air is treated as N2. It is not
-          accurate near line centers at high pressure, and only works at equilibrium.
+          Far wings at any pressure, which matter at 1 bar for long paths: ``"perrin1989"`` for pure CO2 and
+          CO2 in N2 or air (O2 is treated as N2), ``"hartmann2002"`` for a few % of CH4 in H2, ``"tran2022"``
+          for a few % of CH4 in CO2. Temperatures and bands of the fits: see
+          :py:func:`~radis.lbl.broadening.chi_far_wings`. They are applied to all bands, are not accurate near
+          line centers at high pressure, and only work at equilibrium.
           ``sf.params.chi`` can be changed later, but this does not change ``sf.params.truncation``.
 
         Example::
@@ -2725,11 +2727,11 @@ def _read_lineshape(lineshape, truncation):
             f"Line profile {profile!r} is not available. Use 'voigt'"
         )
     chi = lineshape.get("chi")
-    if chi not in (None, "westlye2022", "perrin1989") and not (
+    if chi not in (None, "westlye2022", *FAR_WINGS) and not (
         isinstance(chi, (int, float)) and chi >= 2
     ):
         raise NotImplementedError(
-            f"Chi factor {chi!r} is not available. Use 'westlye2022', 'perrin1989', or a number (2 or more)"
+            f"Chi factor {chi!r} is not available. Use 'westlye2022', {', '.join(map(repr, FAR_WINGS))}, or a number (2 or more)"
         )
     if "truncation" not in lineshape:
         return truncation, chi
