@@ -42,7 +42,7 @@ jobs:
       - name: Install ExoJAX (master)
         run: |
           git clone --depth 1 https://github.com/HajimeKawahara/exojax "$RUNNER_TEMP/exojax"
-          python -m pip install --no-deps -e "$RUNNER_TEMP/exojax"
+          python -m pip install -e "$RUNNER_TEMP/exojax"
       - name: Run ExoJAX offline tests (ExoMol/RADIS backend)
         run: |
           # ExoMol/RADIS backend surface of the ExoJAX suite (offline tests).
