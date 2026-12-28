@@ -55,7 +55,7 @@ Most of these functions are implemented with the standard operators. Ex::
 
 from warnings import warn
 
-from numpy import hstack, ones_like
+from numpy import argsort, hstack, ones_like
 
 from radis.phys.convert import (
     air2vacuum,
@@ -965,7 +965,7 @@ def concat_spectra(s1, s2, var=None):
     # it's copied in hstack() below anyway).
     w2, I2 = s2.get(var=var, Iunit=Iunit1, wunit=wunit1)
 
-    if not (w1.max() < w2.min() or w2.max() > w1.min()):
+    if not (w1.max() < w2.min() or w2.max() < w1.min()):
         raise ValueError(
             "You cannot use concat_spectra for overlapping spectral ranges. "
             + f"Got: {w1.min():.2f}-{w1.max():.2f} and {w2.min():.2f}-{w2.max():.2f} {wunit1}. "
@@ -975,6 +975,8 @@ def concat_spectra(s1, s2, var=None):
 
     w_tot = hstack((w1, w2))
     I_tot = hstack((I1, I2))
+    b = argsort(w_tot)  # s2 can be on either side of s1
+    w_tot, I_tot = w_tot[b], I_tot[b]
 
     name = s1.get_name() + "&" + s2.get_name()  # use "&" instead of "+"
 
