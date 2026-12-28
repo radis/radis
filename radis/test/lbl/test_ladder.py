@@ -452,7 +452,7 @@ def test_ladder_chi_factor(xi, h, trunc, gamma_L, *args, **kwargs):
 
 @pytest.mark.fast
 def test_ladder_chi_correction_spectrum(*args, **kwargs):
-    """``chi_correction`` gives the same CO2 spectrum with the ladder and with the LDM
+    """The chi factor gives the same CO2 spectrum with the ladder and with the LDM
 
     Written by AI [Claude Opus 5.6]
     """
@@ -478,19 +478,20 @@ def test_ladder_chi_correction_spectrum(*args, **kwargs):
         return sf.eq_spectrum(500).get("abscoeff")[1]
 
     ladder = dict(optimization="ladder")
-    on, off = spectrum(chi_correction=True, **ladder), spectrum(**ladder)
-    ldm = spectrum(chi_correction=True, optimization="LDM-linear")
+    chi = {"chi": "westlye2022"}
+    on, off = spectrum(lineshape=chi, **ladder), spectrum(**ladder)
+    ldm = spectrum(lineshape=chi, optimization="LDM-linear")
     # the LDM itself is 1 to 2 % away from a direct sum here, see test_ladder_chi_factor
     assert np.abs(on / ldm - 1).max() < 0.02
     assert np.abs(on / off - 1).max() > 0.05  # the correction does something
-    assert np.array_equal(spectrum(chi_correction=True, xi_factor=2, **ladder), off)
+    assert np.array_equal(spectrum(lineshape={"chi": 2}, **ladder), off)
     # modes without the correction: error, instead of a wrong spectrum
     for options in (
         dict(optimization=None),
         dict(optimization="LDM-linear", broadening_method="fft", truncation=None),
     ):
-        with pytest.raises(NotImplementedError, match="chi_correction"):
-            spectrum(chi_correction=True, **options)
+        with pytest.raises(NotImplementedError, match="chi"):
+            spectrum(lineshape=chi, **options)
 
 
 @pytest.mark.fast

@@ -195,10 +195,17 @@ class SpectrumFactory(BandFactory):
         - ``"profile"``: ``"voigt"``. Other profiles are not available yet.
         - ``"truncation"``: distance (:math:`cm^{-1}`) at which lines are cut, or ``None`` not to cut them.
           Same as the ``truncation`` parameter above, which still works. Give only one of them.
+          Default: ``50``, or no cut with a ``"chi"`` factor.
+        - ``"chi"``: correction of the far wings, multiplied to the profile. ``None`` (default), or
+          ``"westlye2022"`` for CO2 at high pressure (see :py:func:`~radis.lbl.broadening.get_xiFactor`; fitted
+          on the 4.3 µm band and applied to all bands). It does nothing at 1 bar or less: lines are then
+          normal Voigt lines, not cut unless ``"truncation"`` is given. A number sets the exponent of the
+          wings: ``2`` for normal lines, more for lower wings. Not available with ``optimization=None``, ``broadening_method="fft"`` or on GPU.
 
         Example::
 
             lineshape={"profile": "voigt", "truncation": 100}
+            lineshape={"chi": "westlye2022"}  # CO2 only
     neighbour_lines: float (:math:`cm^{-1}`)
         The calculated spectral range is increased (by ``neighbour_lines`` cm-1
         on each side) to take into account overlaps from out-of-range lines.
@@ -314,14 +321,6 @@ class SpectrumFactory(BandFactory):
 
         ``"LDM-linear"`` and ``"LDM-min-RMS"`` were named ``"simple"`` and ``"min-RMS"``. These names are deprecated:
         they still work, with a warning.
-    chi_correction : bool
-        Enable the high-pressure CO2 pseudo-Lorentzian line-shape correction
-        for the 4.3 µm band. Only for CO2 above 1 bar, with the ladder or the LDM, and
-        ``broadening_method="voigt_poly"`` or ``"convolve"``. Default ``False``.
-    xi_factor : float or None
-        Optional exponent for the CO2 correction. If ``None`` (default), the
-        exponent is calculated from the pressure, temperature and CO2 mole
-        fraction for each spectrum calculation.
     warnings: bool, or one of ``['warn', 'error', 'ignore']``, dict
         If one of ``['warn', 'error', 'ignore']``, set the default behaviour
         for all warnings. Can also be a dictionary to set specific warnings only.
@@ -491,8 +490,6 @@ class SpectrumFactory(BandFactory):
         potential_lowering=None,
         pfsource="default",
         parallel=True,
-        chi_correction=False,
-        xi_factor=None,
         lineshape="voigt",
         **kwargs,
     ):
@@ -682,7 +679,7 @@ class SpectrumFactory(BandFactory):
         # Time Based variables
         self.verbose = verbose
 
-        truncation = _read_lineshape(lineshape, truncation)
+        truncation, chi = _read_lineshape(lineshape, truncation)
         if truncation == 0:
             raise ValueError(
                 "Lineshape truncation must be > 0. If you want no truncation (compute lineshape on the full spectral range), use `truncation=None`. \nNote (advanced) : no truncation is not physically more accurate. Most molecules exhibit a sub-lorentzian behavior far from the line centers. A truncation at around 40-50 cm-1 is a good choice"
@@ -726,7 +723,12 @@ class SpectrumFactory(BandFactory):
             )
 
         if isinstance(truncation, Default):
-            truncation = truncation.value
+            if chi is None:
+                truncation = truncation.value
+            elif optimization == "ladder":
+                truncation = None
+            else:  # the LDM needs a value: use the full spectral range
+                truncation = wavenum_max - wavenum_min + 2 * neighbour_lines
 
         self.params.truncation = self.truncation = truncation  # line truncation
         # self.params.truncation is the input, self.truncation will be the value (different from input if input was None)
@@ -745,8 +747,7 @@ class SpectrumFactory(BandFactory):
         self.params.broadening_method = broadening_method
         self.params.optimization = optimization
         self.params.folding_thresh = folding_thresh
-        self.params.chi_correction = chi_correction
-        self.params.xi_factor = xi_factor
+        self.params.chi = chi
         self.misc.zero_padding = zero_padding
         self.params.lbfunc = lbfunc
 
@@ -1171,8 +1172,8 @@ class SpectrumFactory(BandFactory):
             # the GPU code always uses the LDM, with linear weights
             self.params.optimization = "LDM-linear"
 
-        if self.params.chi_correction and self.input.species == "CO2":
-            raise NotImplementedError("`chi_correction` does not work on the GPU")
+        if self.params.chi is not None:
+            raise NotImplementedError("The 'chi' factor does not work on the GPU")
 
         if self.input.isatom:
             raise NotImplementedError(
@@ -1520,8 +1521,8 @@ class SpectrumFactory(BandFactory):
             :add-heading:
 
         """
-        if self.params.chi_correction and self.input.species == "CO2":
-            raise NotImplementedError("`chi_correction` does not work on the GPU")
+        if self.params.chi is not None:
+            raise NotImplementedError("The 'chi' factor does not work on the GPU")
 
         if self.input.isatom:
             raise NotImplementedError(
@@ -2701,30 +2702,37 @@ def _generate_wavenumber_range(wavenum_min, wavenum_max, wstep, neighbour_lines)
 def _read_lineshape(lineshape, truncation):
     """Read the ``lineshape`` parameter of :py:class:`~radis.lbl.factory.SpectrumFactory`
 
-    Returns the distance at which lines are cut: the one of ``lineshape`` if it is given there,
-    else ``truncation``.
+    Returns the distance at which lines are cut (the one of ``lineshape`` if it is given there,
+    else ``truncation``), and the chi factor.
 
     Written by AI [Claude Opus 5.6]
     """
     if not isinstance(lineshape, dict):
         lineshape = {"profile": lineshape}
-    unknown = set(lineshape) - {"profile", "truncation"}
+    unknown = set(lineshape) - {"profile", "truncation", "chi"}
     if unknown:
         raise ValueError(
-            f"Unknown keys in `lineshape`: {unknown}. Use 'profile' or 'truncation'"
+            f"Unknown keys in `lineshape`: {unknown}. Use 'profile', 'truncation' or 'chi'"
         )
     profile = lineshape.get("profile", "voigt")
     if profile != "voigt":
         raise NotImplementedError(
             f"Line profile {profile!r} is not available. Use 'voigt'"
         )
+    chi = lineshape.get("chi")
+    if chi not in (None, "westlye2022") and not (
+        isinstance(chi, (int, float)) and chi >= 2
+    ):
+        raise NotImplementedError(
+            f"Chi factor {chi!r} is not available. Use 'westlye2022', or a number (2 or more)"
+        )
     if "truncation" not in lineshape:
-        return truncation
+        return truncation, chi
     if not isinstance(truncation, Default) and truncation != lineshape["truncation"]:
         raise ValueError(
             f"Two different truncations: `truncation={truncation}` and `lineshape={lineshape}`"
         )
-    return lineshape["truncation"]
+    return lineshape["truncation"], chi
 
 
 def _generate_broadening_range(wstep, truncation):

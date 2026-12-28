@@ -1729,7 +1729,7 @@ class BroadenFactory(BaseFactory):
 
         if self._get_xi() != 2:
             raise NotImplementedError(
-                "`chi_correction` does not work with `optimization=None`"
+                "The 'chi' factor does not work with `optimization=None`"
             )
         # TODO automatic wavenumber spacing: ~10 wsteps / FWHM
 
@@ -1891,7 +1891,7 @@ class BroadenFactory(BaseFactory):
         apply_chi_correction = self._get_xi() != 2
         if apply_chi_correction and broadening_method == "fft":
             raise NotImplementedError(
-                "`chi_correction` does not work with `broadening_method='fft'`"
+                "The 'chi' factor does not work with `broadening_method='fft'`"
             )
         if broadening_method == "voigt_poly":
             jit = False  # not enough lines to make the just-in-time FORTRAN compilation useful
@@ -3354,10 +3354,16 @@ class BroadenFactory(BaseFactory):
 
         Written by AI [Claude Opus 5.6]
         """
-        if not self.params.chi_correction or self.input.species != "CO2":
+        chi = self.params.chi
+        if chi is None:
             return 2.0
-        if self.params.xi_factor is not None:
-            return self.params.xi_factor
+        if self.input.species != "CO2":
+            raise NotImplementedError(
+                f"The 'chi' factor only exists for CO2, not for {self.input.species}. With several "
+                + "molecules, use `lineshape={'CO2': {'chi': ...}}`"
+            )
+        if chi != "westlye2022":
+            return chi  # exponent given by the user
         # Recalculate when a factory is reused at different gas conditions.
         return get_xiFactor(
             self.input.pressure,
