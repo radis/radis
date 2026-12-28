@@ -457,6 +457,7 @@ def test_ladder_chi_correction_spectrum(*args, **kwargs):
     Written by AI [Claude Opus 5.6]
     """
     from radis import SpectrumFactory
+    from radis.misc.utils import Default
     from radis.test.utils import setup_test_line_databases
 
     setup_test_line_databases()
@@ -484,6 +485,10 @@ def test_ladder_chi_correction_spectrum(*args, **kwargs):
     # the LDM itself is 1 to 2 % away from a direct sum here, see test_ladder_chi_factor
     assert np.abs(on / ldm - 1).max() < 0.02
     assert np.abs(on / off - 1).max() > 0.05  # the correction does something
+    # default with a chi factor: lines are not cut (ladder), or cut after the full range (LDM)
+    p = dict(lineshape=chi, truncation=Default(50))
+    on, ldm = spectrum(**p, **ladder), spectrum(**p, optimization="LDM-linear")
+    assert np.abs(on / ldm - 1).max() < 0.02
     assert np.array_equal(spectrum(lineshape={"chi": 2}, **ladder), off)
     # modes without the correction: error, instead of a wrong spectrum
     for options in (

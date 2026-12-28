@@ -201,6 +201,7 @@ class SpectrumFactory(BandFactory):
           on the 4.3 µm band and applied to all bands). It does nothing at 1 bar or less: lines are then
           normal Voigt lines, not cut unless ``"truncation"`` is given. A number sets the exponent of the
           wings: ``2`` for normal lines, more for lower wings. Not available with ``optimization=None``, ``broadening_method="fft"`` or on GPU.
+          ``sf.params.chi`` can be changed later, but this does not change ``sf.params.truncation``.
 
         Example::
 
