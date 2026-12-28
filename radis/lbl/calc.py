@@ -255,6 +255,10 @@ def calc_spectrum(
           on the 4.3 µm band and applied to all bands). It does nothing at 1 bar or less: lines are then
           normal Voigt lines, not cut unless ``"truncation"`` is given. A number sets the exponent of the
           wings: ``2`` for normal lines, more for lower wings. Not available with ``optimization=None``, ``broadening_method="fft"`` or on GPU.
+          ``"perrin1989"``: CO2 far wings at any pressure, for pure CO2 and CO2 in N2 (see
+          :py:func:`~radis.lbl.broadening.chi_perrin1989`). It matters at 1 bar for long paths. Fitted on
+          190-800 K and 2400-2600 cm-1, and applied to all bands; O2 of air is treated as N2. It is not
+          accurate near line centers at high pressure, and only works at equilibrium.
 
         Example::
 

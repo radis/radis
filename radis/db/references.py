@@ -9,6 +9,8 @@ doi = {
     # Calculation / algorithms
     "RADIS-2018": "10.1016/j.jqsrt.2018.09.027",
     "DIT-2020": "10.1016/j.jqsrt.2020.107476",
+    # Line shapes
+    "Perrin-1989": "10.1016/0022-4073(89)90077-0",
     # Line Databases
     "HITRAN-1996": "10.1016/S0022-4073(98)00078-8",
     "HITRAN-2016": "10.1016/j.jqsrt.2017.06.038",

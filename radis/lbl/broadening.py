@@ -979,6 +979,88 @@ def get_xiFactor(pressure_bar, mole_fraction, Tgas, Tref):
     return max(2.0, 2 + aP * bT)
 
 
+# Tables 2 and 3 of [Perrin-1989]_ for CO2 lines, broadened by CO2 and by N2: distances s1,
+# s2, s3 where the slope changes (cm-1), then alpha, beta (cm) and epsilon (1/K) of each slope
+PERRIN_1989 = {
+    "CO2": (
+        (3, 30, 120),
+        ((0.0888, -0.160, 0.00410), (0, 0.0526, 0.00152), (0.0232, 0, 0)),
+    ),
+    "N2": (
+        (3, 10, 70),
+        ((0.416, -0.354, 0.00386), (0.00167, 0.0421, 0.00248), (0.0200, 0, 0)),
+    ),
+}
+# slope changes are spread over +/- 10 % of their distance: the ladder needs smooth lines
+CHI_SMOOTHING = 0.1
+
+
+def get_chi_perrin1989(Tgas, partner):
+    """Parameters of the CO2 chi factor of [Perrin-1989]_ at a given temperature
+
+    Written by AI [Claude Opus 5.6]
+
+    Parameters
+    ----------
+    Tgas: float (K)
+        fitted by the authors on 190-800 K, with an accuracy of 20 %, for the 2400-2600 cm-1
+        range. Other temperatures and bands are extrapolations.
+    partner: ``"CO2"`` or ``"N2"``
+        molecule that collides with CO2
+
+    Returns
+    -------
+    s1, s2, s3: distances where the slope of ln(chi) changes (cm-1)
+    b1, b2, b3: change of the slope at these distances (cm)
+
+    See Also
+    --------
+    :py:func:`~radis.lbl.broadening.chi_perrin1989`
+    """
+    limits, coefficients = PERRIN_1989[partner]
+    # the first slope would be negative (chi > 1) below 144 K, out of the fitted range
+    B1, B2, B3 = [max(a + b * np.exp(-e * Tgas), 0) for a, b, e in coefficients]
+    return (*limits, B1, B2 - B1, B3 - B2)
+
+
+def chi_perrin1989(distance, chi):
+    r"""CO2 chi factor of [Perrin-1989]_: ratio between the far wings of a line and a Voigt line
+
+    It is 1 close to the line center, then decreases:
+
+    .. math::
+
+        \chi = \exp\left(-\sum_i b_i \max(|\sigma-\sigma_0| - s_i, 0)\right)
+
+    This is Table 2 of the paper, except close to the distances :math:`s_i`: the change of
+    slope is spread over +/- 10 % of :math:`s_i`. The line is not normalized again, as in the
+    paper: its area is slightly reduced.
+
+    Written by AI [Claude Opus 5.6]
+
+    Parameters
+    ----------
+    distance: array (cm-1)
+        distance to the line center
+    chi: tuple
+        output of :py:func:`~radis.lbl.broadening.get_chi_perrin1989`
+
+    References
+    ----------
+    .. [Perrin-1989] `Perrin & Hartmann 1989, "Temperature-dependent measurements and modeling of absorption
+       by CO2-N2 mixtures in the far line-wings of the 4.3 µm CO2 band", JQSRT 42, 311-317
+       <https://doi.org/10.1016/0022-4073(89)90077-0>`_
+    """
+    distance, k = np.abs(distance), 0
+    for s, b in zip(chi[:3], chi[3:]):
+        d = CHI_SMOOTHING * s
+        u = np.clip((distance - s) / (2 * d) + 0.5, 0, 1)
+        # max(distance - s, 0), with a smooth change of slope between s - d and s + d
+        ramp = 2 * d * u**4 * (u**2 - 3 * u + 2.5) + np.maximum(distance - s - d, 0)
+        k = k + b * ramp
+    return np.exp(-np.minimum(k, 30))  # 1e-13 is zero here, and avoids underflows
+
+
 # %% Tools
 
 
@@ -1007,6 +1089,7 @@ class BroadenFactory(BaseFactory):
         self.wavenumber = None
         self.wavenumber_calc = None
         self.woutrange = (None, None)
+        self._chi_partner = None  # used by _broaden_lines_perrin1989
 
         self.params.broadening_method = ""
         """ See :py:meth:`~radis.lbl.factory.SpectrumFactory`
@@ -1727,7 +1810,7 @@ class BroadenFactory(BaseFactory):
         :py:meth:`~radis.lbl.broadening.BroadenFactory._apply_lineshape`
         """
 
-        if self._get_xi() != 2:
+        if self._get_chi():
             raise NotImplementedError(
                 "The 'chi' factor does not work with `optimization=None`"
             )
@@ -1888,7 +1971,7 @@ class BroadenFactory(BaseFactory):
 
         line_profile_LDM = {}
         broadening_method = self.params.broadening_method
-        apply_chi_correction = self._get_xi() != 2
+        apply_chi_correction = bool(self._get_chi())
         if apply_chi_correction and broadening_method == "fft":
             raise NotImplementedError(
                 "The 'chi' factor does not work with `broadening_method='fft'`"
@@ -2616,7 +2699,7 @@ class BroadenFactory(BaseFactory):
             h=self.params.wstep,
             S=len(self.wavenumber_calc),
             trunc=self.params.truncation,  # None: lines are not cut
-            xi=self._get_xi(),
+            chi=self._get_chi(),
         )
 
         # Keep only the output grid
@@ -2867,6 +2950,11 @@ class BroadenFactory(BaseFactory):
         See _calc_lineshape for more information
         """
 
+        if self.params.chi == "perrin1989":
+            raise NotImplementedError(
+                "`chi='perrin1989'` was only published for absorption at equilibrium. Use `eq_spectrum`"
+            )
+
         # Reactivate warnings
         reset_warnings(self.warnings)
 
@@ -3039,7 +3127,10 @@ class BroadenFactory(BaseFactory):
                 + " may be inverted"
             )
 
-        wavenumber, abscoeff = self._broaden_lines(df)
+        if self.params.chi == "perrin1989":
+            wavenumber, abscoeff = self._broaden_lines_perrin1989(df)
+        else:
+            wavenumber, abscoeff = self._broaden_lines(df)
         self.profiler.stop("calc_line_broadening", "Calculated line broadening")
 
         return wavenumber, abscoeff
@@ -3349,31 +3440,99 @@ class BroadenFactory(BaseFactory):
             abscoeff_v += k_continuum
         return abscoeff_v
 
-    def _get_xi(self):
-        """Exponent of the line wings: 2 for normal lines, more with the CO2 correction
+    def _broaden_lines_perrin1989(self, df):
+        """Same as _broaden_lines, with the chi factor of [Perrin-1989]_ for CO2 in CO2 and N2
+
+        Equation (4) of the paper. Collisions with CO2 and with N2 have their own chi factor,
+        weighted by their part of the Lorentz width of each line: this is one sum of lines for
+        CO2, and one for N2. The equation also has a term wavenumber / line position, which
+        other calculations of RADIS do not have.
+
+        Written by AI [Claude Opus 5.6]
+        """
+        x, Tgas = self.input.mole_fraction, self.input.Tgas
+        # the paper has no air: O2 is treated as N2
+        if x < 1 and not set(self._diluent) <= {"N2", "air"}:
+            raise NotImplementedError(
+                f"`chi='perrin1989'` only exists for CO2 in N2 or air, not in {self._diluent}"
+            )
+        if x < 1 and self.params.lbfunc:
+            raise NotImplementedError(
+                "`chi='perrin1989'` needs the widths due to CO2 and to N2: it only works with `lbfunc` for pure CO2"
+            )
+        if self.dataframe_type != "pandas":
+            raise NotImplementedError("`chi='perrin1989'` only works with pandas")
+        if not 190 <= Tgas <= 800:
+            self.warn(
+                f"`chi='perrin1989'` was fitted between 190 and 800 K: {Tgas} K is an extrapolation",
+                "AccuracyWarning",
+            )
+        self.reftracker.add(doi["Perrin-1989"], "lineshape")
+
+        # part of the Lorentz width of each line that is due to CO2 (rest: N2)
+        part_CO2 = 1.0
+        if x < 1:
+            width_CO2 = pressure_broadening_HWHM(
+                airbrd=0 * df["airbrd"],
+                selbrd=df["selbrd"] if "selbrd" in df else df["airbrd"],
+                Tdpair=df["Tdpair"],
+                Tdpsel=df.get("Tdpsel"),
+                pressure_atm=self.input.pressure / 1.01325,
+                mole_fraction=x,
+                Tgas=Tgas,
+                Tref=self.input.Tref,
+                diluent={"air": 1 - x},
+                diluent_broadening_coeff={},
+            )
+            part_CO2 = width_CO2 / df["hwhm_lorentz"]
+
+        parts = [("CO2", part_CO2), ("N2", 1 - part_CO2)] if x < 1 else [("CO2", 1.0)]
+        abscoeff = 0
+        try:
+            for self._chi_partner, part in parts:
+                lines = df.assign(S=df["S"] * part / df["shiftwav"])
+                wavenumber, k = self._broaden_lines(lines)
+                abscoeff = abscoeff + k
+        finally:
+            self._chi_partner = None
+        return wavenumber, abscoeff * wavenumber
+
+    def _get_chi(self):
+        """Chi factor of the line wings, in the form used by :py:func:`~radis.lbl.ladder.sum_lines`
+
+        Returns ``()`` for normal lines, ``(xi,)`` for lines with an exponent xi, or the
+        output of :py:func:`~radis.lbl.broadening.get_chi_perrin1989`.
 
         Written by AI [Claude Opus 5.6]
         """
         chi = self.params.chi
         if chi is None:
-            return 2.0
+            return ()
         if self.input.species != "CO2":
             raise NotImplementedError(
                 f"The 'chi' factor only exists for CO2, not for {self.input.species}. With several "
                 + "molecules, use `lineshape={'CO2': {'chi': ...}}`"
             )
-        if chi != "westlye2022":
-            return chi  # exponent given by the user
-        # Recalculate when a factory is reused at different gas conditions.
-        return get_xiFactor(
-            self.input.pressure,
-            self.input.mole_fraction,
-            self.input.Tgas,
-            self.input.Tref,
-        )
+        if chi == "perrin1989":
+            if self._chi_partner is None:
+                raise NotImplementedError(
+                    "`chi='perrin1989'` does not work with `eq_bands`"
+                )
+            return get_chi_perrin1989(self.input.Tgas, self._chi_partner)
+        if chi == "westlye2022":
+            # Recalculate when a factory is reused at different gas conditions.
+            chi = get_xiFactor(
+                self.input.pressure,
+                self.input.mole_fraction,
+                self.input.Tgas,
+                self.input.Tref,
+            )
+        return () if chi == 2 else (chi,)
 
     def _add_CO2_chiCorrection(self, molecule, w_centered, gamma_v):
-        """Return the high-pressure CO2 line-shape correction for the 4.3 µm band.
+        """Return the CO2 line-shape correction, fitted on the 4.3 µm band.
+
+        With ``chi="perrin1989"``: see :py:func:`~radis.lbl.broadening.chi_perrin1989`. Else:
 
         The ratio of the pseudo-Lorentzian profile (Westlye et al., 2022,
         equations (5) and (6)) to the Lorentzian profile is applied to the
@@ -3383,7 +3542,10 @@ class BroadenFactory(BaseFactory):
         if molecule != "CO2":
             raise NotImplementedError("Chi correction is only implemented for CO2.")
 
-        xi_factor = self._get_xi()
+        chi = self._get_chi()
+        if len(chi) > 1:
+            return chi_perrin1989(w_centered, chi)
+        xi_factor = chi[0]
         alpha_xi = xi_factor * np.sin(np.pi / xi_factor) / (2 * np.pi * gamma_v)
         pseudo_lorentzian = alpha_xi / (1 + np.abs(w_centered / gamma_v) ** xi_factor)
         return pseudo_lorentzian / lorentzian_lineshape(w_centered, gamma_v)

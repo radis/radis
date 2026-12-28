@@ -712,6 +712,7 @@ class DatabankLoader(object):
         "_broadening_time_ruleofthumb",
         "_databank_args",
         "_databank_kwargs",
+        "_chi_partner",
         "_diluent",
         "_export_continuum",
         "_id",

@@ -446,7 +446,7 @@ def test_ladder_chi_factor(xi, h, trunc, gamma_L, *args, **kwargs):
         full += k
         ref += k * end(x, trunc)
     for first in (None, 3, 99):
-        k = sum_lines(*a, start, h, S, trunc, first_shared_grid=first, xi=xi)
+        k = sum_lines(*a, start, h, S, trunc, first_shared_grid=first, chi=(xi,))
         assert error(k, (ref, full)) < 1e-3, f"first shared grid: {first}"
 
 
@@ -497,6 +497,121 @@ def test_ladder_chi_correction_spectrum(*args, **kwargs):
     ):
         with pytest.raises(NotImplementedError, match="chi"):
             spectrum(lineshape=chi, **options)
+
+
+@pytest.mark.fast
+def test_chi_perrin1989(*args, **kwargs):
+    """Values computed by hand from Tables 2 and 3 of Perrin & Hartmann 1989
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis.lbl.broadening import chi_perrin1989, get_chi_perrin1989
+
+    # one distance in each part of the function, away from the changes of slope
+    d = np.array([0, 2, -20, 100, 200])
+    k = [0, 0, 17 * 0.042033, 27 * 0.042033 + 70 * 0.033339]
+    k += [27 * 0.042033 + 90 * 0.033339 + 80 * 0.0232]
+    chi = chi_perrin1989(d, get_chi_perrin1989(300, "CO2"))
+    assert np.allclose(chi, np.exp(-np.array(k)), rtol=2e-4)
+    d = np.array([0, 2, 6, 40, 100])
+    k = [0, 0, 3 * 0.38107, 7 * 0.38107 + 30 * 0.011177]
+    k += [7 * 0.38107 + 60 * 0.011177 + 30 * 0.02]
+    chi = chi_perrin1989(d, get_chi_perrin1989(600, "N2"))
+    assert np.allclose(chi, np.exp(-np.array(k)), rtol=2e-4)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("partner, Tgas", [("CO2", 300), ("N2", 300), ("N2", 800)])
+def test_ladder_chi_perrin1989(partner, Tgas, *args, **kwargs):
+    """Chi factor that depends on the distance: same result as a direct sum
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis.lbl.broadening import chi_perrin1989, get_chi_perrin1989
+
+    chi = get_chi_perrin1989(Tgas, partner)
+    start, h, S, trunc = 2000.0, 0.02, 20001, 500
+    a = lines(60, start, start + 400, (0.05, 0.15), (0.002, 0.004))
+    w, ref = start + h * np.arange(S), np.zeros(S)
+    for p, s, l, g in zip(*a):
+        x = np.abs(w - p)
+        k = direct_sum([p], [s], [l], [g], start, h, S, trunc)[0]
+        ref += k * chi_perrin1989(x, chi)
+    for first in (None, 0, 3, 99):
+        k = sum_lines(*a, start, h, S, trunc, first_shared_grid=first, chi=chi)
+        assert np.abs(k / ref - 1).max() < 4e-3, f"first shared grid: {first}"
+    # very wide range: the chi factor is too small for numbers of 32 bits
+    for first in (None, 0, 99):
+        k = sum_lines(*a, start, 0.05, 160001, first_shared_grid=first, chi=chi)
+        assert np.isfinite(k).all() and (k > -1e-9 * k.max()).all()
+
+
+@pytest.mark.fast
+def test_perrin1989_spectrum(*args, **kwargs):
+    """``lineshape={"chi": "perrin1989"}`` gives equation (4) of Perrin & Hartmann 1989
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis import SpectrumFactory
+    from radis.lbl.broadening import chi_perrin1989, get_chi_perrin1989
+    from radis.test.utils import setup_test_line_databases
+
+    setup_test_line_databases()
+    T, P = 500, 1.01325
+
+    def factory(**options):
+        p = dict(
+            wavenum_min=2300,
+            wavenum_max=2500,
+            molecule="CO2",
+            isotope="1",
+            wstep=0.01,
+            pressure=P,
+            mole_fraction=0.2,
+            lineshape={"chi": "perrin1989"},
+            cutoff=0,
+            verbose=False,
+            warnings="ignore",
+        )
+        sf = SpectrumFactory(**{**p, **options})
+        sf.load_databank("HITRAN-CO2-TEST")
+        return sf
+
+    for x in (0.2, 1.0):
+        sf = factory(mole_fraction=x)
+        s = sf.eq_spectrum(T)
+        w, k = s.get("abscoeff", wunit="cm-1")
+        assert "10.1016/0022-4073(89)90077-0" in s.references
+        # direct sum far from the lines. Widths are calculated here from the database
+        far = np.arange(0, len(w), 97)
+        df, w, k = sf.df1, w[far], k[far]
+        ref = 0
+        for v, S, air, own, n in zip(
+            df["shiftwav"], df["S"], df["airbrd"], df["selbrd"], df["Tdpair"]
+        ):
+            g_CO2, g_N2 = np.array([x * own, (1 - x) * air]) * (296 / T) ** n
+            d = np.abs(w - v)
+            wing = g_CO2 * chi_perrin1989(d, get_chi_perrin1989(T, "CO2"))
+            wing += g_N2 * chi_perrin1989(d, get_chi_perrin1989(T, "N2"))
+            ref += w / v * S * wing / np.pi / (d**2 + (g_CO2 + g_N2) ** 2)
+        ref *= x * P * 1e5 / (1.380649e-23 * T) * 1e-6  # molecules / cm3
+        wings = w > df["shiftwav"].max() + 2
+        assert wings.sum() > 10
+        assert np.allclose(k[wings], ref[wings], rtol=0.01)
+
+    # same result with the LDM (sharp cut at the end of the range, lines on 2 grid points)
+    k = factory().eq_spectrum(T).get("abscoeff")[1]
+    ldm = factory(optimization="LDM-linear").eq_spectrum(T).get("abscoeff")[1]
+    assert np.abs(k / ldm - 1)[len(k) // 2 :].max() < 0.03
+
+    # cases that are not in the paper: error, instead of a wrong spectrum
+    for options in (dict(optimization=None, truncation=50), dict(diluent="He")):
+        with pytest.raises((NotImplementedError, ValueError)):
+            factory(**options).eq_spectrum(T)
+    with pytest.raises(NotImplementedError, match="lbfunc"):
+        factory(
+            lbfunc=lambda df, **kwargs: (0 * df["airbrd"] + 0.05, None)
+        ).eq_spectrum(T)
 
 
 @pytest.mark.fast
