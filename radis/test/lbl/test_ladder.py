@@ -658,17 +658,18 @@ def test_CH4_far_wings_spectrum(name, diluent, T, tmp_path, *args, **kwargs):
     file.write_text("\n".join(line % v for v in (3000, 3010)) + "\n")
     x, P = 0.02, 10
 
-    def spectrum(T=T, molecule="CH4", diluent=diluent, name=name):
+    def spectrum(diluent=diluent, name=name, optimization="ladder"):
         sf = SpectrumFactory(
             wavenum_min=2700,
             wavenum_max=3400,
-            molecule=molecule,
+            molecule="CH4",
             isotope="1",
             wstep=0.02,
             pressure=P,
             mole_fraction=x,
             diluent=diluent,
             lineshape={"chi": name},
+            optimization=optimization,
             cutoff=0,
             verbose=False,
             warnings="ignore",
@@ -691,8 +692,10 @@ def test_CH4_far_wings_spectrum(name, diluent, T, tmp_path, *args, **kwargs):
             chi *= np.exp(c2 * (w - v) / (2 * T))
         ref += S * chi * g / np.pi / ((w - v) ** 2 + g**2)
     ref *= x * P * 1e5 / (1.380649e-23 * T) * 1e-6  # molecules / cm3
-    # except at the ends, where the ladder cuts lines
     assert np.allclose(k, ref, rtol=5e-3)
+    # same result with the LDM
+    ldm = spectrum(optimization="LDM-linear")[1].get("abscoeff", wunit="cm-1")[1]
+    assert np.allclose(ldm[::50], ref, rtol=0.03)
 
     for options in (dict(diluent="N2"), dict(name="perrin1989")):
         with pytest.raises(NotImplementedError, match="only exists for"):
