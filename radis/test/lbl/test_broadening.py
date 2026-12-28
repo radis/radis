@@ -13,6 +13,7 @@ We're looking at CO(0->1) line 'R1' at 2150.86 cm-1
 from os.path import dirname, join
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pytest
 from numpy import isclose
 
@@ -499,6 +500,62 @@ def test_broadening_LDM_noneq(verbose=True, plot=False, *args, **kwargs):
         plot_diff(s_ldm_eq, s_ldm_noneq)
 
     assert res <= 1e-4
+
+
+@pytest.mark.fast
+def test_lineshape(*args, **kwargs):
+    """``lineshape`` gives the same spectra as ``truncation``, and refuses wrong inputs
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis import calc_spectrum
+
+    setup_test_line_databases()
+
+    def spectrum(molecule="CO", **options):
+        databank = {"CO": "HITRAN-CO-TEST", "CO2": "HITRAN-CO2-TEST"}
+        return calc_spectrum(
+            2250,
+            2400,
+            molecule=molecule,
+            Tgas=700,
+            pressure=20,
+            mole_fraction=0.1,
+            databank={mol: databank[mol] for mol in np.atleast_1d(molecule)},
+            verbose=False,
+            warnings="ignore",
+            **options,
+        )
+
+    def same(s1, s2):
+        k1, k2 = s1.get("abscoeff")[1], s2.get("abscoeff")[1]
+        return np.array_equal(k1, k2, equal_nan=True)
+
+    default, cut = spectrum(), spectrum(truncation=10)
+    assert default.conditions["truncation"] == 50
+    assert not same(default, cut)
+    for lineshape in ("voigt", {}, {"profile": "voigt"}, {"CO": "voigt"}):
+        assert same(spectrum(lineshape=lineshape), default)
+    for lineshape in ({"truncation": 10}, {"CO": {"truncation": 10}}):
+        assert same(spectrum(lineshape=lineshape), cut)
+    assert same(spectrum(lineshape={"truncation": 10}, truncation=10), cut)
+    s = spectrum(lineshape={"truncation": None})
+    assert s.conditions["truncation"] is None
+
+    # one shape per molecule: the default is used for the one that is not given
+    s = spectrum(["CO", "CO2"], lineshape={"CO": {"truncation": 10}})
+    assert not same(s, spectrum(["CO", "CO2"]))
+    assert not same(s, spectrum(["CO", "CO2"], truncation=10))
+
+    for lineshape, error in (
+        ("ht", NotImplementedError),
+        ({"profile": "ht"}, NotImplementedError),
+        ({"trunc": 10}, ValueError),
+        ({"truncation": 0}, ValueError),
+        ({"truncation": 10}, ValueError),  # not the same as truncation=20
+    ):
+        with pytest.raises(error):
+            spectrum(lineshape=lineshape, truncation=20)
 
 
 def test_truncations_and_neighbour_lines(*args, **kwargs):
@@ -1118,6 +1175,7 @@ def _run_testcases(plot=False, verbose=True, *args, **kwargs):
     test_broadening_LDM(plot=plot, verbose=verbose, *args, **kwargs)
     test_broadening_LDM_FT(plot=plot, verbose=3, *args, **kwargs)
     test_broadening_LDM_noneq(plot=plot, verbose=verbose, *args, **kwargs)
+    test_lineshape(*args, **kwargs)
     test_truncations_and_neighbour_lines(*args, **kwargs)
     test_broadening_chunksize_eq(plot=plot, verbose=verbose, *args, **kwargs)
 

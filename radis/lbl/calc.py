@@ -66,6 +66,7 @@ def calc_spectrum(
     export_lines=False,
     verbose=True,
     return_factory=False,
+    lineshape="voigt",
     **kwargs,
 ) -> Spectrum:
     r"""Calculate a :py:class:`~radis.spectrum.spectrum.Spectrum`.
@@ -242,6 +243,21 @@ def calc_spectrum(
                 typically scale as :math:`~truncation ^2` ). The default ``50`` was
                 chosen to maintain a good accuracy, and still exhibit the sub-Lorentzian
                 behavior of most lines far (few hundreds :math:`cm^{-1}`) from the line center.
+    lineshape: str or dict
+        Shape of the lines. A name such as ``"voigt"`` (default), or a dictionary with some of these details:
+
+        - ``"profile"``: ``"voigt"``. Other profiles are not available yet.
+        - ``"truncation"``: distance (:math:`cm^{-1}`) at which lines are cut, or ``None`` not to cut them.
+          Same as the ``truncation`` parameter above, which still works. Give only one of them.
+
+        Example::
+
+            lineshape={"profile": "voigt", "truncation": 100}
+
+        With several molecules, a dictionary with molecule names as keys sets the shape of each one.
+        Molecules that are not in it use the default::
+
+            lineshape={"CO2": {"truncation": 100}, "H2O": {"truncation": 25}}
     neighbour_lines: float (:math:`cm^{-1}`)
         The calculated spectral range is increased (by ``neighbour_lines`` cm-1
         on each side) to take into account overlaps from out-of-range lines.
@@ -473,7 +489,10 @@ def calc_spectrum(
     }
     # Same, but when the values of the arguments themselves are already a dict.
     # (dealt with separately because we cannot use them to guess what are the input molecules)
-    DICT_INPUT_DICT_ARGUMENTS = {"overpopulation": overpopulation}
+    DICT_INPUT_DICT_ARGUMENTS = {
+        "overpopulation": overpopulation,
+        "lineshape": lineshape,
+    }
 
     def _check_molecules_are_consistent(
         molecule_reference_set, reference_name, new_argument, new_argument_name
@@ -536,6 +555,12 @@ def calc_spectrum(
                 # Let's distribute the same value to every molecule:
                 molecule_dict[molecule][argument_name] = argument_dict
                 # If wrong argument, it will be caught in _calc_spectrum() later.
+
+    if isinstance(lineshape, dict) and all_in(lineshape, molecule_reference_set):
+        # keys are molecules: use the default for the missing ones
+        DICT_INPUT_DICT_ARGUMENTS["lineshape"] = {
+            mol: lineshape.get(mol, "voigt") for mol in molecule_reference_set
+        }
 
     # ... Special case of dictionary arguments. Find out if they were given as default, or per dictionary of molecules:
     is_same_for_all_molecules = dict.fromkeys(DICT_INPUT_DICT_ARGUMENTS)
