@@ -189,6 +189,16 @@ class SpectrumFactory(BandFactory):
          typically scale as :math:`~truncation ^2` ). The default ``50`` was
          chosen to maintain a good accuracy, and still exhibit the sub-Lorentzian
          behavior of most lines far (few hundreds :math:`cm^{-1}`) from the line center.
+    lineshape: str or dict
+        Shape of the lines. A name such as ``"voigt"`` (default), or a dictionary with some of these details:
+
+        - ``"profile"``: ``"voigt"``. Other profiles are not available yet.
+        - ``"truncation"``: distance (:math:`cm^{-1}`) at which lines are cut, or ``None`` not to cut them.
+          Same as the ``truncation`` parameter above, which still works. Give only one of them.
+
+        Example::
+
+            lineshape={"profile": "voigt", "truncation": 100}
     neighbour_lines: float (:math:`cm^{-1}`)
         The calculated spectral range is increased (by ``neighbour_lines`` cm-1
         on each side) to take into account overlaps from out-of-range lines.
@@ -483,6 +493,7 @@ class SpectrumFactory(BandFactory):
         parallel=True,
         chi_correction=False,
         xi_factor=None,
+        lineshape="voigt",
         **kwargs,
     ):
 
@@ -671,6 +682,7 @@ class SpectrumFactory(BandFactory):
         # Time Based variables
         self.verbose = verbose
 
+        truncation = _read_lineshape(lineshape, truncation)
         if truncation == 0:
             raise ValueError(
                 "Lineshape truncation must be > 0. If you want no truncation (compute lineshape on the full spectral range), use `truncation=None`. \nNote (advanced) : no truncation is not physically more accurate. Most molecules exhibit a sub-lorentzian behavior far from the line centers. A truncation at around 40-50 cm-1 is a good choice"
@@ -2684,6 +2696,35 @@ def _generate_wavenumber_range(wavenum_min, wavenum_max, wstep, neighbour_lines)
     assert len(wavenumber_calc) == len(wavenumber) + 2 * len(w_out_of_range_left)
 
     return wavenumber, wavenumber_calc, woutrange
+
+
+def _read_lineshape(lineshape, truncation):
+    """Read the ``lineshape`` parameter of :py:class:`~radis.lbl.factory.SpectrumFactory`
+
+    Returns the distance at which lines are cut: the one of ``lineshape`` if it is given there,
+    else ``truncation``.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    if not isinstance(lineshape, dict):
+        lineshape = {"profile": lineshape}
+    unknown = set(lineshape) - {"profile", "truncation"}
+    if unknown:
+        raise ValueError(
+            f"Unknown keys in `lineshape`: {unknown}. Use 'profile' or 'truncation'"
+        )
+    profile = lineshape.get("profile", "voigt")
+    if profile != "voigt":
+        raise NotImplementedError(
+            f"Line profile {profile!r} is not available. Use 'voigt'"
+        )
+    if "truncation" not in lineshape:
+        return truncation
+    if not isinstance(truncation, Default) and truncation != lineshape["truncation"]:
+        raise ValueError(
+            f"Two different truncations: `truncation={truncation}` and `lineshape={lineshape}`"
+        )
+    return lineshape["truncation"]
 
 
 def _generate_broadening_range(wstep, truncation):
