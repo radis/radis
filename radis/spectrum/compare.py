@@ -515,7 +515,7 @@ def get_residual_integral(
     from scipy.integrate import trapezoid
 
     if var in ["transmittance", "transmittance_noslit"]:
-        norm = 1 - trapezoid(I1, w1)
+        norm = trapezoid(1 - I1, w1)
     else:
         norm = trapezoid(I1, w1)
 
