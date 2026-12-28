@@ -1,0 +1,58 @@
+# Dedicated ExoJAX compatibility workflow.
+#
+# ExoJAX (https://github.com/HajimeKawahara/exojax) uses RADIS as its
+# ExoMol/HITRAN/Hitemp backend. Any change to the ExoMol API
+# (radis/api/exomolapi.py) can break it, so we run ExoJAX's offline test
+# suite whenever that file changes. We use a native "paths:" trigger
+# (server-side diff) instead of a git-diff step, and run only on the newest
+# Python (3.14) / Ubuntu so it does not slow down the main test matrix.
+
+name: ExoJAX compatibility
+
+on:
+  push:
+    branches: [ "develop", "master" ]
+    paths:
+      - "radis/api/exomolapi.py"
+  pull_request:
+    branches: [ "develop", "master" ]
+    paths:
+      - "radis/api/exomolapi.py"
+
+jobs:
+  exojax-compat:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    env:
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v3
+        with:
+          python-version: "3.14"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install jax jaxlib hitran-api PyMieScatt zarr json_tricks
+          pip install -e .
+      - name: Install ExoJAX (master)
+        run: |
+          git clone --depth 1 https://github.com/HajimeKawahara/exojax "$RUNNER_TEMP/exojax"
+          python -m pip install --no-deps -e "$RUNNER_TEMP/exojax"
+      - name: Run ExoJAX offline tests (ExoMol/RADIS backend)
+        run: |
+          # ExoMol/RADIS backend surface of the ExoJAX suite (offline tests).
+          # --ignore: exojax-internal bug unrelated to RADIS (read_cia does
+          # not skip the header line of H2-H2_TEST.cia).
+          JAX_PLATFORMS=cpu python -m pytest \
+            "$RUNNER_TEMP/exojax/tests/unittests/database" \
+            "$RUNNER_TEMP/exojax/tests/unittests/opacity" \
+            "$RUNNER_TEMP/exojax/tests/unittests/test_support" \
+            "$RUNNER_TEMP/exojax/tests/integration/offline/opacity" \
+            "$RUNNER_TEMP/exojax/tests/integration/offline/rt" \
+            --ignore="$RUNNER_TEMP/exojax/tests/unittests/database/cia/test_interpolation.py" \
+            -q --durations=10

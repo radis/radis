@@ -52,43 +52,6 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pytest "specutils>=2.0" pytest-cov
           pip install -e .
-      - name: Check if the ExoMol API changed
-        id: exomol_api_changed
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE="${{ github.event.pull_request.base.sha }}"
-          else
-            BASE="HEAD~1"
-          fi
-          if [ -n "$(git diff --name-only "$BASE" HEAD -- radis/api/exomolapi.py)" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Run ExoJAX compatibility tests (ExoMol API)
-        # ExoJAX (https://github.com/HajimeKawahara/exojax) uses RADIS as its
-        # ExoMol/HITRAN/Hitemp backend. Run its offline test suite whenever
-        # radis/api/exomolapi.py changes, on the newest Python (3.14) / Ubuntu
-        # only, to keep the other matrix jobs fast.
-        if: steps.exomol_api_changed.outputs.changed == 'true' && matrix.python-version == '3.14' && matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install jax jaxlib hitran-api PyMieScatt zarr json_tricks
-          git clone --depth 1 https://github.com/HajimeKawahara/exojax "$RUNNER_TEMP/exojax"
-          python -m pip install --no-deps -e "$RUNNER_TEMP/exojax"
-          # ExoMol/RADIS backend surface of the ExoJAX suite (offline tests).
-          # --ignore: exojax-internal bug unrelated to RADIS (read_cia does
-          # not skip the header line of H2-H2_TEST.cia).
-          JAX_PLATFORMS=cpu MPLBACKEND=Agg python -m pytest \
-            "$RUNNER_TEMP/exojax/tests/unittests/database" \
-            "$RUNNER_TEMP/exojax/tests/unittests/opacity" \
-            "$RUNNER_TEMP/exojax/tests/unittests/test_support" \
-            "$RUNNER_TEMP/exojax/tests/integration/offline/opacity" \
-            "$RUNNER_TEMP/exojax/tests/integration/offline/rt" \
-            --ignore="$RUNNER_TEMP/exojax/tests/unittests/database/cia/test_interpolation.py" \
-            -q --durations=10
       - name: Fast tests with pytest
         run: |
           pytest -m "fast and not needs_db_CDSD_HITEMP_PCN and not needs_db_CDSD_HITEMP and not needs_db_CDSD_HITEMP_PC and not needs_gpu and not needs_HITRAN_credentials" --durations=10 --cov=radis --cov-config=setup.cfg --cov-report=xml:coverage.xml
