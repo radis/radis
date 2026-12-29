@@ -583,36 +583,30 @@ to calculate the lineshapes efficiently.
 - *ladder* : line centers are calculated on a fine grid, and line wings on coarser and coarser grids.
   Lines are calculated one by one if there are few of them, or with shared kernels if there are many.
   This is the default strategy implemented in RADIS (``optimization="ladder"``). It only works with
-  ``broadening_method="voigt_poly"``: RADIS uses the LDM with other broadening methods, and on GPU.
+  ``broadening_method="voigt_schreier2019"``: RADIS uses the LDM with other broadening methods, and on GPU.
   Learn more in :py:mod:`radis.lbl.ladder`.
-
-  .. figure:: ladder_steps.png
-      :alt: Diagram of the 6 steps of the ladder. 1: make groups of lines with similar Gauss widths. 2: choose the
-          grids and split line shapes between them. 3: for each grid, choose the faster of 4a and 4b. 4a: add lines
-          one by one. 4b: compute shared kernels, heights of lines and stick spectra, then convolve. 5: interpolate
-          from the coarsest grid to the finest. 6: output.
-
-      Steps of ``optimization="ladder"``. The same numbers are used in the code, see :py:mod:`radis.lbl.ladder`.
-      Figure from the RADIS paper, in preparation (2027).
 
 - *broadening width* : lineshapes are calculated on a reduced spectral range because the
   Voigt computation times scale linearly with that parameter.
   (Gaussian x Lorentzian calculation times scale as a square with that parameter.)
   Parameters: :py:attr:`~radis.lbl.loader.Parameters.broadening_max_width`
 
-- *Voigt approximation* : Voigt is calculated with an analytical approximation.
+- *Voigt function* : by default (``broadening_method="voigt_schreier2019"``), Voigt is calculated with fractions,
+  without convolution: see :py:func:`~radis.lbl.broadening.voigt_schreier2019`. The approximation of
+  Whiting, default until RADIS 0.17.1, is still available with ``broadening_method="voigt_whiting1968"``.
   Parameter : :py:attr:`~radis.lbl.loader.Parameters.broadening_max_width` and
   default values in the arguments of :py:meth:`~radis.lbl.factory.SpectrumFactory.eq_spectrum`.
-  See :py:func:`~radis.lbl.broadening.voigt_lineshape`.
+  See :py:func:`~radis.lbl.broadening.voigt_lineshape_schreier2019` and
+  :py:func:`~radis.lbl.broadening.voigt_lineshape`.
 
-- *Fortran precompiled* : previous Voigt analytical approximation is
+- *Fortran precompiled* : the previous Voigt function is
   precompiled in Fortran to improve performance times. This is always the
   case and cannot be changed on the user side at the moment. See the source code
-  of :py:func:`~radis.lbl.broadening.voigt_lineshape`.
+  of :py:func:`~radis.lbl.broadening.voigt_schreier2019`.
 
 - *Multiple spectral grids* : many LBL codes use different spectral grids to
-  calculate the lineshape wings with a lower resolution. This strategy is not
-  implemented in RADIS.
+  calculate the lineshape wings with a lower resolution. This is what the *ladder*
+  does.
 
 Recommandations for speeding up spectra computations
 -----------------------------------------------------
