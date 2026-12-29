@@ -39,7 +39,7 @@ w, T = s.get("transmittance", wunit="cm-1")
 - **`apply_slit` uses nm by default**, even on a spectrum in cm-1. Always give the unit.
 - **Names:** before the slit, only `transmittance_noslit` and `radiance_noslit` exist. `apply_slit` creates
   `transmittance` and `radiance`. `abscoeff` and `absorbance` never include the slit. `absorbance` is
-  -ln(transmittance), not -log10. List them with `s.get_vars()`.
+  -ln(transmittance_noslit), not -log10. List them with `s.get_vars()`.
 - **Wavelengths in nm are in air** by default (`medium="air"`, or `"nm_vac"` in `get`).
 - **Many calculations on one range:** create one `SpectrumFactory`, load the lines once, then call `eq_spectrum` in the loop.
 - **Windows:** if printing fails with `UnicodeEncodeError`, set `PYTHONUTF8=1`.
@@ -48,7 +48,7 @@ w, T = s.get("transmittance", wunit="cm-1")
 
 | `databank=` | Use for | Note |
 |---|---|---|
-| `"hitran"` | below about 700 K | No account. The first call downloads all lines of the molecule; `("hitran", "range")` gets only your range |
+| `"hitran"` | below about 700 K | No account. The first call downloads all lines of the molecule; `("hitran", "range")` gets only your range | Useful for tests with not too many lines |
 | `"hitemp"` | hot gas | Needs a free HITRAN account; large files. RADIS asks for the login or reads `HITRAN_EMAIL` and `HITRAN_PASSWORD`. Let the user enter them; never print them or `~/radis.json` |
 | `"exomol"` | hot gas, molecules missing from HITRAN | `("exomol", "NAME")` selects a line list |
 | `"geisa"` | same use as HITRAN | |
@@ -74,7 +74,7 @@ w, I = s.get("radiance_noslit", wunit="nm", Iunit="mW/cm2/sr/nm")   # s.units st
 
 - **The default diluent is atomic hydrogen, so there is no Stark broadening.** For a plasma, put the electron mole
   fraction in `diluent`, as above. Only `"H"`, `"H2"`, `"He"` and `"e-"` are known; `"Ar"` or `"air"` stops with a
-  `ValueError`. For another gas, or your own widths, use `lbfunc`.
+  `ValueError`. `lbfunc` supplies custom widths but does not bypass this diluent-name check.
 - **`lbfunc`** is a function that receives keywords (`Tgas`, `pressure_atm`, `df`...) and returns
   `(Lorentzian HWHM in cm-1, shift in cm-1 or None)`.
 - **`mole_fraction` is that of the ion itself.** RADIS does not solve the ionisation equilibrium (Saha).
@@ -98,12 +98,16 @@ plot_diff(s_exp, s, "radiance")
 get_residual(s, s_exp, "radiance", ignore_nan=True)
 ```
 
-Use the same slit on both. For another quantity, use `Spectrum.from_array(w, T, "transmittance", wunit="cm-1", Iunit="")`.
+Convolve only the calculated spectrum with the experimental instrument's slit; the measured spectrum already includes it. For another quantity, use `Spectrum.from_array(w, T, "transmittance", wunit="cm-1", Iunit="")`.
 
 ## Fit
 
 ```python
+from radis import Spectrum
 from radis.tools.new_fitting import fit_spectrum
+
+# w_exp and T_exp are the measured transmittance data.
+s_exp = Spectrum.from_array(w_exp, T_exp, "transmittance", wunit="cm-1", Iunit="")
 
 s_best, result, log = fit_spectrum(
     s_exp=s_exp.take("transmittance"),

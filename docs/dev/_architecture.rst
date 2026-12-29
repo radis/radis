@@ -161,7 +161,8 @@ GEISA is a good example to copy. To add ``databank="mydb"``:
    branch that calls ``fetch_mydb``. Add a new format to both ``KNOWN_DBFORMAT`` and
    ``drop_auto_columns_for_dbformat``: an ``assert`` at import checks that they match.
 4. ``radis/lbl/calc.py``, ``_calc_spectrum_one_molecule``: add the name to the list of databases, and add its ``elif``.
-5. ``radis/lbl/base.py``, ``_calc_degeneracies``: add the format, unless the lines already have ``gp`` or ``gu``.
+5. ``radis/lbl/base.py``, ``_calc_degeneracies``: add the format, unless the parser supplies every degeneracy column
+   required by the supported calculations (for molecular nonequilibrium: ``gju``, ``gjl``, ``gvibu``, ``gvibl``, ``gu``, ``gl``).
 6. ``radis/db/references.py``: the DOI to cite. ``radis/tools/line_survey.py``: the format, for the line labels.
 7. A small extract of the database in ``radis/test/files`` and a test in ``radis/test/io``.
 8. The name in the docstrings of ``calc_spectrum`` and ``fetch_databank``, and in ``docs/lbl/_databases.rst``.
