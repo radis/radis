@@ -47,7 +47,7 @@ s_conv = sf.eq_spectrum(Tgas=Tgas)
 s_conv.name = f"Convolution : {s_conv.c['calculation_time']:.1f}s"
 
 # Using the Voigt function (default), no optimization
-conditions["broadening_method"] = "voigt"
+conditions["broadening_method"] = "voigt_schreier2019"
 sf = SpectrumFactory(**conditions)
 sf.fetch_databank(databank, database=database)
 s_voigt = sf.eq_spectrum(Tgas=Tgas)
@@ -75,7 +75,7 @@ changing from 'LDM = linear' to 'LDM = min-RMS' for a small cost in time.
 """
 s_ref = s_conv
 LDM_dic = {}
-for method in ["convolve", "voigt", "fft"]:
+for method in ["convolve", "voigt_schreier2019", "fft"]:
     for LDM in ["simple", "min-RMS"]:
         conditions["optimization"] = LDM
         conditions["broadening_method"] = method
@@ -118,7 +118,7 @@ from radis import get_residual
 # Prepare the parameter grid for progress bar
 trunc_values0 = [0.05, 0.1, 0.5, 1, 2, 3, 4, 5, 7]
 LDM_values = [None, "simple", "min-RMS"]
-method_values = ["convolve", "voigt"]
+method_values = ["convolve", "voigt_schreier2019"]
 
 conditions["verbose"] = False
 total_iterations = (
@@ -171,7 +171,7 @@ for LDM in ["simple", "min-RMS"]:
     progress.update(1)
 
 linestyles = {None: ":", "simple": "-", "min-RMS": "--"}
-colors = {"convolve": "k", "voigt": "r", "fft": "b"}
+colors = {"convolve": "k", "voigt_schreier2019": "r", "fft": "b"}
 
 plt.figure("Time")
 for LDM in LDM_values:

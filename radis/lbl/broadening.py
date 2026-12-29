@@ -28,7 +28,7 @@ PUBLIC FUNCTIONS - BROADENING
 - :py:func:`radis.lbl.broadening.gamma_vald3`
 - :py:func:`radis.lbl.broadening.lorentzian_lineshape`
 - :py:func:`radis.lbl.broadening.voigt_broadening_HWHM`
-- :py:func:`radis.lbl.broadening.voigt_lineshape_accurate`
+- :py:func:`radis.lbl.broadening.voigt_lineshape_schreier2019`
 - :py:func:`radis.lbl.broadening.voigt_lineshape`
 
 PRIVATE METHODS - BROADENING
@@ -764,9 +764,9 @@ def voigt_lineshape(w_centered, hwhm_lorentz, hwhm_voigt, jit=True):
     """Calculates Voigt lineshape using the approximation of the Voigt profile
     of [NEQAIR-1996]_, [Whiting-1968]_. Exact for a pure Gaussian and pure Lorentzian.
 
-    Used with ``broadening_method="voigt_poly"``. If the Lorentzian width is much smaller than
+    Used with ``broadening_method="voigt_whiting1968"``. If the Lorentzian width is much smaller than
     the Gaussian width (hot gas at low pressure), the far wings are up to 37 % too high
-    [Schreier-2019]_: the default :py:func:`~radis.lbl.broadening.voigt_lineshape_accurate` is
+    [Schreier-2019]_: the default :py:func:`~radis.lbl.broadening.voigt_lineshape_schreier2019` is
     more accurate.
 
     Parameters
@@ -798,7 +798,7 @@ def voigt_lineshape(w_centered, hwhm_lorentz, hwhm_voigt, jit=True):
 
     See Also
     --------
-    :py:func:`~radis.lbl.broadening.voigt_lineshape_accurate`
+    :py:func:`~radis.lbl.broadening.voigt_lineshape_schreier2019`
     :py:func:`~radis.lbl.broadening.voigt_broadening_HWHM`
     :py:func:`~radis.lbl.broadening.whiting1968`
     """
@@ -888,11 +888,12 @@ def _voigt_wing(x, y):
 
 
 @vectorize([float64(float64, float64)], fastmath=True, cache=True)
-def voigt_function(x, y):
+def voigt_schreier2019(x, y):
     r"""Voigt function: real part of the Faddeeva function w(x + iy)
 
     Fraction of [Humlicek-1982]_ in the wings, and series of [Weideman-1994]_ with 24 terms
-    near the center. [Schreier-2011]_ proposed to combine them, and HAPI does the same.
+    near the center. This is the combination used by [Schreier-2019]_, who proposed it in
+    [Schreier-2011]_. HAPI does the same.
 
     The relative error is about 0.005 % or less, at any distance from the line center, if the
     Lorentzian width is more than 1/10000 of the Gaussian width (0.03 % for 1/100000).
@@ -952,10 +953,10 @@ def voigt_function(x, y):
     return 2 * (p * (u * u - v * v) - 2 * q * u * v) + u / sqrt(pi)
 
 
-def voigt_lineshape_accurate(w_centered, hwhm_lorentz, hwhm_gauss):
-    """Voigt lineshape, with the accurate :py:func:`~radis.lbl.broadening.voigt_function`
+def voigt_lineshape_schreier2019(w_centered, hwhm_lorentz, hwhm_gauss):
+    """Voigt lineshape, with the accurate :py:func:`~radis.lbl.broadening.voigt_schreier2019`
 
-    Used by default, with ``broadening_method="voigt"``.
+    Used by default, with ``broadening_method="voigt_schreier2019"``.
 
     Parameters
     ----------
@@ -981,7 +982,7 @@ def voigt_lineshape_accurate(w_centered, hwhm_lorentz, hwhm_gauss):
     from scipy.integrate import trapezoid
 
     scale = sqrt(ln(2)) / hwhm_gauss
-    lineshape = voigt_function(w_centered * scale, hwhm_lorentz * scale)
+    lineshape = voigt_schreier2019(w_centered * scale, hwhm_lorentz * scale)
     lineshape /= trapezoid(lineshape, w_centered, axis=0)
     return lineshape
 
@@ -1335,7 +1336,7 @@ class BroadenFactory(BaseFactory):
         )
         # Add hwhm_gauss:
         self._add_doppler_broadening_HWHM(df, Tgas)
-        if broadening_method in ("voigt", "voigt_poly"):
+        if broadening_method in ("voigt_schreier2019", "voigt_whiting1968"):
             # Adds hwhm_voigt:
             df["hwhm_voigt"] = (
                 olivero_1977(2 * df["hwhm_gauss"], 2 * df["hwhm_lorentz"]) / 2
@@ -1729,9 +1730,9 @@ class BroadenFactory(BaseFactory):
     def _voigt_broadening(self, dg, wbroad_centered, jit=True):
         """Computes voigt broadening over all lines + normalize.
 
-        With ``broadening_method="voigt_poly"``, uses an approximation of the Voigt profile
+        With ``broadening_method="voigt_whiting1968"``, uses an approximation of the Voigt profile
         [1]_, [2]_. Else, uses the accurate
-        :py:func:`~radis.lbl.broadening.voigt_lineshape_accurate`.
+        :py:func:`~radis.lbl.broadening.voigt_lineshape_schreier2019`.
 
         Parameters
         ----------
@@ -1792,12 +1793,12 @@ class BroadenFactory(BaseFactory):
 
         # Calculate broadening for all lines
         # ----------------------------------
-        if self.params.broadening_method == "voigt_poly":
+        if self.params.broadening_method == "voigt_whiting1968":
             lineshape = voigt_lineshape(
                 wbroad_centered, hwhm_lorentz, hwhm_voigt, jit=jit
             )
         else:
-            lineshape = voigt_lineshape_accurate(
+            lineshape = voigt_lineshape_schreier2019(
                 wbroad_centered, hwhm_lorentz, hwhm_gauss
             )
 
@@ -1887,7 +1888,7 @@ class BroadenFactory(BaseFactory):
         broadening_method = (
             self.params.broadening_method
         )  # Lineshape broadening algorithm
-        if broadening_method in ("voigt", "voigt_poly"):
+        if broadening_method in ("voigt_schreier2019", "voigt_whiting1968"):
             jit = True
             self.profiler.start("voigt_broadening", 3)
             line_profile = self._voigt_broadening(dg, wbroad_centered, jit=jit)
@@ -2004,15 +2005,15 @@ class BroadenFactory(BaseFactory):
 
         line_profile_LDM = {}
         broadening_method = self.params.broadening_method
-        if broadening_method == "voigt":
+        if broadening_method == "voigt_schreier2019":
             for l in range(len(wG)):
                 line_profile_LDM[l] = {}
                 for m in range(len(wL)):
-                    line_profile_LDM[l][m] = voigt_lineshape_accurate(
+                    line_profile_LDM[l][m] = voigt_lineshape_schreier2019(
                         self.wbroad_centered, wL[m] / 2, wG[l] / 2
                     )  # FWHM > HWHM
 
-        elif broadening_method == "voigt_poly":
+        elif broadening_method == "voigt_whiting1968":
             jit = False  # not enough lines to make the just-in-time FORTRAN compilation useful
             wbroad_centered = self.wbroad_centered
 
@@ -2047,7 +2048,7 @@ class BroadenFactory(BaseFactory):
                     line_profile_LDM[l][m] = lineshape
 
         elif broadening_method == "fft":
-            # Unlike real space methods ('convolve', 'voigt'), here we calculate
+            # Unlike real space methods ('convolve', 'voigt_schreier2019'), here we calculate
             # the lineshape on the full spectral range.
             w = self.wavenumber_calc
             wstep = self.params.wstep
@@ -2476,7 +2477,7 @@ class BroadenFactory(BaseFactory):
         )
         self.profiler.start("LDM_Distribute_lines", 3)
         # ... Initialize array on which to distribute the lineshapes
-        if broadening_method in ["voigt", "voigt_poly", "convolve"]:
+        if broadening_method in ["voigt_schreier2019", "voigt_whiting1968", "convolve"]:
             if self.params.sparse_ldm == True:
                 # LDM is constructed in a sparse-way later
                 pass
@@ -2489,7 +2490,7 @@ class BroadenFactory(BaseFactory):
             if self.params.sparse_ldm == True:
                 if self.verbose >= 2:
                     print(
-                        "SPARSE optimization not implemented with 'fft' mode. Use 'voigt' or radis.config['SPARSE_WAVERANGE'] = False"
+                        "SPARSE optimization not implemented with 'fft' mode. Use 'voigt_schreier2019' or radis.config['SPARSE_WAVERANGE'] = False"
                     )
             LDM = np.zeros(
                 (
@@ -2503,7 +2504,7 @@ class BroadenFactory(BaseFactory):
 
         # Distribute all line intensities on the 2x2x2 bins.
         if (
-            broadening_method in ["voigt", "voigt_poly", "convolve"]
+            broadening_method in ["voigt_schreier2019", "voigt_whiting1968", "convolve"]
             and self.params.sparse_ldm == True
         ):
 
@@ -2638,7 +2639,11 @@ class BroadenFactory(BaseFactory):
             _add_at(LDM, ki1, li1, mi0, Iv1 * awV10)
             _add_at(LDM, ki1, li1, mi1, Iv1 * awV11)
 
-            if broadening_method in ["voigt", "voigt_poly", "convolve"]:
+            if broadening_method in [
+                "voigt_schreier2019",
+                "voigt_whiting1968",
+                "convolve",
+            ]:
                 LDM = LDM[1:-1, :, :]
                 # 1:-1 to remove the empty grid point on each side
 
@@ -2650,7 +2655,7 @@ class BroadenFactory(BaseFactory):
 
         # For each value from the LDM, retrieve the lineshape and convolve all
         # corresponding lines with it before summing.
-        if broadening_method in ["voigt", "voigt_poly", "convolve"]:
+        if broadening_method in ["voigt_schreier2019", "voigt_whiting1968", "convolve"]:
 
             from scipy.signal import oaconvolve
 

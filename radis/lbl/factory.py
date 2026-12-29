@@ -257,14 +257,15 @@ class SpectrumFactory(BandFactory):
 
         Range: 0 <= zero_padding <= len(w), or zero_padding = -1
         Default: -1
-    broadening_method: ``"voigt"``, ``"voigt_poly"``, ``"convolve"``, ``"fft"``
+    broadening_method: ``"voigt_schreier2019"``, ``"voigt_whiting1968"``, ``"convolve"``, ``"fft"``
         Available methods:
 
-        - ``"voigt"``: accurate Voigt profile (default), see
-            :py:func:`~radis.lbl.broadening.voigt_function`.
-        - ``"voigt_poly"``: approximation of a Voigt profile by Whiting (default until
+        - ``"voigt_schreier2019"``: accurate Voigt profile (default), see
+            :py:func:`~radis.lbl.broadening.voigt_schreier2019`.
+        - ``"voigt_whiting1968"``: approximation of a Voigt profile by Whiting (default until
             RADIS 0.17.1). The far wings are up to 37 % too high if the Lorentzian width is much
             smaller than the Gaussian width. See :py:func:`~radis.lbl.broadening.voigt_lineshape`.
+            It was named ``"voigt_poly"``: this name is deprecated, it still works with a warning.
         - ``"convolve"``: independent calculation of Doppler (Gaussian) and
             collisional broadening (Lorentzian), then convolution in real
             space. This is slower but is an exact definition of a Voigt and
@@ -273,14 +274,14 @@ class SpectrumFactory(BandFactory):
             Only available with ``optimization="simple"`` or ``optimization="min-RMS"``.
             Because LDM convolves all lines at once,
             this method is often faster than real-space convolutions on large arrays
-            (``"voigt"``, ``"convolve"``).
+            (``"voigt_schreier2019"``, ``"convolve"``).
 
         This SpectrumFactory parameter can be manually adjusted a posteriori with::
 
             sf = SpectrumFactory(...)
-            sf.params.broadening_method = 'voigt'
+            sf.params.broadening_method = 'voigt_schreier2019'
 
-        By default, ``optimization="simple"`` and ``broadening_method="voigt"``.
+        By default, ``optimization="simple"`` and ``broadening_method="voigt_schreier2019"``.
     optimization : ``"simple"``, ``"min-RMS"``, ``None``
         If either ``"simple"`` or ``"min-RMS"`` LDM optimization for lineshape calculation is used:
 
@@ -291,7 +292,7 @@ class SpectrumFactory(BandFactory):
 
         Refer to [Spectral-Synthesis-Algorithm]_ for more explanation on the LDM method for lineshape interpolation.
 
-        By default, ``optimization="simple"`` and ``broadening_method="voigt"``.
+        By default, ``optimization="simple"`` and ``broadening_method="voigt_schreier2019"``.
     warnings: bool, or one of ``['warn', 'error', 'ignore']``, dict
         If one of ``['warn', 'error', 'ignore']``, set the default behaviour
         for all warnings. Can also be a dictionary to set specific warnings only.
@@ -446,7 +447,7 @@ class SpectrumFactory(BandFactory):
         optimization="simple",
         folding_thresh=1e-6,
         zero_padding=-1,
-        broadening_method="voigt",
+        broadening_method="voigt_schreier2019",
         cutoff=0,
         parsum_mode="full summation",
         verbose=True,
@@ -663,15 +664,17 @@ class SpectrumFactory(BandFactory):
         self.misc.export_lines = export_lines
         self.misc.export_populations = export_populations
 
+        self.params.broadening_method = broadening_method
+        broadening_method = self.params.broadening_method  # old names are replaced
         if broadening_method == "fft":
             if isinstance(truncation, Default):
                 truncation = None
             elif truncation is not None and broadening_method == "fft":
                 raise NotImplementedError(
-                    "Lines cannot be truncated with `broadening_method='fft'`. Use `broadening_method='voigt'`"
+                    "Lines cannot be truncated with `broadening_method='fft'`. Use `broadening_method='voigt_schreier2019'`"
                 )
         elif (
-            broadening_method in ("voigt", "voigt_poly")
+            broadening_method in ("voigt_schreier2019", "voigt_whiting1968")
             and truncation is None
             and optimization is not None
         ):
@@ -696,7 +699,6 @@ class SpectrumFactory(BandFactory):
         # (databank should be reloaded). We store and check later to ensure it is not changed afterwards
         self._neighbour_lines = neighbour_lines
 
-        self.params.broadening_method = broadening_method
         self.params.optimization = optimization
         self.params.folding_thresh = folding_thresh
         self.misc.zero_padding = zero_padding
@@ -2143,7 +2145,7 @@ class SpectrumFactory(BandFactory):
         if optimization in ("simple", "min-RMS"):
             NwL = self.NwL
             NwG = self.NwG
-            if broadening_method in ("voigt", "voigt_poly"):
+            if broadening_method in ("voigt_schreier2019", "voigt_whiting1968"):
                 estimated_time = (
                     2.096e-07 * n_lines
                     + 7.185e-09
@@ -2169,7 +2171,7 @@ class SpectrumFactory(BandFactory):
             else:
                 raise NotImplementedError("broadening_method not implemented")
         elif optimization is None:
-            if broadening_method in ("voigt", "voigt_poly"):
+            if broadening_method in ("voigt_schreier2019", "voigt_whiting1968"):
                 estimated_time = 6.6487e-08 * n_lines * truncation / wstep
             elif broadening_method == "convolve":  # Not benchmarked
                 estimated_time = (
