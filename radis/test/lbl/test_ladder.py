@@ -82,9 +82,9 @@ def error(k, ref):
             20001,
             0.0005,
             2,
-            (1e-6, 2e-6),
+            (1e-5, 2e-5),
             (0.002, 0.0025),
-        ),  # isolated, very low pressure
+        ),  # isolated, low pressure (the smallest gamma_L is 4e-3 gamma_G, see _voigt)
         (100, 20001, 0.01, None, (0.03, 0.12), (0.002, 0.0025)),  # no truncation
         (3000, 3001, 0.01, 5, (0.03, 0.12), (0.002, 0.0025)),  # dense, 1 bar
         (3000, 6001, 0.001, 1, (1e-4, 1e-3), (0.002, 0.0025)),  # dense, low pressure
