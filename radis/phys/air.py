@@ -50,7 +50,7 @@ def air_index_dispersion(lbd):
             f"air_index_dispersion used below its lower limit of validity: {left*1000:.0f} nm"
         )
 
-    elif type(lbd) == np.ndarray and any(lbd < left):
+    elif isinstance(lbd, np.ndarray) and np.any(lbd < left):
         n[lbd < left] = 1
 
         import warnings

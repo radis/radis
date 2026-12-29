@@ -191,9 +191,10 @@ class SpectrumFactory(BandFactory):
          chosen to maintain a good accuracy, and still exhibit the sub-Lorentzian
          behavior of most lines far (few hundreds :math:`cm^{-1}`) from the line center.
     lineshape: str or dict
-        Shape of the lines. A name such as ``"voigt"`` (default), or a dictionary with some of these details:
+        Shape of the lines. A name such as ``"voigt_schreier2019"``, or a dictionary with some of these details:
 
-        - ``"profile"``: ``"voigt"``. Other profiles are not available yet.
+        - ``"profile"``: ``"voigt_schreier2019"`` (default) or ``"voigt_whiting1968"``.
+          Same as the ``broadening_method`` parameter below, which still works. Give only one of them.
         - ``"truncation"``: distance (:math:`cm^{-1}`) at which lines are cut, or ``None`` not to cut them.
           Same as the ``truncation`` parameter above, which still works. Give only one of them.
           Default: ``50``, or no cut with a ``"chi"`` factor.
@@ -211,7 +212,7 @@ class SpectrumFactory(BandFactory):
 
         Example::
 
-            lineshape={"profile": "voigt", "truncation": 100}
+            lineshape={"profile": "voigt_whiting1968", "truncation": 100}
             lineshape={"chi": "westlye2022"}  # CO2 only
     neighbour_lines: float (:math:`cm^{-1}`)
         The calculated spectral range is increased (by ``neighbour_lines`` cm-1
@@ -281,11 +282,15 @@ class SpectrumFactory(BandFactory):
 
         Range: 0 <= zero_padding <= len(w), or zero_padding = -1
         Default: -1
-    broadening_method: ``"voigt_poly"``, ``"convolve"``, ``"fft"``
+    broadening_method: ``"voigt_schreier2019"``, ``"voigt_whiting1968"``, ``"convolve"``, ``"fft"``
         Available methods:
 
-        - ``"voigt_poly"``: polynomial approximation of a Voigt profile.
-            This is the fastest method in most cases (default).
+        - ``"voigt_schreier2019"``: accurate Voigt profile (default), see
+            :py:func:`~radis.lbl.broadening.voigt_schreier2019`.
+        - ``"voigt_whiting1968"``: approximation of a Voigt profile by Whiting (default until
+            RADIS 0.17.1). The far wings are up to 37 % too high if the Lorentzian width is much
+            smaller than the Gaussian width. See :py:func:`~radis.lbl.broadening.voigt_lineshape`.
+            It was named ``"voigt_poly"``: this name is deprecated, it still works with a warning.
         - ``"convolve"``: independent calculation of Doppler (Gaussian) and
             collisional broadening (Lorentzian), then convolution in real
             space. This is slower but is an exact definition of a Voigt and
@@ -294,29 +299,29 @@ class SpectrumFactory(BandFactory):
             Only available with ``optimization="LDM-linear"`` or ``optimization="LDM-min-RMS"``.
             Because LDM convolves all lines at once,
             this method is often faster than real-space convolutions on large arrays
-            (``"voigt_poly"``, ``"convolve"``).
+            (``"voigt_schreier2019"``, ``"convolve"``).
 
         This SpectrumFactory parameter can be manually adjusted a posteriori with::
 
             sf = SpectrumFactory(...)
             sf.params.broadening_method = 'fft'
 
-        By default, ``optimization="ladder"`` and ``broadening_method="voigt_poly"``. The ladder only works with
-        ``"voigt_poly"``: if another method is chosen, ``optimization`` becomes ``"LDM-linear"``.
+        By default, ``optimization="ladder"`` and ``broadening_method="voigt_schreier2019"``. The ladder only works with
+        ``"voigt_schreier2019"``: if another method is chosen, ``optimization`` becomes ``"LDM-linear"``.
     optimization : ``"ladder"``, ``"LDM-linear"``, ``"LDM-min-RMS"``, ``None``
         How line shapes are computed and added:
 
         - ``"ladder"`` : line centers are computed on a fine grid and line wings on coarser grids. Lines are computed
           one by one if there are few of them, or with shared kernels if there are many. It is fast in both cases. The
           relative error is usually below 1e-3 (it reached 4e-3 in tests with very different line widths). It requires
-          ``broadening_method="voigt_poly"``. See :py:func:`~radis.lbl.ladder.sum_lines`.
+          ``broadening_method="voigt_schreier2019"``. See :py:func:`~radis.lbl.ladder.sum_lines`.
         - ``"LDM-linear"`` : lines are projected on a database of line shapes (LDM), with weights equal to their
           relative position in the grid. See [Spectral-Synthesis-Algorithm]_
         - ``"LDM-min-RMS"`` : same, with weights optimized by analytical minimization of the RMS-error.
           See [Spectral-Synthesis-Algorithm]_
         - ``None`` : no lineshape interpolation is performed and the lineshape of all lines is calculated.
 
-        Default ``"ladder"`` if ``broadening_method="voigt_poly"`` (the default), and ``"LDM-linear"`` with the other
+        Default ``"ladder"`` if ``broadening_method="voigt_schreier2019"`` (the default), and ``"LDM-linear"`` with the other
         broadening methods. Calculations on GPU always use ``"LDM-linear"``.
 
         .. note::
@@ -482,7 +487,7 @@ class SpectrumFactory(BandFactory):
         optimization=Default("ladder"),
         folding_thresh=1e-6,
         zero_padding=-1,
-        broadening_method="voigt_poly",
+        broadening_method=Default("voigt_schreier2019"),
         cutoff=0,
         parsum_mode="full summation",
         verbose=True,
@@ -497,7 +502,7 @@ class SpectrumFactory(BandFactory):
         potential_lowering=None,
         pfsource="default",
         parallel=True,
-        lineshape="voigt",
+        lineshape=None,
         **kwargs,
     ):
 
@@ -686,7 +691,9 @@ class SpectrumFactory(BandFactory):
         # Time Based variables
         self.verbose = verbose
 
-        truncation, chi = _read_lineshape(lineshape, truncation)
+        truncation, broadening_method, chi = _read_lineshape(
+            lineshape, truncation, broadening_method
+        )
         if truncation == 0:
             raise ValueError(
                 "Lineshape truncation must be > 0. If you want no truncation (compute lineshape on the full spectral range), use `truncation=None`. \nNote (advanced) : no truncation is not physically more accurate. Most molecules exhibit a sub-lorentzian behavior far from the line centers. A truncation at around 40-50 cm-1 is a good choice"
@@ -701,16 +708,18 @@ class SpectrumFactory(BandFactory):
         self.misc.export_lines = export_lines
         self.misc.export_populations = export_populations
 
+        self.params.broadening_method = broadening_method
+        broadening_method = self.params.broadening_method  # old names are replaced
         if isinstance(optimization, Default):
-            # the ladder only works with voigt_poly: use the LDM with other methods
+            # the ladder only works with this method: use the LDM with other methods
             optimization = (
                 optimization.value
-                if broadening_method == "voigt_poly"
+                if broadening_method == "voigt_schreier2019"
                 else "LDM-linear"
             )
-        elif optimization == "ladder" and broadening_method != "voigt_poly":
+        elif optimization == "ladder" and broadening_method != "voigt_schreier2019":
             raise NotImplementedError(
-                "`optimization='ladder'` requires `broadening_method='voigt_poly'`"
+                "`optimization='ladder'` requires `broadening_method='voigt_schreier2019'`"
             )
 
         if broadening_method == "fft":
@@ -718,15 +727,15 @@ class SpectrumFactory(BandFactory):
                 truncation = None
             elif truncation is not None and broadening_method == "fft":
                 raise NotImplementedError(
-                    "Lines cannot be truncated with `broadening_method='fft'`. Use `broadening_method='voigt_poly'`"
+                    "Lines cannot be truncated with `broadening_method='fft'`. Use `broadening_method='voigt_schreier2019'`"
                 )
         elif (
-            broadening_method == "voigt_poly"
+            broadening_method in ("voigt_schreier2019", "voigt_whiting1968")
             and truncation is None
             and optimization not in (None, "ladder")
         ):
             raise NotImplementedError(
-                "Currently `broadening_method='voigt_poly'` doesn't support computation of lineshape on the full spectral range, use `broadening_method='fft'` instead or use a truncation value > 0"
+                f"Currently `broadening_method='{broadening_method}'` doesn't support computation of lineshape on the full spectral range, use `broadening_method='fft'` instead or use a truncation value > 0"
             )
 
         if isinstance(truncation, Default):
@@ -751,7 +760,6 @@ class SpectrumFactory(BandFactory):
         # (databank should be reloaded). We store and check later to ensure it is not changed afterwards
         self._neighbour_lines = neighbour_lines
 
-        self.params.broadening_method = broadening_method
         self.params.optimization = optimization
         self.params.folding_thresh = folding_thresh
         self.params.chi = chi
@@ -2214,7 +2222,7 @@ class SpectrumFactory(BandFactory):
         if optimization in ("LDM-linear", "LDM-min-RMS"):
             NwL = self.NwL
             NwG = self.NwG
-            if broadening_method == "voigt_poly":
+            if broadening_method in ("voigt_schreier2019", "voigt_whiting1968"):
                 estimated_time = (
                     2.096e-07 * n_lines
                     + 7.185e-09
@@ -2242,7 +2250,7 @@ class SpectrumFactory(BandFactory):
         elif optimization == "ladder":
             estimated_time = factor * (2e-7 * n_lines + 1e-7 * spectral_points)
         elif optimization is None:
-            if broadening_method == "voigt_poly":
+            if broadening_method in ("voigt_schreier2019", "voigt_whiting1968"):
                 estimated_time = 6.6487e-08 * n_lines * truncation / wstep
             elif broadening_method == "convolve":  # Not benchmarked
                 estimated_time = (
@@ -2706,25 +2714,25 @@ def _generate_wavenumber_range(wavenum_min, wavenum_max, wstep, neighbour_lines)
     return wavenumber, wavenumber_calc, woutrange
 
 
-def _read_lineshape(lineshape, truncation):
+def _read_lineshape(lineshape, truncation, broadening_method):
     """Read the ``lineshape`` parameter of :py:class:`~radis.lbl.factory.SpectrumFactory`
 
-    Returns the distance at which lines are cut (the one of ``lineshape`` if it is given there,
-    else ``truncation``), and the chi factor.
+    Returns the truncation and the broadening method (those of ``lineshape`` if they are given
+    there, else the values of the two other parameters), and the chi factor.
 
     Written by AI [Claude Opus 5.6]
     """
     if not isinstance(lineshape, dict):
-        lineshape = {"profile": lineshape}
+        lineshape = {} if lineshape is None else {"profile": lineshape}
     unknown = set(lineshape) - {"profile", "truncation", "chi"}
     if unknown:
         raise ValueError(
             f"Unknown keys in `lineshape`: {unknown}. Use 'profile', 'truncation' or 'chi'"
         )
-    profile = lineshape.get("profile", "voigt")
-    if profile != "voigt":
+    profiles = ("voigt_schreier2019", "voigt_whiting1968")
+    if lineshape.get("profile", profiles[0]) not in profiles:
         raise NotImplementedError(
-            f"Line profile {profile!r} is not available. Use 'voigt'"
+            f"Line profile {lineshape['profile']!r} is not available. Use one of {profiles}"
         )
     chi = lineshape.get("chi")
     if chi not in (None, "westlye2022", *FAR_WINGS) and not (
@@ -2733,13 +2741,20 @@ def _read_lineshape(lineshape, truncation):
         raise NotImplementedError(
             f"Chi factor {chi!r} is not available. Use 'westlye2022', {', '.join(map(repr, FAR_WINGS))}, or a number (2 or more)"
         )
-    if "truncation" not in lineshape:
-        return truncation, chi
-    if not isinstance(truncation, Default) and truncation != lineshape["truncation"]:
-        raise ValueError(
-            f"Two different truncations: `truncation={truncation}` and `lineshape={lineshape}`"
-        )
-    return lineshape["truncation"], chi
+
+    def read(key, name, value):
+        if key not in lineshape:
+            return value
+        if not isinstance(value, Default) and value != lineshape[key]:
+            raise ValueError(
+                f"Two different values: `{name}={value!r}` and `lineshape={lineshape}`"
+            )
+        return lineshape[key]
+
+    broadening_method = read("profile", "broadening_method", broadening_method)
+    if isinstance(broadening_method, Default):
+        broadening_method = broadening_method.value
+    return read("truncation", "truncation", truncation), broadening_method, chi
 
 
 def _generate_broadening_range(wstep, truncation):

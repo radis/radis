@@ -3,10 +3,19 @@
 
 import numpy as np
 import pytest
+from scipy.special import voigt_profile, wofz
 
 from radis.lbl import ladder
-from radis.lbl.broadening import olivero_1977, whiting1968
+from radis.lbl.broadening import olivero_1977
 from radis.lbl.ladder import sum_lines
+
+
+def voigt(x, gamma_L, gamma_G):
+    """Exact Voigt line shape, with half widths. Its area is 1
+
+    Written by AI [Claude Opus 5.6]
+    """
+    return voigt_profile(x, gamma_G / np.sqrt(2 * np.log(2)), gamma_L)
 
 
 def end(x, trunc):
@@ -30,12 +39,11 @@ def direct_sum(position, intensity, gamma_L, gamma_G, start, h, S, trunc):
     n = int(round(trunc / h))
     ref, full = np.zeros(S), np.zeros(S)
     for p, s, l, g in zip(position, intensity, gamma_L, gamma_G):
-        width = olivero_1977(2 * g, 2 * l)
-        half = whiting1968(np.arange(n + 1) * h, 2 * l, width)
+        half = voigt(np.arange(n + 1) * h, l, g)
         area = h * (2 * half.sum() - half[0] - half[-1])
         x = np.abs(w - p)
         i = np.flatnonzero(x <= trunc)
-        k = s / area * whiting1968(x[i], 2 * l, width)
+        k = s / area * voigt(x[i], l, g)
         full[i] += k
         ref[i] += k * end(x[i], trunc)
     return ref, full
@@ -119,16 +127,13 @@ def test_ladder_many_lines(*args, **kwargs):
     a = lines(100000, start, start + 10, (0.03, 0.12), (0.002, 0.0025))
     k = sum_lines(*a, start, h, S, trunc, threads=1)
     some = slice(0, S, 25)
-    width = olivero_1977(2 * a[3], 2 * a[2])
     x = np.arange(101)[:, None] * h
-    half = np.zeros(len(width))
+    half = np.zeros(len(a[0]))
     for xi in x[:, 0]:
-        half += whiting1968(np.full(len(width), xi), 2 * a[2], width) * (
-            1 if 0 < xi < trunc - h / 2 else 0.5
-        )
+        half += voigt(xi, a[2], a[3]) * (1 if 0 < xi < trunc - h / 2 else 0.5)
     for i in np.arange(S)[some]:
         d = np.abs(start + i * h - a[0])
-        y = a[1] / (2 * h * half) * whiting1968(d, 2 * a[2], width)
+        y = a[1] / (2 * h * half) * voigt(d, a[2], a[3])
         assert abs(k[i] - (y * end(d, trunc)).sum()) < 1e-3 * y[d <= trunc].sum()
     assert np.allclose(k, sum_lines(*a, start, h, S, trunc, threads=4), 1e-5, 0)
     order = np.argsort(a[0])
@@ -183,33 +188,28 @@ def test_ladder_inputs(*args, **kwargs):
 
 @pytest.mark.fast
 def test_ladder_line_shape(*args, **kwargs):
-    """Same line shape and widths as the other methods of RADIS, and exact area (step 4)
+    """Same line shape as the exact Voigt of SciPy, and exact area (step 4)
 
     Written by AI [Claude Opus 5.6]
     """
     from scipy.integrate import quad
 
-    x = np.linspace(-39, 0, 1000, dtype=np.float32)
-    assert np.allclose([ladder._exp(i) for i in x], np.exp(x), rtol=5e-5)
     trunc = 5.0
-    for l, g in [(0.07, 0.002), (0.002, 0.07), (0.05, 0.05), (1e-6, 0.01)]:
-        width, ratio_L, area = ladder._widths(l, g, trunc)
-        assert np.isclose(width, olivero_1977(2 * g, 2 * l), rtol=1e-12)
-        x = np.linspace(0, 20, 500)
-        ref = whiting1968(x * width, 2 * l, width)
-        par = np.float32([ratio_L, 0.016 * (1 - ratio_L) * ratio_L, 1 - ratio_L])
-        shape = [ladder._whiting(np.float32(i), *par) for i in x]
-        assert np.allclose(shape, ref, rtol=5e-5, atol=1e-9)
-        wing = [ladder._whiting_wing(np.float32(i), *par[:2]) for i in x[x > 4]]
-        # the exponentials that are left out are below 1e-7 of the line center (1)
-        assert np.allclose(wing, ref[x > 4], rtol=5e-5, atol=1e-7)
-        points = width * np.array([1, 5, 20])
-        half = quad(whiting1968, 0, trunc, (2 * l, width), points=points, limit=200)[0]
-        assert np.isclose(area, 2 * half, rtol=1e-5)
-        for n in (0.1, 1, 3, 6.9, 7.1):  # lines cut n widths away from their center
-            half = quad(whiting1968, 0, n * width, (2 * l, width))[0]
-            area = ladder._widths(l, g, n * width)[2]
-            assert np.isclose(area, 2 * half, rtol=2e-5)
+    for l, g in [(0.07, 0.002), (0.002, 0.07), (0.05, 0.05), (1e-4, 0.01)]:
+        i_width, y, area = ladder._widths(l, g, trunc)
+        x = np.concatenate([np.linspace(0, 12, 500), [100, 1e4, 1e6]])
+        ref = wofz(x + 1j * y).real
+        shape = [ladder._voigt(i, y, ladder.SERIES64) for i in x]
+        assert np.allclose(shape, ref, rtol=5e-4, atol=0)
+        shape = [
+            ladder._voigt(np.float32(i), np.float32(y), ladder.SERIES32) for i in x
+        ]
+        assert np.allclose(shape, ref, rtol=1e-3, atol=0)
+        for t in [trunc] + [n * (l + g) for n in (0.1, 1, 3, 13.9, 14.1, 50)]:
+            points = [p for p in (0.5 * g, g, 3 * g, 6 * g, 5 * l) if p < t]
+            half = quad(voigt, 0, t, (l, g), points=points, limit=500)[0]
+            area = ladder._widths(l, g, t)[2]
+            assert np.isclose(area, 2 * half * np.sqrt(np.pi) / i_width, rtol=5e-5)
 
 
 @pytest.mark.fast
@@ -411,7 +411,8 @@ def test_ladder_spectrum(*args, **kwargs):
         res[opt] += [bands[k].get("abscoeff")[1] for k in sorted(bands)]
     assert len(res[None]) == len(res["ladder"]) > 4  # several bands
     for a, b in zip(res[None], res["ladder"]):
-        assert np.abs(a - b).max() < 1e-3 * a.max()
+        # the reference splits each line between two grid points
+        assert np.abs(a - b).max() < 2e-3 * a.max()
     # no truncation: lines are not cut in the spectral range
     k = []
     for opt in (None, "ladder"):
@@ -437,11 +438,11 @@ def test_ladder_chi_factor(xi, h, trunc, gamma_L, *args, **kwargs):
     w, ref, full = start + h * np.arange(S), np.zeros(S), np.zeros(S)
     for p, s, l, g in zip(*a):
         width = olivero_1977(2 * g, 2 * l)
-        half = whiting1968(np.arange(int(round(trunc / h)) + 1) * h, 2 * l, width)
+        half = voigt(np.arange(int(round(trunc / h)) + 1) * h, l, g)
         x = np.abs(w - p)
         y = 2 * x / width
         k = s / (h * (2 * half.sum() - half[0] - half[-1]))
-        k = k * whiting1968(x, 2 * l, width) * (x <= trunc)
+        k = k * voigt(x, l, g) * (x <= trunc)
         k *= xi / 2 * np.sin(np.pi / xi) * (1 + y**2) / (1 + y**xi)
         full += k
         ref += k * end(x, trunc)
@@ -724,7 +725,7 @@ def test_optimization_default_and_old_names(*args, **kwargs):
             sf = SpectrumFactory(broadening_method=method, **p)
             assert sf.params.optimization == "LDM-linear"
     # the user asks for something that does not work
-    with pytest.raises(NotImplementedError, match="voigt_poly"):
+    with pytest.raises(NotImplementedError, match="voigt_schreier2019"):
         SpectrumFactory(optimization="ladder", broadening_method="fft", **p)
     # broadening method changed later
     sf = SpectrumFactory(**p)

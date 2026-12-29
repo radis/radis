@@ -3,6 +3,8 @@
 Test air index dispersion and vacuum/air wavelength conversions
 """
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -24,6 +26,29 @@ def test_air_index_below_300nm_numpy_scalar(func, cast):
 
     assert expected == 132.0
     assert np.isclose(result, expected)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("func", [vacuum2air, air2vacuum])
+def test_air_index_2d_array(func):
+    wl = np.array([[132.0, 500.0], [250.0, 600.0]])
+    with pytest.warns(UserWarning, match="lower limit of validity"):
+        res = func(wl)
+    assert res[0, 0] == 132.0
+    assert res[1, 0] == 250.0
+    assert np.isclose(res[0, 1], func(500.0))
+    assert np.isclose(res[1, 1], func(600.0))
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("func", [vacuum2air, air2vacuum])
+@pytest.mark.parametrize(
+    "wl", [500.0, np.float64(500.0), np.float32(500.0), np.array(500.0)]
+)
+def test_no_warning_in_valid_range(func, wl):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert np.isclose(func(wl), func(500.0))
 
 
 if __name__ == "__main__":

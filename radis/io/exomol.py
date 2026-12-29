@@ -16,6 +16,27 @@ from radis.api.exomolapi import (
 )
 from radis.db.classes import get_molecule_identifier
 
+
+def _exomol_broadening_partners(diluent, mdb):
+    """ExoMol broadening partners (``.broad`` file names) to load for ``diluent``,
+    other than air and self (always loaded). Diluent names are matched
+    case-insensitively; diluents without a ``.broad`` file are skipped."""
+    if not isinstance(diluent, (str, dict)):  # None or radis Default
+        return []
+    names = [diluent] if isinstance(diluent, str) else list(diluent)
+    partners = {p.lower(): p for p in mdb.broad_partners}
+    out = []
+    for name in names:
+        partner = partners.get(name.lower())
+        if (
+            partner not in (None, "air", "self")
+            and partner not in out
+            and mdb.broad_files[partner].exists()
+        ):
+            out.append(partner)
+    return out
+
+
 # Columns expected in an ExoMol transition cache file written by a recent
 # RADIS version. ``eupper`` (= ``nu_lines + elower``), ``i_upper`` and
 # ``i_lower`` are not cached: they are either redundant or only needed during
@@ -85,6 +106,7 @@ def fetch_exomol(
     output="pandas",
     skip_optional_data=True,
     parallel=True,
+    diluent=None,
     **kwargs,
 ):
     """Stream ExoMol file from EXOMOL website. Unzip and build a HDF5 file directly.
@@ -126,6 +148,11 @@ def fetch_exomol(
         load only specific wavenumbers.
     columns: list of str
         list of columns to load. If ``None``, returns all columns in the file.
+    diluent: str or dict, optional
+        diluent(s), e.g. ``{"H2": 0.85, "He": 0.15}``. Each diluent with an ExoMol
+        ``.broad`` file (e.g. ``24Mg-1H__H2.broad``) adds ``gamma_<diluent>`` and
+        ``n_<diluent>`` columns (lower case, e.g. ``gamma_h2``). Air and self
+        broadening are always loaded.
 
     Other Parameters
     ----------------
@@ -347,6 +374,12 @@ def fetch_exomol(
 
     # Add self broadening if available
     mdb.set_broadening_coef(df, output=output, species="self")
+
+    # Add the other diluents (H2, He, CO2, ...) from their .broad files, as
+    # gamma_<diluent> / n_<diluent> columns. Diluents without a file get no
+    # column, so RADIS handles them with radis.config["MISSING_BROAD_COEF"].
+    for partner in _exomol_broadening_partners(diluent, mdb):
+        mdb.set_broadening_coef(df, output=output, species=partner)
 
     # Specific for RADIS :
     # ... Get RADIS column names:
