@@ -542,6 +542,43 @@ def test_normalization(*args, **kwargs):
 
 
 @pytest.mark.fast
+def test_normalize_wunit(*args, **kwargs):
+    """Test :py:meth:`~radis.spectrum.spectrum.Spectrum.normalize` for every
+    documented ``wunit``, and with a NumPy scalar ``wrange``."""
+
+    w = linspace(2000, 2010, 101)  # cm-1
+    s = Spectrum.from_array(
+        w,
+        np.exp(-((w - 2005) ** 2)),
+        "radiance_noslit",
+        wunit="cm-1",
+        Iunit="mW/cm2/sr/nm",
+    )
+
+    for wunit in ["cm-1", "nm", "nm_vac"]:
+        for normalize_how in ["max", "mean", "area"]:
+            s2 = s.normalize(normalize_how, wunit=wunit)
+            w2, I2 = s2.get(
+                "radiance_noslit", wunit=wunit, Iunit=s2.units["radiance_noslit"]
+            )
+            if normalize_how == "max":
+                assert np.isclose(I2.max(), 1)
+            elif normalize_how == "mean":
+                assert np.isclose(I2.mean(), 1)
+            else:
+                # w2 is decreasing in nm: the spectrum must not turn negative
+                assert I2.min() >= 0
+                assert np.isclose(abs(trapezoid(I2, w2)), 1)
+
+    # 'area' on a wavelength range in 'nm_vac' (the second Unit() call)
+    s.normalize("area", wrange=(4980, 4995), wunit="nm_vac")
+
+    # NumPy scalars are valid single-point `wrange` values, like Python floats
+    for x in [np.int64(2005), np.float32(2005)]:
+        assert np.isclose(s.normalize(wrange=x).get("radiance_noslit")[1][50], 1)
+
+
+@pytest.mark.fast
 def test_sort(*args, **kwargs):
     """Test :py:meth:`~radis.spectrum.spectrum.Spectrum.sort`"""
 
@@ -670,6 +707,7 @@ def _run_testcases(
     test_resampling_nan_function(verbose=verbose, *args, **kwargs)
 
     test_normalization(*args, **kwargs)
+    test_normalize_wunit(*args, **kwargs)
 
     # Test plot firewalls:
     test_noplot_different_quantities(*args, **kwargs)

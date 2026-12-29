@@ -3,10 +3,19 @@
 
 import numpy as np
 import pytest
+from scipy.special import voigt_profile, wofz
 
 from radis.lbl import ladder
-from radis.lbl.broadening import olivero_1977, whiting1968
+from radis.lbl.broadening import olivero_1977
 from radis.lbl.ladder import sum_lines
+
+
+def voigt(x, gamma_L, gamma_G):
+    """Exact Voigt line shape, with half widths. Its area is 1
+
+    Written by AI [Claude Opus 5.6]
+    """
+    return voigt_profile(x, gamma_G / np.sqrt(2 * np.log(2)), gamma_L)
 
 
 def end(x, trunc):
@@ -30,12 +39,11 @@ def direct_sum(position, intensity, gamma_L, gamma_G, start, h, S, trunc):
     n = int(round(trunc / h))
     ref, full = np.zeros(S), np.zeros(S)
     for p, s, l, g in zip(position, intensity, gamma_L, gamma_G):
-        width = olivero_1977(2 * g, 2 * l)
-        half = whiting1968(np.arange(n + 1) * h, 2 * l, width)
+        half = voigt(np.arange(n + 1) * h, l, g)
         area = h * (2 * half.sum() - half[0] - half[-1])
         x = np.abs(w - p)
         i = np.flatnonzero(x <= trunc)
-        k = s / area * whiting1968(x[i], 2 * l, width)
+        k = s / area * voigt(x[i], l, g)
         full[i] += k
         ref[i] += k * end(x[i], trunc)
     return ref, full
@@ -119,16 +127,13 @@ def test_ladder_many_lines(*args, **kwargs):
     a = lines(100000, start, start + 10, (0.03, 0.12), (0.002, 0.0025))
     k = sum_lines(*a, start, h, S, trunc, threads=1)
     some = slice(0, S, 25)
-    width = olivero_1977(2 * a[3], 2 * a[2])
     x = np.arange(101)[:, None] * h
-    half = np.zeros(len(width))
+    half = np.zeros(len(a[0]))
     for xi in x[:, 0]:
-        half += whiting1968(np.full(len(width), xi), 2 * a[2], width) * (
-            1 if 0 < xi < trunc - h / 2 else 0.5
-        )
+        half += voigt(xi, a[2], a[3]) * (1 if 0 < xi < trunc - h / 2 else 0.5)
     for i in np.arange(S)[some]:
         d = np.abs(start + i * h - a[0])
-        y = a[1] / (2 * h * half) * whiting1968(d, 2 * a[2], width)
+        y = a[1] / (2 * h * half) * voigt(d, a[2], a[3])
         assert abs(k[i] - (y * end(d, trunc)).sum()) < 1e-3 * y[d <= trunc].sum()
     assert np.allclose(k, sum_lines(*a, start, h, S, trunc, threads=4), 1e-5, 0)
     order = np.argsort(a[0])
@@ -183,33 +188,28 @@ def test_ladder_inputs(*args, **kwargs):
 
 @pytest.mark.fast
 def test_ladder_line_shape(*args, **kwargs):
-    """Same line shape and widths as the other methods of RADIS, and exact area (step 4)
+    """Same line shape as the exact Voigt of SciPy, and exact area (step 4)
 
     Written by AI [Claude Opus 5.6]
     """
     from scipy.integrate import quad
 
-    x = np.linspace(-39, 0, 1000, dtype=np.float32)
-    assert np.allclose([ladder._exp(i) for i in x], np.exp(x), rtol=5e-5)
     trunc = 5.0
-    for l, g in [(0.07, 0.002), (0.002, 0.07), (0.05, 0.05), (1e-6, 0.01)]:
-        width, ratio_L, area = ladder._widths(l, g, trunc)
-        assert np.isclose(width, olivero_1977(2 * g, 2 * l), rtol=1e-12)
-        x = np.linspace(0, 20, 500)
-        ref = whiting1968(x * width, 2 * l, width)
-        par = np.float32([ratio_L, 0.016 * (1 - ratio_L) * ratio_L, 1 - ratio_L])
-        shape = [ladder._whiting(np.float32(i), *par) for i in x]
-        assert np.allclose(shape, ref, rtol=5e-5, atol=1e-9)
-        wing = [ladder._whiting_wing(np.float32(i), *par[:2]) for i in x[x > 4]]
-        # the exponentials that are left out are below 1e-7 of the line center (1)
-        assert np.allclose(wing, ref[x > 4], rtol=5e-5, atol=1e-7)
-        points = width * np.array([1, 5, 20])
-        half = quad(whiting1968, 0, trunc, (2 * l, width), points=points, limit=200)[0]
-        assert np.isclose(area, 2 * half, rtol=1e-5)
-        for n in (0.1, 1, 3, 6.9, 7.1):  # lines cut n widths away from their center
-            half = quad(whiting1968, 0, n * width, (2 * l, width))[0]
-            area = ladder._widths(l, g, n * width)[2]
-            assert np.isclose(area, 2 * half, rtol=2e-5)
+    for l, g in [(0.07, 0.002), (0.002, 0.07), (0.05, 0.05), (1e-4, 0.01)]:
+        i_width, y, area = ladder._widths(l, g, trunc)
+        x = np.concatenate([np.linspace(0, 12, 500), [100, 1e4, 1e6]])
+        ref = wofz(x + 1j * y).real
+        shape = [ladder._voigt(i, y, ladder.SERIES64) for i in x]
+        assert np.allclose(shape, ref, rtol=5e-4, atol=0)
+        shape = [
+            ladder._voigt(np.float32(i), np.float32(y), ladder.SERIES32) for i in x
+        ]
+        assert np.allclose(shape, ref, rtol=1e-3, atol=0)
+        for t in [trunc] + [n * (l + g) for n in (0.1, 1, 3, 13.9, 14.1, 50)]:
+            points = [p for p in (0.5 * g, g, 3 * g, 6 * g, 5 * l) if p < t]
+            half = quad(voigt, 0, t, (l, g), points=points, limit=500)[0]
+            area = ladder._widths(l, g, t)[2]
+            assert np.isclose(area, 2 * half * np.sqrt(np.pi) / i_width, rtol=5e-5)
 
 
 @pytest.mark.fast
@@ -411,7 +411,8 @@ def test_ladder_spectrum(*args, **kwargs):
         res[opt] += [bands[k].get("abscoeff")[1] for k in sorted(bands)]
     assert len(res[None]) == len(res["ladder"]) > 4  # several bands
     for a, b in zip(res[None], res["ladder"]):
-        assert np.abs(a - b).max() < 1e-3 * a.max()
+        # the reference splits each line between two grid points
+        assert np.abs(a - b).max() < 2e-3 * a.max()
     # no truncation: lines are not cut in the spectral range
     k = []
     for opt in (None, "ladder"):
@@ -420,6 +421,290 @@ def test_ladder_spectrum(*args, **kwargs):
         k.append(sf.eq_spectrum(700).get("abscoeff")[1])
     assert np.allclose(k[0], k[1], rtol=0.01, atol=1e-3 * k[0].max())
     assert np.allclose(k[0][[0, -1]], k[1][[0, -1]], rtol=0.01)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    "xi, h, trunc, gamma_L",
+    [(2.16, 0.02, 250, 0.05), (2.54, 0.05, 50, 0.3), (2.85, 0.1, 250, 1.2)],
+)
+def test_ladder_chi_factor(xi, h, trunc, gamma_L, *args, **kwargs):
+    """CO2 at high pressure: same result as a direct sum, line by line and with kernels
+
+    Written by AI [Claude Opus 5.6]
+    """
+    start, S = 2000.0, int(400 / h) + 1
+    a = lines(60, start, start + 400, (gamma_L, 3 * gamma_L), (0.002, 0.004))
+    w, ref, full = start + h * np.arange(S), np.zeros(S), np.zeros(S)
+    for p, s, l, g in zip(*a):
+        width = olivero_1977(2 * g, 2 * l)
+        half = voigt(np.arange(int(round(trunc / h)) + 1) * h, l, g)
+        x = np.abs(w - p)
+        y = 2 * x / width
+        k = s / (h * (2 * half.sum() - half[0] - half[-1]))
+        k = k * voigt(x, l, g) * (x <= trunc)
+        k *= xi / 2 * np.sin(np.pi / xi) * (1 + y**2) / (1 + y**xi)
+        full += k
+        ref += k * end(x, trunc)
+    for first in (None, 3, 99):
+        k = sum_lines(*a, start, h, S, trunc, first_shared_grid=first, chi=(xi,))
+        assert error(k, (ref, full)) < 1e-3, f"first shared grid: {first}"
+
+
+@pytest.mark.fast
+def test_ladder_chi_correction_spectrum(*args, **kwargs):
+    """The chi factor gives the same CO2 spectrum with the ladder and with the LDM
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis import SpectrumFactory
+    from radis.misc.utils import Default
+    from radis.test.utils import setup_test_line_databases
+
+    setup_test_line_databases()
+
+    def spectrum(**options):
+        p = dict(
+            wavenum_min=2380,
+            wavenum_max=2400,
+            molecule="CO2",
+            isotope="1",
+            wstep=0.01,
+            truncation=50,
+            pressure=20,
+            verbose=False,
+            warnings="ignore",
+        )
+        sf = SpectrumFactory(**{**p, **options})
+        sf.load_databank("HITRAN-CO2-TEST")
+        return sf.eq_spectrum(500).get("abscoeff")[1]
+
+    ladder = dict(optimization="ladder")
+    chi = {"chi": "westlye2022"}
+    on, off = spectrum(lineshape=chi, **ladder), spectrum(**ladder)
+    ldm = spectrum(lineshape=chi, optimization="LDM-linear")
+    # the LDM itself is 1 to 2 % away from a direct sum here, see test_ladder_chi_factor
+    assert np.abs(on / ldm - 1).max() < 0.02
+    assert np.abs(on / off - 1).max() > 0.05  # the correction does something
+    # default with a chi factor: lines are not cut (ladder), or cut after the full range (LDM)
+    p = dict(lineshape=chi, truncation=Default(50))
+    on, ldm = spectrum(**p, **ladder), spectrum(**p, optimization="LDM-linear")
+    assert np.abs(on / ldm - 1).max() < 0.02
+    assert np.array_equal(spectrum(lineshape={"chi": 2}, **ladder), off)
+    # modes without the correction: error, instead of a wrong spectrum
+    for options in (
+        dict(optimization=None),
+        dict(optimization="LDM-linear", broadening_method="fft", truncation=None),
+    ):
+        with pytest.raises(NotImplementedError, match="chi"):
+            spectrum(lineshape=chi, **options)
+
+
+@pytest.mark.fast
+def test_chi_far_wings(*args, **kwargs):
+    """Values computed by hand from the equations of the 3 papers
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis.lbl.broadening import chi_far_wings, get_chi_far_wings
+
+    # one distance in each part of the function, away from the changes of slope
+    d = np.array([0, 2, -20, 100, 200])
+    k = [0, 0, 17 * 0.042033, 27 * 0.042033 + 70 * 0.033339]
+    k += [27 * 0.042033 + 90 * 0.033339 + 80 * 0.0232]
+    chi = chi_far_wings(d, get_chi_far_wings("perrin1989", 300, "CO2"))
+    assert np.allclose(chi, np.exp(-np.array(k)), rtol=2e-4)
+    d = np.array([0, 2, 6, 40, 100])
+    k = [0, 0, 3 * 0.38107, 7 * 0.38107 + 30 * 0.011177]
+    k += [7 * 0.38107 + 60 * 0.011177 + 30 * 0.02]
+    chi = chi_far_wings(d, get_chi_far_wings("perrin1989", 600, "N2"))
+    assert np.allclose(chi, np.exp(-np.array(k)), rtol=2e-4)
+    # CH4 in H2: no change with temperature. Numbers of the paper are rounded
+    d = np.array([0, 20, -40, 50, 100, 400])
+    ref = [1, 1, 8.72 * np.exp(-40 / 12), 8.72 * np.exp(-50 / 12)]
+    ref += [0.0684 * np.exp(-100 / 393), 0.0684 * np.exp(-400 / 393)]
+    for T in (100, 300):
+        chi = chi_far_wings(d, get_chi_far_wings("hartmann2002", T, "H2"))
+        assert np.allclose(chi, ref, rtol=2e-3)
+    # CH4 in CO2: beta = 0.0080144 at 200 K, 0.0032333 at 400 K
+    d = np.array([0, 10, 40, 100, 400])
+    for T, beta in ((200, 0.0080144), (400, 0.0032333)):
+        k = [0, 0, 0.9375, 1.6875 + 40 * beta, 1.6875 + 340 * beta]
+        chi = chi_far_wings(d, get_chi_far_wings("tran2022", T, "CO2"))
+        assert np.allclose(chi, np.exp(-np.array(k)), rtol=2e-4)
+    with pytest.raises(ValueError, match="700 K"):
+        get_chi_far_wings("tran2022", 700, "CO2")
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    "name, partner, Tgas",
+    [
+        ("perrin1989", "CO2", 300),
+        ("perrin1989", "N2", 300),
+        ("perrin1989", "N2", 800),
+        ("hartmann2002", "H2", 200),
+        ("tran2022", "CO2", 300),
+    ],
+)
+def test_ladder_chi_far_wings(name, partner, Tgas, *args, **kwargs):
+    """Chi factor that depends on the distance: same result as a direct sum
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis.lbl.broadening import chi_far_wings, get_chi_far_wings
+
+    chi = get_chi_far_wings(name, Tgas, partner)
+    start, h, S, trunc = 2000.0, 0.02, 20001, 500
+    a = lines(60, start, start + 400, (0.05, 0.15), (0.002, 0.004))
+    w, ref = start + h * np.arange(S), np.zeros(S)
+    for p, s, l, g in zip(*a):
+        x = np.abs(w - p)
+        k = direct_sum([p], [s], [l], [g], start, h, S, trunc)[0]
+        ref += k * chi_far_wings(x, chi)
+    for first in (None, 0, 3, 99):
+        k = sum_lines(*a, start, h, S, trunc, first_shared_grid=first, chi=chi)
+        assert np.abs(k / ref - 1).max() < 4e-3, f"first shared grid: {first}"
+    # very wide range: the chi factor is too small for numbers of 32 bits
+    for first in (None, 0, 99):
+        k = sum_lines(*a, start, 0.05, 160001, first_shared_grid=first, chi=chi)
+        assert np.isfinite(k).all() and (k > -1e-9 * k.max()).all()
+
+
+@pytest.mark.fast
+def test_perrin1989_spectrum(*args, **kwargs):
+    """``lineshape={"chi": "perrin1989"}`` gives equation (4) of Perrin & Hartmann 1989
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis import SpectrumFactory
+    from radis.lbl.broadening import chi_far_wings, get_chi_far_wings
+    from radis.test.utils import setup_test_line_databases
+
+    setup_test_line_databases()
+    T, P = 500, 1.01325
+
+    def factory(**options):
+        p = dict(
+            wavenum_min=2300,
+            wavenum_max=2500,
+            molecule="CO2",
+            isotope="1",
+            wstep=0.01,
+            pressure=P,
+            mole_fraction=0.2,
+            lineshape={"chi": "perrin1989"},
+            cutoff=0,
+            verbose=False,
+            warnings="ignore",
+        )
+        sf = SpectrumFactory(**{**p, **options})
+        sf.load_databank("HITRAN-CO2-TEST")
+        return sf
+
+    for x in (0.2, 1.0):
+        sf = factory(mole_fraction=x)
+        s = sf.eq_spectrum(T)
+        w, k = s.get("abscoeff", wunit="cm-1")
+        assert "10.1016/0022-4073(89)90077-0" in s.references
+        # direct sum far from the lines. Widths are calculated here from the database
+        far = np.arange(0, len(w), 97)
+        df, w, k = sf.df1, w[far], k[far]
+        ref = 0
+        for v, S, air, own, n in zip(
+            df["shiftwav"], df["S"], df["airbrd"], df["selbrd"], df["Tdpair"]
+        ):
+            g_CO2, g_N2 = np.array([x * own, (1 - x) * air]) * (296 / T) ** n
+            d = np.abs(w - v)
+            wing = g_CO2 * chi_far_wings(d, get_chi_far_wings("perrin1989", T, "CO2"))
+            wing += g_N2 * chi_far_wings(d, get_chi_far_wings("perrin1989", T, "N2"))
+            ref += w / v * S * wing / np.pi / (d**2 + (g_CO2 + g_N2) ** 2)
+        ref *= x * P * 1e5 / (1.380649e-23 * T) * 1e-6  # molecules / cm3
+        wings = w > df["shiftwav"].max() + 2
+        assert wings.sum() > 10
+        assert np.allclose(k[wings], ref[wings], rtol=0.01)
+
+    # same result with the LDM (sharp cut at the end of the range, lines on 2 grid points)
+    k = factory().eq_spectrum(T).get("abscoeff")[1]
+    ldm = factory(optimization="LDM-linear").eq_spectrum(T).get("abscoeff")[1]
+    assert np.abs(k / ldm - 1)[len(k) // 2 :].max() < 0.03
+
+    # cases that are not in the paper: error, instead of a wrong spectrum
+    for options in (dict(optimization=None, truncation=50), dict(diluent="He")):
+        with pytest.raises((NotImplementedError, ValueError)):
+            factory(**options).eq_spectrum(T)
+    with pytest.raises(NotImplementedError, match="lbfunc"):
+        factory(
+            lbfunc=lambda df, **kwargs: (0 * df["airbrd"] + 0.05, None)
+        ).eq_spectrum(T)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    "name, diluent, T", [("hartmann2002", "H2", 150), ("tran2022", "CO2", 300)]
+)
+def test_CH4_far_wings_spectrum(name, diluent, T, tmp_path, *args, **kwargs):
+    """Chi factors of CH4 give equations (1) of Hartmann 2002, and (4) of Tran 2022
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis import SpectrumFactory
+    from radis.lbl.broadening import chi_far_wings, get_chi_far_wings
+
+    # 2 lines in the format of HITRAN
+    file = tmp_path / "06_test.par"
+    line = " 61%12.6f 1.000E-19 1.000E+01.06000.080  100.00000.700.000000"
+    line += "    0 0 1 0 1F2    0 0 0 0 1A1    3F1  1         2F2  1     "
+    line += "444444 0 0 0 0 0 0    21.0   15.0"
+    file.write_text("\n".join(line % v for v in (3000, 3010)) + "\n")
+    x, P = 0.02, 10
+
+    def spectrum(diluent=diluent, name=name, optimization="ladder"):
+        sf = SpectrumFactory(
+            wavenum_min=2700,
+            wavenum_max=3400,
+            molecule="CH4",
+            isotope="1",
+            wstep=0.02,
+            pressure=P,
+            mole_fraction=x,
+            diluent=diluent,
+            lineshape={"chi": name},
+            optimization=optimization,
+            cutoff=0,
+            verbose=False,
+            warnings="ignore",
+        )
+        sf.load_databank(path=str(file), format="hitran", parfunc=None)
+        gas = diluent.lower()
+        sf.df0["gamma_" + gas] = 1.3 * sf.df0["airbrd"]
+        sf.df0["n_" + gas] = sf.df0["Tdpair"]
+        return sf, sf.eq_spectrum(T)
+
+    sf, s = spectrum()
+    w, k = s.get("abscoeff", wunit="cm-1")
+    w, k = w[::50], k[::50]
+    c2, ref = 1.4387769, 0  # hc / k (cm.K)
+    for v, S in zip(sf.df1["shiftwav"], sf.df1["S"]):
+        g = P / 1.01325 * (296 / T) ** 0.7 * (x * 0.08 + (1 - x) * 0.06 * 1.3)
+        chi = chi_far_wings(w - v, get_chi_far_wings(name, T, diluent))
+        chi *= w / v * (1 - np.exp(-c2 * w / T)) / (1 - np.exp(-c2 * v / T))
+        if name == "tran2022":
+            chi *= np.exp(c2 * (w - v) / (2 * T))
+        ref += S * chi * g / np.pi / ((w - v) ** 2 + g**2)
+    ref *= x * P * 1e5 / (1.380649e-23 * T) * 1e-6  # molecules / cm3
+    assert np.allclose(k, ref, rtol=5e-3)
+    # same result with the LDM
+    ldm = spectrum(optimization="LDM-linear")[1].get("abscoeff", wunit="cm-1")[1]
+    assert np.allclose(ldm[::50], ref, rtol=0.03)
+
+    for options in (dict(diluent="N2"), dict(name="perrin1989")):
+        with pytest.raises(NotImplementedError, match="only exists for"):
+            spectrum(**options)
+    with pytest.raises(NotImplementedError, match="only exists for CH4"):
+        SpectrumFactory(
+            2000, 2100, molecule="C2H2", lineshape={"chi": name}, verbose=False
+        )._get_chi()
 
 
 @pytest.mark.fast
@@ -440,7 +725,7 @@ def test_optimization_default_and_old_names(*args, **kwargs):
             sf = SpectrumFactory(broadening_method=method, **p)
             assert sf.params.optimization == "LDM-linear"
     # the user asks for something that does not work
-    with pytest.raises(NotImplementedError, match="voigt_poly"):
+    with pytest.raises(NotImplementedError, match="voigt_schreier2019"):
         SpectrumFactory(optimization="ladder", broadening_method="fft", **p)
     # broadening method changed later
     sf = SpectrumFactory(**p)

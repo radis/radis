@@ -179,7 +179,7 @@ class LadderGPU(GPUApplication):
         center_grid, windows = ladder.choose_grids(h, S, trunc, L, G)
         if center_grid > 0:
             raise ValueError("The step is too small for these widths")
-        if trunc < 7 * ladder.olivero_1977(2 * G[1], 2 * L[1]):
+        if trunc < 14 * (L[1] + G[1]):  # see _widths
             raise ValueError("The truncation is too small for these widths")
         kernels = ladder.shared_kernels(h, S, trunc, 0, len(windows) - 1, L, G)
         if kernels["error"] >= ladder.TOL:

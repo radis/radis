@@ -13,6 +13,8 @@ We're looking at CO(0->1) line 'R1' at 2150.86 cm-1
 from os.path import dirname, join
 
 import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
 import pytest
 from numpy import isclose
 
@@ -118,6 +120,120 @@ def test_broadening_vs_hapi(rtol=1e-2, verbose=True, plot=False, *args, **kwargs
 
 
 @pytest.mark.fast
+def test_voigt_schreier2019(*args, **kwargs):
+    """Compare the Voigt function with SciPy, and check the lineshape
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from scipy.special import voigt_profile, wofz
+
+    from radis.lbl.broadening import voigt_lineshape_schreier2019, voigt_schreier2019
+
+    x = np.concatenate([np.linspace(-20, 20, 4001), np.geomspace(20, 5000, 500)])
+    for ratio in [1e-4, 1e-2, 1, 100]:
+        y = ratio * np.sqrt(np.log(2))  # ratio: Lorentzian / Gaussian width
+        exact = wofz(x + 1j * y).real
+        assert np.allclose(voigt_schreier2019(x, y), exact, rtol=1e-4, atol=0)
+
+    w = np.linspace(-1, 1, 20001)[:, None]  # 2 lines
+    lorentz, gauss = np.array([[1e-4, 0.01]]), np.array([[0.01, 0.005]])
+    lineshape = voigt_lineshape_schreier2019(w, lorentz, gauss)
+    exact = voigt_profile(w, gauss / np.sqrt(2 * np.log(2)), lorentz)
+    area = 1 - 2 * lorentz / np.pi  # without the wings outside of the grid
+    assert np.allclose(lineshape, exact / area, rtol=2e-4, atol=0)
+
+
+@pytest.mark.fast
+def test_whiting1968(*args, **kwargs):
+    """Compare whiting1968 with the same formula written with NumPy
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis.lbl.broadening import whiting1968
+
+    x = np.linspace(0, 20, 500)  # distance to the line center / Voigt width
+    for r in (0, 0.05, 0.5, 1):  # Lorentz / Voigt width
+        ref = (1 - r) * np.exp(-2.772 * x**2) + r / (1 + 4 * x**2)
+        ref += 0.016 * (1 - r) * r * (np.exp(-0.4 * x**2.25) - 10 / (10 + x**2.25))
+        result = whiting1968(-0.1 * x, 0.1 * r, 0.1)
+        assert np.allclose(result, ref, rtol=5e-5, atol=1e-17)
+
+
+@pytest.mark.fast
+def test_old_broadening_method_name(tmp_path, *args, **kwargs):
+    """The old name "voigt_poly" is replaced, in a new calculation and in a saved file
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis import load_spec
+    from radis.test.utils import getTestFile
+
+    p = dict(wavenum_min=2000, wavenum_max=2100, molecule="CO", verbose=False)
+    assert SpectrumFactory(**p).params.broadening_method == "voigt_schreier2019"
+    with pytest.warns(FutureWarning, match="voigt_whiting1968") as record:
+        sf = SpectrumFactory(broadening_method="voigt_poly", **p)
+    assert record[0].filename == __file__  # the warning shows the line of the user
+    assert sf.params.broadening_method == "voigt_whiting1968"
+    with pytest.raises(NotImplementedError), pytest.warns(FutureWarning):
+        SpectrumFactory(broadening_method="voigt_poly", truncation=None, **p)
+
+    s = load_spec(getTestFile("CO_Tgas1500K_mole_fraction0.01.spec"), binary=True)
+    s.conditions["broadening_method"] = "voigt_poly"
+    file = s.store(str(tmp_path / "old.spec"), compress=False)
+    assert load_spec(file).conditions["broadening_method"] == "voigt_whiting1968"
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("optimization", [None, "LDM-linear", "ladder"])
+def test_voigt_low_pressure(optimization, *args, **kwargs):
+    """Hot gas at low pressure: compare with a sum of SciPy Voigt profiles, between lines
+
+    The default method is right, and the approximation of Whiting is too high there.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from scipy.constants import k
+    from scipy.special import voigt_profile
+
+    setup_test_line_databases()
+    T, p, error = 1000, 0.01, {}  # K, bar
+    for method in ["voigt_schreier2019", "voigt_whiting1968"]:
+        sf = SpectrumFactory(
+            2150,
+            2180,
+            wstep=0.001,
+            pressure=p,
+            mole_fraction=1,
+            truncation=30,
+            cutoff=0,
+            isotope="1",
+            # the ladder does not work with Whiting
+            optimization=(
+                "LDM-linear"
+                if (optimization, method) == ("ladder", "voigt_whiting1968")
+                else optimization
+            ),
+            verbose=False,
+            warnings="ignore",
+            **({} if method == "voigt_schreier2019" else {"broadening_method": method}),
+        )
+        sf.load_databank("HITRAN-CO-TEST")
+        w, abscoeff = sf.eq_spectrum(Tgas=T).get("abscoeff", wunit="cm-1")
+        lines = sf.df1
+        exact = np.zeros(len(w))
+        for w0, S, gamma_L, gamma_G in zip(
+            lines.shiftwav, lines.S, lines.hwhm_lorentz, lines.hwhm_gauss
+        ):
+            sigma = gamma_G / np.sqrt(2 * np.log(2))
+            exact += S * voigt_profile(w - w0, sigma, gamma_L)
+        exact *= p * 1e5 / (k * T) * 1e-6  # molecules / cm3
+        wings = exact < 1e-3 * exact.max()
+        error[method] = np.median(np.abs(abscoeff / exact - 1)[wings])
+    assert error["voigt_schreier2019"] < 0.01
+    assert error["voigt_whiting1968"] > 0.1
+
+
+@pytest.mark.fast
 def test_broadening_methods_different_conditions(
     verbose=True, plot=False, *args, **kwargs
 ):
@@ -178,7 +294,9 @@ def test_broadening_methods_different_conditions(
         assert isclose(sf.df0.wav, 2150.856008)
 
         # Calculate spectra (different broadening methods)
-        sf.params.broadening_method = "voigt_poly"
+        sf.params.broadening_method = "voigt_whiting1968"
+        s_whiting = sf.eq_spectrum(Tgas=T, name="whiting")
+        sf.params.broadening_method = "voigt_schreier2019"
         s_voigt = sf.eq_spectrum(Tgas=T, name="direct")
 
         # assert broadening FWHM are correct
@@ -212,6 +330,7 @@ def test_broadening_methods_different_conditions(
 
         # assert all broadening methods match
         assert res < 2e-4
+        assert get_residual(s_whiting, s_convolve, "abscoeff") < 2e-4
 
 
 @pytest.mark.fast
@@ -261,7 +380,7 @@ def test_broadening_methods_different_wstep(verbose=True, plot=False, *args, **k
         )  # 0.2)
         sf.load_databank("HITRAN-CO-TEST")
         #    s = pl.non_eq_spectrum(Tvib=T, Trot=T, Ttrans=T)
-        sf.params.broadening_method = "voigt_poly"
+        sf.params.broadening_method = "voigt_whiting1968"
         s_voigt = sf.eq_spectrum(Tgas=T, name="direct")
 
         sf.params.broadening_method = "convolve"
@@ -341,7 +460,7 @@ def test_broadening_LDM(verbose=True, plot=False, *args, **kwargs):
     s_ldm = sf.eq_spectrum(Tgas=T)
     s_ldm.name = f"LDM ({s_ldm.conditions['calculation_time']:.2f}s)"
     # LDM Voigt with Whiting approximation:
-    sf.params.broadening_method = "voigt_poly"
+    sf.params.broadening_method = "voigt_whiting1968"
     s_ldm_voigt = sf.eq_spectrum(Tgas=T)
     s_ldm_voigt.name = (
         f"LDM Whiting ({s_ldm_voigt.conditions['calculation_time']:.2f}s)"
@@ -362,6 +481,52 @@ def test_broadening_LDM(verbose=True, plot=False, *args, **kwargs):
 
     assert res < 1.2e-5
     assert res_voigt < 1e-5
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    "broadening_method", ["voigt_schreier2019", "voigt_whiting1968", "convolve"]
+)
+@pytest.mark.parametrize("molecule", ["CO", "CO2"])
+@pytest.mark.parametrize("chi", ["westlye2022", 3.0])
+def test_chi_only_for_co2(broadening_method, molecule, chi):
+    """The chi factor lowers the wings of CO2, and is refused for other molecules."""
+    sf = SpectrumFactory(
+        wavenum_min=2300,
+        wavenum_max=2301,
+        species=molecule,
+        pressure=10,
+        broadening_method=broadening_method,
+        verbose=False,
+    )
+    sf.input.Tgas = 1000
+    sf.dataframe_type = "pandas"
+    sf.wbroad_centered = np.linspace(-5, 5, 1001)
+    df = pd.DataFrame({"hwhm_lorentz": [0.1], "hwhm_gauss": [0.01]})
+    sf._reset_profiler(0)
+    sf.profiler.start("spectrum_calculation", 1)
+    sf.profiler.start("spectrum_calc_before_obj", 2)
+
+    uncorrected, *_ = sf._calc_lineshape_LDM(df)
+    sf.params.chi = chi
+    if molecule != "CO2":
+        with pytest.raises(NotImplementedError, match="only exists for CO2"):
+            sf._calc_lineshape_LDM(df)
+        return
+    corrected, *_ = sf._calc_lineshape_LDM(df)
+
+    for l, profiles in uncorrected.items():
+        for m, profile in profiles.items():
+            assert corrected[l][m][0] < profile[0]
+            assert corrected[l][m][-1] < profile[-1]
+
+    if chi == "westlye2022":
+        # The automatic exponent must be recalculated if conditions change.
+        sf.input.pressure = 0.5
+        low_pressure, *_ = sf._calc_lineshape_LDM(df)
+        for l, profiles in uncorrected.items():
+            for m, profile in profiles.items():
+                np.testing.assert_allclose(low_pressure[l][m], profile)
 
 
 @pytest.mark.fast
@@ -501,6 +666,88 @@ def test_broadening_LDM_noneq(verbose=True, plot=False, *args, **kwargs):
     assert res <= 1e-4
 
 
+@pytest.mark.fast
+def test_lineshape(*args, **kwargs):
+    """``lineshape`` gives the same spectra as ``truncation`` and ``broadening_method``,
+    and refuses wrong inputs
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis import calc_spectrum
+
+    setup_test_line_databases()
+
+    def spectrum(molecule="CO", **options):
+        databank = {"CO": "HITRAN-CO-TEST", "CO2": "HITRAN-CO2-TEST"}
+        return calc_spectrum(
+            2250,
+            2400,
+            molecule=molecule,
+            Tgas=700,
+            pressure=20,
+            mole_fraction=0.1,
+            databank={mol: databank[mol] for mol in np.atleast_1d(molecule)},
+            verbose=False,
+            warnings="ignore",
+            **options,
+        )
+
+    def same(s1, s2):
+        k1, k2 = s1.get("abscoeff")[1], s2.get("abscoeff")[1]
+        return np.array_equal(k1, k2, equal_nan=True)
+
+    default, cut = spectrum(), spectrum(truncation=10)
+    assert default.conditions["truncation"] == 50
+    assert not same(default, cut)
+    new, old = "voigt_schreier2019", "voigt_whiting1968"
+    for lineshape in (new, {}, {"profile": new}, {"CO": new}):
+        assert same(spectrum(lineshape=lineshape), default)
+    whiting = spectrum(broadening_method=old)
+    assert not same(whiting, default)
+    for lineshape in (old, {"profile": old}, {"CO": old}):
+        assert same(spectrum(lineshape=lineshape), whiting)
+    assert spectrum(lineshape=old).conditions["broadening_method"] == old
+    with pytest.raises(ValueError, match="Two different values"):
+        spectrum(lineshape=old, broadening_method=new)
+    for lineshape in ({"truncation": 10}, {"CO": {"truncation": 10}}):
+        assert same(spectrum(lineshape=lineshape), cut)
+    assert same(spectrum(lineshape={"truncation": 10}, truncation=10), cut)
+    s = spectrum(lineshape={"truncation": None})
+    assert s.conditions["truncation"] is None
+
+    # one shape per molecule: the default is used for the one that is not given
+    s = spectrum(["CO", "CO2"], lineshape={"CO": {"truncation": 10}})
+    assert not same(s, spectrum(["CO", "CO2"]))
+    assert not same(s, spectrum(["CO", "CO2"], truncation=10))
+
+    # chi factor: only for CO2, and lines are not cut unless the user asks for it
+    chi = {"chi": "westlye2022"}
+    for options, truncation in (
+        (dict(lineshape=chi), None),
+        (dict(lineshape=chi, truncation=20), 20),
+        (dict(lineshape={**chi, "truncation": 20}), 20),
+        (dict(lineshape=chi, optimization="LDM-linear", neighbour_lines=5), 160),
+    ):
+        s = spectrum("CO2", **options)
+        assert s.conditions["truncation"] == truncation
+        assert s.conditions["chi"] == "westlye2022"
+    spectrum(["CO", "CO2"], lineshape={"CO2": chi})
+    with pytest.raises(NotImplementedError, match="only exists for CO2"):
+        spectrum(["CO", "CO2"], lineshape=chi)
+
+    for lineshape, error in (
+        ({"chi": "other"}, NotImplementedError),
+        ({"chi": 1}, NotImplementedError),
+        ("ht", NotImplementedError),
+        ({"profile": "ht"}, NotImplementedError),
+        ({"trunc": 10}, ValueError),
+        ({"truncation": 0}, ValueError),
+        ({"truncation": 10}, ValueError),  # not the same as truncation=20
+    ):
+        with pytest.raises(error):
+            spectrum(lineshape=lineshape, truncation=20)
+
+
 def test_truncations_and_neighbour_lines(*args, **kwargs):
     """Test new truncations introduced in https://github.com/radis/radis/issues/340
 
@@ -613,11 +860,11 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
         calc_spectrum(
             **conditions,
             optimization="LDM-linear",
-            broadening_method="voigt_poly",
+            broadening_method="voigt_whiting1968",
             truncation=None,  # truncation is None
         )
     assert (
-        "Currently `broadening_method='voigt_poly'` doesn't support computation of lineshape on the full spectral range, use `broadening_method='fft'` instead or use a truncation value > 0"
+        "Currently `broadening_method='voigt_whiting1968'` doesn't support computation of lineshape on the full spectral range, use `broadening_method='fft'` instead or use a truncation value > 0"
         in str(err.value)
     )
 
@@ -650,7 +897,7 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
     s_dit_voigt_trunc10 = calc_spectrum(
         **conditions,
         optimization="LDM-linear",
-        broadening_method="voigt_poly",  # = "fft"
+        broadening_method="voigt_whiting1968",  # = "fft"
         truncation=10,  # truncation != 0
         neighbour_lines=0,
     )
@@ -663,7 +910,7 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
     s_lbl_voigt_trunc10 = calc_spectrum(
         **conditions,
         optimization=None,
-        broadening_method="voigt_poly",
+        broadening_method="voigt_whiting1968",
         wstep=0.31,  # floating point division can create issues. We test here.
         truncation=300,
         neighbour_lines=15,
@@ -1118,6 +1365,7 @@ def _run_testcases(plot=False, verbose=True, *args, **kwargs):
     test_broadening_LDM(plot=plot, verbose=verbose, *args, **kwargs)
     test_broadening_LDM_FT(plot=plot, verbose=3, *args, **kwargs)
     test_broadening_LDM_noneq(plot=plot, verbose=verbose, *args, **kwargs)
+    test_lineshape(*args, **kwargs)
     test_truncations_and_neighbour_lines(*args, **kwargs)
     test_broadening_chunksize_eq(plot=plot, verbose=verbose, *args, **kwargs)
 

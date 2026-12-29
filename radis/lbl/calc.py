@@ -57,7 +57,7 @@ def calc_spectrum(
     parsum_mode="full summation",
     optimization=Default("ladder"),
     chunksize=None,
-    broadening_method="voigt_poly",
+    broadening_method=Default("voigt_schreier2019"),
     overpopulation=None,
     name=None,
     save_to="",
@@ -66,6 +66,7 @@ def calc_spectrum(
     export_lines=False,
     verbose=True,
     return_factory=False,
+    lineshape=None,
     **kwargs,
 ) -> Spectrum:
     r"""Calculate a :py:class:`~radis.spectrum.spectrum.Spectrum`.
@@ -242,6 +243,34 @@ def calc_spectrum(
                 typically scale as :math:`~truncation ^2` ). The default ``50`` was
                 chosen to maintain a good accuracy, and still exhibit the sub-Lorentzian
                 behavior of most lines far (few hundreds :math:`cm^{-1}`) from the line center.
+    lineshape: str or dict
+        Shape of the lines. A name such as ``"voigt_schreier2019"``, or a dictionary with some of these details:
+
+        - ``"profile"``: ``"voigt_schreier2019"`` (default) or ``"voigt_whiting1968"``.
+          Same as the ``broadening_method`` parameter below, which still works. Give only one of them.
+        - ``"truncation"``: distance (:math:`cm^{-1}`) at which lines are cut, or ``None`` not to cut them.
+          Same as the ``truncation`` parameter above, which still works. Give only one of them.
+          Default: ``50``, or no cut with a ``"chi"`` factor.
+        - ``"chi"``: correction of the far wings, multiplied to the profile. ``None`` (default), or
+          ``"westlye2022"`` for CO2 at high pressure (see :py:func:`~radis.lbl.broadening.get_xiFactor`; fitted
+          on the 4.3 µm band and applied to all bands). It does nothing at 1 bar or less: lines are then
+          normal Voigt lines, not cut unless ``"truncation"`` is given. A number sets the exponent of the
+          wings: ``2`` for normal lines, more for lower wings. Not available with ``optimization=None``, ``broadening_method="fft"`` or on GPU.
+          Far wings at any pressure, which matter at 1 bar for long paths: ``"perrin1989"`` for pure CO2 and
+          CO2 in N2 or air (O2 is treated as N2), ``"hartmann2002"`` for a few % of CH4 in H2, ``"tran2022"``
+          for a few % of CH4 in CO2. Temperatures and bands of the fits: see
+          :py:func:`~radis.lbl.broadening.chi_far_wings`. They are applied to all bands, are not accurate near
+          line centers at high pressure, and only work at equilibrium.
+
+        Example::
+
+            lineshape={"profile": "voigt_whiting1968", "truncation": 100}
+            lineshape={"chi": "westlye2022"}  # CO2 only
+
+        With several molecules, a dictionary with molecule names as keys sets the shape of each one.
+        Molecules that are not in it use the default::
+
+            lineshape={"CO2": {"chi": "westlye2022"}, "H2O": {"truncation": 25}}
     neighbour_lines: float (:math:`cm^{-1}`)
         The calculated spectral range is increased (by ``neighbour_lines`` cm-1
         on each side) to take into account overlaps from out-of-range lines.
@@ -267,14 +296,14 @@ def calc_spectrum(
         - ``"ladder"`` : line centers are computed on a fine grid and line wings on coarser grids. Lines are computed
           one by one if there are few of them, or with shared kernels if there are many. It is fast in both cases. The
           relative error is usually below 1e-3 (it reached 4e-3 in tests with very different line widths). It requires
-          ``broadening_method="voigt_poly"``. See :py:func:`~radis.lbl.ladder.sum_lines`.
+          ``broadening_method="voigt_schreier2019"``. See :py:func:`~radis.lbl.ladder.sum_lines`.
         - ``"LDM-linear"`` : lines are projected on a database of line shapes (LDM), with weights equal to their
           relative position in the grid. See [Spectral-Synthesis-Algorithm]_
         - ``"LDM-min-RMS"`` : same, with weights optimized by analytical minimization of the RMS-error.
           See [Spectral-Synthesis-Algorithm]_
         - ``None`` : no lineshape interpolation is performed and the lineshape of all lines is calculated.
 
-        Default ``"ladder"`` if ``broadening_method="voigt_poly"`` (the default), and ``"LDM-linear"`` with the other
+        Default ``"ladder"`` if ``broadening_method="voigt_schreier2019"`` (the default), and ``"LDM-linear"`` with the other
         broadening methods. Calculations on GPU always use ``"LDM-linear"``.
 
         .. note::
@@ -473,7 +502,10 @@ def calc_spectrum(
     }
     # Same, but when the values of the arguments themselves are already a dict.
     # (dealt with separately because we cannot use them to guess what are the input molecules)
-    DICT_INPUT_DICT_ARGUMENTS = {"overpopulation": overpopulation}
+    DICT_INPUT_DICT_ARGUMENTS = {
+        "overpopulation": overpopulation,
+        "lineshape": lineshape,
+    }
 
     def _check_molecules_are_consistent(
         molecule_reference_set, reference_name, new_argument, new_argument_name
@@ -536,6 +568,12 @@ def calc_spectrum(
                 # Let's distribute the same value to every molecule:
                 molecule_dict[molecule][argument_name] = argument_dict
                 # If wrong argument, it will be caught in _calc_spectrum() later.
+
+    if isinstance(lineshape, dict) and all_in(lineshape, molecule_reference_set):
+        # keys are molecules: use the default for the missing ones
+        DICT_INPUT_DICT_ARGUMENTS["lineshape"] = {
+            mol: lineshape.get(mol) for mol in molecule_reference_set
+        }
 
     # ... Special case of dictionary arguments. Find out if they were given as default, or per dictionary of molecules:
     is_same_for_all_molecules = dict.fromkeys(DICT_INPUT_DICT_ARGUMENTS)
@@ -814,10 +852,6 @@ def _calc_spectrum_one_molecule(
         # diluent_other_than_air = len(diluent) > 1 or (
         #     len(diluent) == 1 and "air" not in diluent
         # )
-    if diluent_other_than_air and compare(databank, "exomol"):
-        raise NotImplementedError(
-            "Only air broadening is implemented in RADIS with ExoMol. Please reach out on https://github.com/radis/radis/issues"
-        )
 
     # Load databank
     # -------------

@@ -459,8 +459,11 @@ def _gaussian_step(res_G):
     return log_pG
 
 
-OLD_OPTIMIZATION_NAMES = {"simple": "LDM-linear", "min-RMS": "LDM-min-RMS"}
-"""dict: deprecated names of ``optimization``, and their new names"""
+OLD_NAMES = {
+    "broadening_method": {"voigt_poly": "voigt_whiting1968"},
+    "optimization": {"simple": "LDM-linear", "min-RMS": "LDM-min-RMS"},
+}
+"""dict: for some parameters, deprecated names of their values, and the new names"""
 
 
 # class Parameters(object):
@@ -511,20 +514,21 @@ class Parameters(ConditionDict):
         "wstep",
         "diluent",
         "lbfunc",
+        "chi",
     ]
 
     def __setitem__(self, key, value):
-        """Set a parameter. Old names of ``optimization`` are replaced, and the ladder is
-        replaced by the LDM if it does not work with ``broadening_method``
+        """Set a parameter. Old names, in OLD_NAMES, are replaced. The ladder is replaced by
+        the LDM if it does not work with ``broadening_method``
 
         Written by AI [Claude Opus 5.6]
         """
-        # FutureWarning, because Python does not show DeprecationWarning to users
-        if key == "optimization" and value in OLD_OPTIMIZATION_NAMES:
-            new_name = OLD_OPTIMIZATION_NAMES[value]
+        if key in OLD_NAMES and value in OLD_NAMES[key]:
+            new_name = OLD_NAMES[key][value]
+            # FutureWarning, because Python does not show DeprecationWarning to users
             warnings.warn(
-                f"`optimization='{value}'` is deprecated: this name will change to "
-                + f"'{new_name}' in RADIS 1.1. Use `optimization='{new_name}'` instead.",
+                f"`{key}='{value}'` is deprecated: this name will change to "
+                + f"'{new_name}' in RADIS 1.1. Use `{key}='{new_name}'` instead.",
                 FutureWarning,
                 stacklevel=4,
             )
@@ -532,10 +536,10 @@ class Parameters(ConditionDict):
         super().__setitem__(key, value)
         if (
             self.get("optimization") == "ladder"
-            and self["broadening_method"] != "voigt_poly"
+            and self["broadening_method"] != "voigt_schreier2019"
         ):
             warnings.warn(
-                "`optimization='ladder'` only works with `broadening_method='voigt_poly'`. "
+                "`optimization='ladder'` only works with `broadening_method='voigt_schreier2019'`. "
                 + "Using `optimization='LDM-linear'` instead.",
                 stacklevel=3,
             )
@@ -548,7 +552,7 @@ class Parameters(ConditionDict):
         self.truncation = None  #: float: cutoff for half-width lineshape calculation (cm-1). Overwritten by SpectrumFactory
         self.neighbour_lines = None  #: float: extra range (cm-1) on each side of the spectrum to account for neighbouring lines. Overwritten by SpectrumFactory
         self.cutoff = None  #: float: linestrength cutoff (molecule/cm)
-        self.broadening_method = ""  #: str:``"voigt_poly"``, ``"convolve"``, ``"fft"``
+        self.broadening_method = ""  #: str:``"voigt_schreier2019"``, ``"voigt_whiting1968"``, ``"convolve"``, ``"fft"``
         self.optimization = (
             None  #: str: ``"ladder"``, ``"LDM-linear"``, ``"LDM-min-RMS"``, ``None``
         )
@@ -581,6 +585,7 @@ class Parameters(ConditionDict):
         lines because of lineshape broadening. Default ``True``."""
         self.parsum_mode = "full summation"  #: int : "full summation" or "tabulation"  . calculation mode of partition function. See :py:class:`~radis.levels.partfunc.RovibParFuncCalculator`
         self.sparse_ldm = "auto"  #: str: "auto", True, False  . Sparse LDM calculation. See :py:meth:`radis.lbl.broadening.BroadenFactory._apply_lineshape_LDM`
+        self.chi = None  #: str, float or None: correction of the far wings. See ``lineshape`` in :py:class:`~radis.lbl.factory.SpectrumFactory`
 
 
 class MiscParams(ConditionDict):
@@ -710,6 +715,7 @@ class DatabankLoader(object):
         "_broadening_time_ruleofthumb",
         "_databank_args",
         "_databank_kwargs",
+        "_chi_partner",
         "_diluent",
         "_export_continuum",
         "_id",
@@ -1449,6 +1455,7 @@ class DatabankLoader(object):
                     return_partition_function=True,
                     engine=memory_mapping_engine,
                     output=output,
+                    diluent=getattr(self.params, "diluent", None),
                     **kwargs,
                 )
                 # @dev refactor : have a DatabaseClass from which we load lines and partition functions

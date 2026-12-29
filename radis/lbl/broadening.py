@@ -28,14 +28,14 @@ PUBLIC FUNCTIONS - BROADENING
 - :py:func:`radis.lbl.broadening.gamma_vald3`
 - :py:func:`radis.lbl.broadening.lorentzian_lineshape`
 - :py:func:`radis.lbl.broadening.voigt_broadening_HWHM`
+- :py:func:`radis.lbl.broadening.voigt_lineshape_schreier2019`
 - :py:func:`radis.lbl.broadening.voigt_lineshape`
 
 PRIVATE METHODS - BROADENING
 (all computational-heavy functions: calculates all lines broadening,
 convolve them, apply them on all calculated range)
 
-- :py:func:`radis.lbl.broadening.whiting`
-- :py:func:`radis.lbl.broadening._whiting_jit` : precompiled version
+- :py:func:`radis.lbl.broadening.whiting1968`
 - :py:meth:`radis.lbl.broadening.BroadenFactory._calc_broadening_HWHM`
 - :py:meth:`radis.lbl.broadening.BroadenFactory._voigt_broadening`
 - :py:meth:`radis.lbl.broadening.BroadenFactory._calc_lineshape`
@@ -63,7 +63,7 @@ Formula in docstrings generated with :py:func:`~pytexit.pytexit.py2tex` ::
 from warnings import warn
 
 import numpy as np
-from numba import float64, jit
+from numba import float64, jit, njit, vectorize
 from numpy import arange, exp
 from numpy import log as ln
 from numpy import pi, sin, sqrt, zeros, zeros_like
@@ -85,7 +85,7 @@ from ..misc.plot import fix_style, set_style
 from ..misc.progress_bar import ProgressBar
 from ..misc.utils import NotInstalled, not_installed_vaex_args
 from ..misc.warning import reset_warnings
-from ..phys.constants import Na, c_CGS, eV2wn, k_b_CGS
+from ..phys.constants import Na, c_CGS, eV2wn, hc_k, k_b_CGS
 
 try:
     import vaex
@@ -761,8 +761,12 @@ def olivero_1977(wg, wl):
 
 def voigt_lineshape(w_centered, hwhm_lorentz, hwhm_voigt, jit=True):
     """Calculates Voigt lineshape using the approximation of the Voigt profile
-    of [NEQAIR-1996]_, [Whiting-1968]_ that maintains a good accuracy in the far wings.
-    Exact for a pure Gaussian and pure Lorentzian.
+    of [NEQAIR-1996]_, [Whiting-1968]_. Exact for a pure Gaussian and pure Lorentzian.
+
+    Used with ``broadening_method="voigt_whiting1968"``. If the Lorentzian width is much smaller than
+    the Gaussian width (hot gas at low pressure), the far wings are up to 37 % too high
+    [Schreier-2019]_: the default :py:func:`~radis.lbl.broadening.voigt_lineshape_schreier2019` is
+    more accurate.
 
     Parameters
     ----------
@@ -777,8 +781,7 @@ def voigt_lineshape(w_centered, hwhm_lorentz, hwhm_voigt, jit=True):
     Other Parameters
     ----------------
     jit: boolean
-        if ``True``, use just in time compiler. Usually faster when > 10k lines.
-        Default ``True``.
+        not used anymore: the calculation is always compiled.
 
     Returns
     -------
@@ -789,8 +792,11 @@ def voigt_lineshape(w_centered, hwhm_lorentz, hwhm_voigt, jit=True):
     ----------
     .. [NEQAIR-1996] `NEQAIR 1996 User Manual, Appendix D <https://ntrs.nasa.gov/search.jsp?R=19970004690>`_
 
+    .. [Schreier-2019] `Schreier 2019 "An assessment of some closed-form expressions for the Voigt function III", JQSRT <https://doi.org/10.1016/j.jqsrt.2019.01.017>`_
+
     See Also
     --------
+    :py:func:`~radis.lbl.broadening.voigt_lineshape_schreier2019`
     :py:func:`~radis.lbl.broadening.voigt_broadening_HWHM`
     :py:func:`~radis.lbl.broadening.whiting1968`
     """
@@ -802,10 +808,7 @@ def voigt_lineshape(w_centered, hwhm_lorentz, hwhm_voigt, jit=True):
     wl = 2 * hwhm_lorentz  # HWHM > FWHM
     wv = 2 * hwhm_voigt  # HWHM > FWHM
 
-    if jit:
-        lineshape = _whiting_jit(w_centered, wl, wv)
-    else:
-        lineshape = whiting1968(w_centered, wl, wv)
+    lineshape = whiting1968(w_centered, wl, wv)
 
     # Normalization
     #    integral = wv*(1.065+0.447*(wl/wv)+0.058*(wl/wv)**2)
@@ -849,18 +852,217 @@ def voigt_FT(w_lineshape_ft, hwhmG, hwhmL):
     return IG_FT * IL_FT
 
 
+# Voigt function
+
+
+def _weideman_series(n):
+    """Numbers L and a_1 ... a_n of [Weideman-1994]_ for the Faddeeva function
+
+    Written by AI [Claude Opus 5.6]
+    """
+    L = (n / sqrt(2)) ** 0.5
+    t = L * np.tan(arange(1 - 2 * n, 2 * n) * pi / n / 4)
+    f = np.concatenate([[0], exp(-(t**2)) * (L**2 + t**2)])
+    return L, np.fft.fft(np.fft.fftshift(f)).real[n:0:-1] / (4 * n)
+
+
+VOIGT_L, _series = _weideman_series(24)
+VOIGT_SERIES = tuple(float(a) for a in _series)
+VOIGT_WING = 15.0  # beyond this distance, use the fraction of Humlicek
+
+
+@jit(nopython=True, fastmath=True, error_model="numpy", inline="always")
+def _voigt_wing(x, y):
+    """Voigt function if x**2 + y**2 > VOIGT_WING**2: region 1 of [Humlicek-1982]_
+
+    Written by AI [Claude Opus 5.6]
+    """
+    x2, y2 = x * x, y * y
+    d = 0.5 + y2 - x2
+    return 1 / sqrt(pi) * y * (0.5 + y2 + x2) / (d * d + 4 * x2 * y2)
+
+
+@vectorize([float64(float64, float64)], fastmath=True, cache=True)
+def voigt_schreier2019(x, y):
+    r"""Voigt function: real part of the Faddeeva function w(x + iy)
+
+    Fraction of [Humlicek-1982]_ in the wings, and series of [Weideman-1994]_ with 24 terms
+    near the center. This is the combination used by [Schreier-2019]_, who proposed it in
+    [Schreier-2011]_. HAPI does the same.
+
+    The relative error is about 0.005 % or less, at any distance from the line center, if the
+    Lorentzian width is more than 1/10000 of the Gaussian width (0.03 % for 1/100000).
+
+    Parameters
+    ----------
+    x: array
+        distance to the line center * sqrt(ln(2)) / Gaussian HWHM
+    y: array
+        Lorentzian HWHM * sqrt(ln(2)) / Gaussian HWHM
+
+    References
+    ----------
+    .. [Weideman-1994] `Weideman 1994 "Computation of the Complex Error Function", SIAM J. Numer. Anal. <https://doi.org/10.1137/0731077>`_
+
+    .. [Humlicek-1982] `Humlicek 1982 "Optimized computation of the Voigt and complex probability functions", JQSRT <https://doi.org/10.1016/0022-4073(82)90078-4>`_
+
+    .. [Schreier-2011] `Schreier 2011 "Optimized implementations of rational approximations for the Voigt and complex error function", JQSRT <https://doi.org/10.1016/j.jqsrt.2010.12.010>`_
+
+    Written by AI [Claude Opus 5.6]
+    """
+    x2, y2 = x * x, y * y
+    if x2 + y2 > VOIGT_WING**2:
+        return _voigt_wing(x, y)
+    L, series = VOIGT_L, VOIGT_SERIES
+    c = L + y
+    t = 1 / (c * c + x2)
+    a, b = (L * L - y2 - x2) * t, 2 * L * x * t  # Z = (L + i * z) / (L - i * z)
+    r, s = 2 * a, a * a + b * b
+    p = q = 0.0
+    # polynomial of the complex number Z, with real coefficients. A loop is slower
+    p, q = series[0] + r * p - s * q, p
+    p, q = series[1] + r * p - s * q, p
+    p, q = series[2] + r * p - s * q, p
+    p, q = series[3] + r * p - s * q, p
+    p, q = series[4] + r * p - s * q, p
+    p, q = series[5] + r * p - s * q, p
+    p, q = series[6] + r * p - s * q, p
+    p, q = series[7] + r * p - s * q, p
+    p, q = series[8] + r * p - s * q, p
+    p, q = series[9] + r * p - s * q, p
+    p, q = series[10] + r * p - s * q, p
+    p, q = series[11] + r * p - s * q, p
+    p, q = series[12] + r * p - s * q, p
+    p, q = series[13] + r * p - s * q, p
+    p, q = series[14] + r * p - s * q, p
+    p, q = series[15] + r * p - s * q, p
+    p, q = series[16] + r * p - s * q, p
+    p, q = series[17] + r * p - s * q, p
+    p, q = series[18] + r * p - s * q, p
+    p, q = series[19] + r * p - s * q, p
+    p, q = series[20] + r * p - s * q, p
+    p, q = series[21] + r * p - s * q, p
+    p, q = series[22] + r * p - s * q, p
+    p, q = series[23] + a * p - s * q, b * p
+    u, v = c * t, x * t  # 1 / (L - i * z)
+    return 2 * (p * (u * u - v * v) - 2 * q * u * v) + u / sqrt(pi)
+
+
+def voigt_lineshape_schreier2019(w_centered, hwhm_lorentz, hwhm_gauss):
+    """Voigt lineshape, with the accurate :py:func:`~radis.lbl.broadening.voigt_schreier2019`
+
+    Used by default, with ``broadening_method="voigt_schreier2019"``.
+
+    Parameters
+    ----------
+    w_centered: 2D array       [one per line: shape W x N]
+        waverange (nm / cm-1) (centered on 0)
+    hwhm_lorentz: array   (cm-1)        [length N]
+        half-width half maximum coefficient (HWHM) for Lorentzian broadening
+    hwhm_gauss: array   (cm-1)        [length N]
+        half-width half maximum coefficient (HWHM) for Gaussian broadening
+
+    Returns
+    -------
+    lineshape: array        [shape W x N]
+        line profile. As in :py:func:`~radis.lbl.broadening.voigt_lineshape`, its area on
+        the grid is 1
+
+    See Also
+    --------
+    :py:func:`~radis.lbl.broadening.voigt_lineshape`
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from scipy.integrate import trapezoid
+
+    scale = sqrt(ln(2)) / hwhm_gauss
+    lineshape = voigt_schreier2019(w_centered * scale, hwhm_lorentz * scale)
+    lineshape /= trapezoid(lineshape, w_centered, axis=0)
+    return lineshape
+
+
 # Pseudo-voigts approximations:
 
 
+# Whiting formula, written only once. The functions below are included in the compiled code that
+# calls them. They keep the precision of their inputs: 32 bits in the ladder, else 64 bits.
+# After a change here, delete the Numba cache: it does not see changes made in another file.
+F = np.float32
+_inline = njit(inline="always", fastmath=True, error_model="numpy")
+
+
+@_inline
+def _exp(x):
+    """Fast exp(x) for x < 0, with a relative error of about 1e-5
+
+    exp(x) = exp(x / 256)**256. The first factor is computed with its Taylor series. Below
+    x = -40 the result is exp(-40), about 4e-18: small enough to be zero here. This is only
+    sums and products, so the processor computes several values at once.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    y = max(x, F(-40)) * F(1 / 256)
+    # 1 + y + y**2 / 2! + y**3 / 3! + y**4 / 4! + y**5 / 5!
+    e = F(1) + y * (
+        F(1) + y * (F(1 / 2) + y * (F(1 / 6) + y * (F(1 / 24) + y * F(1 / 120))))
+    )
+    # power 256: square 8 times. Without a loop, else the code is not as fast
+    e *= e
+    e *= e
+    e *= e
+    e *= e  # noqa
+    e *= e
+    e *= e
+    e *= e
+    e *= e  # noqa
+    return e
+
+
+@_inline
+def _whiting_wing(x, ratio_L, correction):
+    """[Whiting-1968]_ formula without its two exponentials, see _whiting
+
+    Enough at more than 4 widths from the line center: the exponentials are below 1e-7 there.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    x2 = x * x
+    x225 = x2 * sqrt(sqrt(x))  # x**2.25
+    a, b = F(1) + F(4) * x2, F(10) + x225
+    return (ratio_L * b - correction * F(10) * a) / (a * b)  # only one division
+
+
+@_inline
+def _whiting(x, ratio_L, correction, ratio_G):
+    """[Whiting-1968]_ formula for one point, see :py:func:`~radis.lbl.broadening.whiting1968`
+
+    x: distance to the line center / Voigt full width
+    ratio_L: Lorentz full width / Voigt full width
+    ratio_G, correction: 1 - ratio_L and 0.016 * (1 - ratio_L) * ratio_L, computed once
+    for each line by the ladder
+
+    Written by AI [Claude Opus 5.6]
+    """
+    x2 = x * x
+    x225 = x2 * sqrt(sqrt(x))  # x**2.25
+    return (
+        _whiting_wing(x, ratio_L, correction)
+        + ratio_G * _exp(F(-2.772) * x2)
+        + correction * _exp(F(-0.4) * x225)
+    )
+
+
+@vectorize([float64(float64, float64, float64)], cache=True)
 def whiting1968(w_centered, wl, wv):
     r"""A pseudo-voigt analytical approximation.
 
     .. math::
-        \Phi(w)=\left(1-\frac{w_l}{w_v}\right) \operatorname{exp}\left(-2.772{\left(\frac{w}{w_v}\right)}^{2.25}\right)+\frac{1\frac{w_l}{w_v}}{1+4{\left(\frac{w}{w_v}\right)}^{2.25}}+0.016\left(1-\frac{w_l}{w_v}\right) \frac{w_l}{w_v} \left(\operatorname{exp}\left(-0.4w_{wv,225}\right)-\frac{10}{10+{\left(\frac{w}{w_v}\right)}^{2.25}}\right)
+        \Phi(w)=\left(1-\frac{w_l}{w_v}\right) \operatorname{exp}\left(-2.772{\left(\frac{w}{w_v}\right)}^2\right)+\frac{\frac{w_l}{w_v}}{1+4{\left(\frac{w}{w_v}\right)}^2}+0.016\left(1-\frac{w_l}{w_v}\right) \frac{w_l}{w_v} \left(\operatorname{exp}\left(-0.4{\left(\frac{w}{w_v}\right)}^{2.25}\right)-\frac{10}{10+{\left(\frac{w}{w_v}\right)}^{2.25}}\right)
 
     Parameters
     ----------
-    w_centered: 2D array
+    w_centered: array
         broadening spectral range for all lines
     wl: array
         Lorentzian FWHM
@@ -875,83 +1077,180 @@ def whiting1968(w_centered, wl, wv):
 
     Notes
     -----
-    Performances:
-
-    using @jit yield a performance increase from 8.9s down to 5.1s
-    on a 50k lines, 250k wavegrid case (performances.py)
+    Compiled with Numba, and also used by ``optimization="ladder"``. Exponentials are calculated
+    with a relative error below 1e-5.
 
     See Also
     --------
     :py:func:`~radis.lbl.broadening.olivero_1977`
 
     """
-    # Calculate some temporary arrays
-    # ... fasten up the calculation by 25% (ex: test on 20 cm-1, ~6000 lines:
-    # ... 20.5.s > 16.5s) on the total eq_spectrum calculation
-    # ... w_wv is typically a (10.001, 1997) array
-    w_wv = w_centered / wv  # w_centered can be ~500 Mb
-    w_wv_2 = w_wv**2
-    wl_wv = wl / wv
-    w_wv_225 = np.abs(w_wv) ** 2.25
-
-    # Calculate!  (>>> this is the performance bottleneck <<< : ~ 2/3 of the time spent
-    #              on lineshape equation below + temp array calculation above
-    #              In particular exp(...) and ()**2.25 are very expensive <<< )
-    # ... Voigt 1st order approximation
-    lineshape = (
-        (1 - wl_wv) * exp(-2.772 * w_wv_2)
-        + wl_wv * 1 / (1 + 4 * w_wv_2)
-        # ... 2nd order correction
-        + 0.016 * (1 - wl_wv) * wl_wv * (exp(-0.4 * w_wv_225) - 10 / (10 + w_wv_225))
-    )
-    return lineshape
+    ratio_L = wl / wv
+    ratio_G = 1 - ratio_L
+    return _whiting(abs(w_centered / wv), ratio_L, 0.016 * ratio_G * ratio_L, ratio_G)
 
 
-@jit(
-    float64[:, :](float64[:, :], float64[:, :], float64[:, :]),
-    nopython=True,
-    cache=True,
-)
-def _whiting_jit(w_centered, wl, wv):
+def get_xiFactor(pressure_bar, mole_fraction, Tgas, Tref):
+    """Calculate the high-pressure CO2 pseudo-Lorentzian exponent.
+
+    Based on Westlye et al. (2022), *Evaluation of spectral radiative
+    properties of gases in high-pressure combustion*, Journal of Quantitative
+    Spectroscopy and Radiative Transfer, 280, 108089.
+
+    Pressure is in bar and temperatures are in K.
     """
+    if pressure_bar < 1.0:
+        return 2.0
+
+    pressure_ref = 1.0
+    empirical_constant_1 = 3.10  # Westlye et al. value: 3.66
+    empirical_constant_2 = 0.23
+
+    aP = np.exp(1 - pressure_ref / pressure_bar**0.1) - 1.0
+    bT = empirical_constant_1 * (Tref / Tgas) ** empirical_constant_2
+
+    # Equations (7) and (8) for pure and dilute CO2, respectively.
+    if mole_fraction < 0.25:
+        return max(2.0, 2 + aP * bT * (1.0 - mole_fraction))
+    return max(2.0, 2 + aP * bT)
+
+
+# Chi factors that depend on the distance to the line center. For each molecule or gas that
+# collides: distances s1, s2, s3 where the slope changes (cm-1), then alpha, beta (cm) and
+# epsilon (1/K) of each slope. They were fitted with a prefactor(w, T) / prefactor(line, T)
+FAR_WINGS = {
+    # Tables 2 and 3, equation (4) of [Perrin-1989]_
+    "perrin1989": {
+        "molecule": "CO2",
+        "diluents": {"N2", "air"},  # the paper has no air: O2 is treated as N2
+        "temperatures": (190, 800),
+        "doi": "Perrin-1989",
+        "prefactor": lambda w, T: w,
+        "partners": {
+            "CO2": (
+                (3, 30, 120),
+                ((0.0888, -0.160, 0.00410), (0, 0.0526, 0.00152), (0.0232, 0, 0)),
+            ),
+            "N2": (
+                (3, 10, 70),
+                ((0.416, -0.354, 0.00386), (0.00167, 0.0421, 0.00248), (0.0200, 0, 0)),
+            ),
+        },
+    },
+    # Equations (1) and (2) of [Hartmann-2002]_. Only 2 changes of slope
+    "hartmann2002": {
+        "molecule": "CH4",
+        "diluents": {"H2"},
+        "temperatures": (100, 300),
+        "doi": "Hartmann-2002",
+        "prefactor": lambda w, T: w * (1 - np.exp(-hc_k * w / T)),
+        "partners": {
+            "H2": ((26, 60, 60), ((1 / 12, 0, 0), (1 / 393, 0, 0), (1 / 393, 0, 0)))
+        },
+    },
+    # Equations (4) and (5) of [Tran-2022]_. Only 2 changes of slope
+    "tran2022": {
+        "molecule": "CH4",
+        "diluents": {"CO2"},
+        "temperatures": (200, 400),
+        "doi": "Tran-2022",
+        "prefactor": lambda w, T: w * np.sinh(hc_k * w / (2 * T)),
+        "partners": {
+            "CO2": (
+                (15, 60, 60),
+                ((0.0375, 0, 0), (-5.3e-4, 0.0194, 0.0041), (-5.3e-4, 0.0194, 0.0041)),
+            )
+        },
+    },
+}
+# slope changes are spread over +/- 10 % of their distance: the ladder needs smooth lines
+CHI_SMOOTHING = 0.1
+
+
+def get_chi_far_wings(name, Tgas, partner):
+    """Parameters of a chi factor that depends on the distance to the line center
+
+    Written by AI [Claude Opus 5.6]
+
     Parameters
     ----------
-    wl: array
-        Lorentzian FWHM
-    wv: array
-        Voigt FWHM
-    w_centered: 2D array
-        broadening spectral range for all lines
+    name: ``"perrin1989"``, ``"hartmann2002"`` or ``"tran2022"``
+        see :py:func:`~radis.lbl.broadening.chi_far_wings`
+    Tgas: float (K)
+    partner: ``"CO2"``, ``"N2"`` or ``"H2"``
+        molecule that collides with the one that absorbs
 
-    Notes
-    -----
-    Performances:
-
-    using @jit yield a performance increase from 8.9s down to 5.1s
-    on a 50k lines, 250k wavegrid case (performances.py)
+    Returns
+    -------
+    s1, s2, s3: distances where the slope of ln(chi) changes (cm-1)
+    b1, b2, b3: change of the slope at these distances (cm)
     """
-    # Calculate some temporary arrays
-    # ... fasten up the calculation by 25% (ex: test on 20 cm-1, ~6000 lines:
-    # ... 20.5.s > 16.5s) on the total eq_spectrum calculation
-    # ... w_wv is typically a (10.001, 1997) array
+    limits, coefficients = FAR_WINGS[name]["partners"][partner]
+    # slopes can be negative (chi > 1) far from the fitted temperatures
+    B1, B2, B3 = [max(a + b * np.exp(-e * Tgas), 0) for a, b, e in coefficients]
+    if name == "tran2022" and B3 <= hc_k / (2 * Tgas):
+        raise ValueError(
+            f"`chi='tran2022'` cannot be used at {Tgas} K: line wings would increase with the distance. It was fitted between 200 and 400 K"
+        )
+    return (*limits, B1, B2 - B1, B3 - B2)
 
-    w_wv = w_centered / wv  # w_centered can be ~500 Mb
-    w_wv_2 = w_wv**2
-    wl_wv = wl / wv
-    w_wv_225 = np.abs(w_wv) ** 2.25
 
-    # Calculate!  (>>> this is the performance bottleneck <<< : ~ 2/3 of the time spent
-    #              on lineshape equation below + temp array calculation above
-    #              In particular exp(...) and ()**2.25 are very expensive <<< )
-    # ... Voigt 1st order approximation
+def chi_far_wings(distance, chi):
+    r"""Chi factor: ratio between the far wings of a line and a Voigt line
 
-    lineshape = (
-        (1 - wl_wv) * exp(-2.772 * w_wv_2)
-        + wl_wv * 1 / (1 + 4 * w_wv_2)
-        # ... 2nd order correction
-        + 0.016 * (1 - wl_wv) * wl_wv * (exp(-0.4 * w_wv_225) - 10 / (10 + w_wv_225))
-    )
-    return lineshape
+    It is 1 close to the line center, then decreases:
+
+    .. math::
+
+        \chi = \exp\left(-\sum_i b_i \max(|\sigma-\sigma_0| - s_i, 0)\right)
+
+    ================  ===========  ==============  ==================  =====================
+    Name              Lines of     Collisions      Fitted on           Reference
+    ================  ===========  ==============  ==================  =====================
+    ``perrin1989``    CO2          CO2, N2         190-800 K, 4.3 µm   [Perrin-1989]_
+    ``hartmann2002``  CH4          H2              100-300 K, 3.3 µm   [Hartmann-2002]_
+    ``tran2022``      CH4          CO2             200-400 K, 3.3 µm   [Tran-2022]_
+    ================  ===========  ==============  ==================  =====================
+
+    These are the functions of the papers, except close to the distances :math:`s_i`: the change
+    of slope is spread over +/- 10 % of :math:`s_i`. Lines are not normalized again, as in the
+    papers: their area is slightly reduced.
+
+    HITRAN has no widths of CH4 lines for collisions with H2 or CO2. The papers used the ones of
+    air for H2, and 1.3 times the ones of air for CO2. To do the same::
+
+        sf.df0["gamma_h2"], sf.df0["n_h2"] = sf.df0["airbrd"], sf.df0["Tdpair"]
+        sf.df0["gamma_co2"], sf.df0["n_co2"] = 1.3 * sf.df0["airbrd"], sf.df0["Tdpair"]
+
+    Written by AI [Claude Opus 5.6]
+
+    Parameters
+    ----------
+    distance: array (cm-1)
+        distance to the line center
+    chi: tuple
+        output of :py:func:`~radis.lbl.broadening.get_chi_far_wings`
+
+    References
+    ----------
+    .. [Perrin-1989] `Perrin & Hartmann 1989, "Temperature-dependent measurements and modeling of absorption
+       by CO2-N2 mixtures in the far line-wings of the 4.3 µm CO2 band", JQSRT 42, 311-317
+       <https://doi.org/10.1016/0022-4073(89)90077-0>`_
+
+    .. [Hartmann-2002] `Hartmann et al. 2002, JQSRT 72, 117-122: far wings of CH4 lines broadened by H2
+       <https://doi.org/10.1016/S0022-4073(01)00058-9>`_
+
+    .. [Tran-2022] `Tran et al. 2022, Icarus 384, 115093: CH4 lines broadened by CO2, from the
+       line centers to the far wings <https://doi.org/10.1016/j.icarus.2022.115093>`_
+    """
+    distance, k = np.abs(distance), 0
+    for s, b in zip(chi[:3], chi[3:]):
+        d = CHI_SMOOTHING * s
+        u = np.clip((distance - s) / (2 * d) + 0.5, 0, 1)
+        # max(distance - s, 0), with a smooth change of slope between s - d and s + d
+        ramp = 2 * d * u**4 * (u**2 - 3 * u + 2.5) + np.maximum(distance - s - d, 0)
+        k = k + b * ramp
+    return np.exp(-np.minimum(k, 30))  # 1e-13 is zero here, and avoids underflows
 
 
 # %% Tools
@@ -982,6 +1281,7 @@ class BroadenFactory(BaseFactory):
         self.wavenumber = None
         self.wavenumber_calc = None
         self.woutrange = (None, None)
+        self._chi_partner = None  # used by _broaden_lines_far_wings
 
         self.params.broadening_method = ""
         """ See :py:meth:`~radis.lbl.factory.SpectrumFactory`
@@ -1198,7 +1498,7 @@ class BroadenFactory(BaseFactory):
         )
         # Add hwhm_gauss:
         self._add_doppler_broadening_HWHM(df, Tgas)
-        if broadening_method == "voigt_poly":
+        if broadening_method in ("voigt_schreier2019", "voigt_whiting1968"):
             # Adds hwhm_voigt:
             df["hwhm_voigt"] = (
                 olivero_1977(2 * df["hwhm_gauss"], 2 * df["hwhm_lorentz"]) / 2
@@ -1592,10 +1892,9 @@ class BroadenFactory(BaseFactory):
     def _voigt_broadening(self, dg, wbroad_centered, jit=True):
         """Computes voigt broadening over all lines + normalize.
 
-        Uses an approximation of the Voigt profile [1]_, [2]_ that maintains a
-        better accuracy in the far wings.
-
-        Exact for a pure Gaussian and pure Lorentzian
+        With ``broadening_method="voigt_whiting1968"``, uses an approximation of the Voigt profile
+        [1]_, [2]_. Else, uses the accurate
+        :py:func:`~radis.lbl.broadening.voigt_lineshape_schreier2019`.
 
         Parameters
         ----------
@@ -1635,15 +1934,18 @@ class BroadenFactory(BaseFactory):
 
         hwhm_lorentz = dg.hwhm_lorentz
         hwhm_voigt = dg.hwhm_voigt
+        hwhm_gauss = dg.hwhm_gauss
 
         # Prepare vectorized operations: make (1, N) row vectors
         try:
             if self.dataframe_type == "pandas":
                 hwhm_lorentz = hwhm_lorentz.values.reshape((1, -1))
                 hwhm_voigt = hwhm_voigt.values.reshape((1, -1))
+                hwhm_gauss = hwhm_gauss.values.reshape((1, -1))
             elif self.dataframe_type == "vaex":
                 hwhm_lorentz = hwhm_lorentz.to_numpy().reshape((1, -1))
                 hwhm_voigt = hwhm_voigt.to_numpy().reshape((1, -1))
+                hwhm_gauss = hwhm_gauss.to_numpy().reshape((1, -1))
         except (
             AttributeError
         ):  # probably not a dataframe: assert there is one line only.
@@ -1653,7 +1955,14 @@ class BroadenFactory(BaseFactory):
 
         # Calculate broadening for all lines
         # ----------------------------------
-        lineshape = voigt_lineshape(wbroad_centered, hwhm_lorentz, hwhm_voigt, jit=jit)
+        if self.params.broadening_method == "voigt_whiting1968":
+            lineshape = voigt_lineshape(
+                wbroad_centered, hwhm_lorentz, hwhm_voigt, jit=jit
+            )
+        else:
+            lineshape = voigt_lineshape_schreier2019(
+                wbroad_centered, hwhm_lorentz, hwhm_gauss
+            )
 
         return lineshape
 
@@ -1701,6 +2010,11 @@ class BroadenFactory(BaseFactory):
 
         :py:meth:`~radis.lbl.broadening.BroadenFactory._apply_lineshape`
         """
+
+        if self._get_chi():
+            raise NotImplementedError(
+                "The 'chi' factor does not work with `optimization=None`"
+            )
         # TODO automatic wavenumber spacing: ~10 wsteps / FWHM
 
         self.profiler.start(key="init_vectors", verbose_level=3)
@@ -1741,7 +2055,7 @@ class BroadenFactory(BaseFactory):
         broadening_method = (
             self.params.broadening_method
         )  # Lineshape broadening algorithm
-        if broadening_method == "voigt_poly":
+        if broadening_method in ("voigt_schreier2019", "voigt_whiting1968"):
             jit = True
             self.profiler.start("voigt_broadening", 3)
             line_profile = self._voigt_broadening(dg, wbroad_centered, jit=jit)
@@ -1858,7 +2172,27 @@ class BroadenFactory(BaseFactory):
 
         line_profile_LDM = {}
         broadening_method = self.params.broadening_method
-        if broadening_method == "voigt_poly":
+        apply_chi_correction = bool(self._get_chi())
+        if apply_chi_correction and broadening_method == "fft":
+            raise NotImplementedError(
+                "The 'chi' factor does not work with `broadening_method='fft'`"
+            )
+        if broadening_method == "voigt_schreier2019":
+            for l in range(len(wG)):
+                line_profile_LDM[l] = {}
+                for m in range(len(wL)):
+                    lineshape = voigt_lineshape_schreier2019(
+                        self.wbroad_centered, wL[m] / 2, wG[l] / 2
+                    )  # FWHM > HWHM
+                    if apply_chi_correction:
+                        lineshape *= self._add_CO2_chiCorrection(
+                            self.input.species,
+                            self.wbroad_centered,
+                            olivero_1977(wG[l], wL[m]) / 2,
+                        )
+                    line_profile_LDM[l][m] = lineshape
+
+        elif broadening_method == "voigt_whiting1968":
             jit = False  # not enough lines to make the just-in-time FORTRAN compilation useful
             wbroad_centered = self.wbroad_centered
 
@@ -1871,6 +2205,10 @@ class BroadenFactory(BaseFactory):
                     lineshape = voigt_lineshape(
                         wbroad_centered, wL[m] / 2, wV_ij / 2, jit=jit
                     )  # FWHM > HWHM
+                    if apply_chi_correction:
+                        lineshape *= self._add_CO2_chiCorrection(
+                            self.input.species, wbroad_centered, wV_ij / 2
+                        )
                     line_profile_LDM[l][m] = lineshape
 
         elif broadening_method == "convolve":
@@ -1890,10 +2228,14 @@ class BroadenFactory(BaseFactory):
                 for m in range(len(wL)):
                     lineshape = np.convolve(IL[m], IG[l], mode="same")
                     lineshape /= trapezoid(lineshape, x=wbroad_centered)
+                    if apply_chi_correction:
+                        lineshape *= self._add_CO2_chiCorrection(
+                            self.input.species, wbroad_centered, wL[m] / 2
+                        )
                     line_profile_LDM[l][m] = lineshape
 
         elif broadening_method == "fft":
-            # Unlike real space methods ('convolve', 'voigt'), here we calculate
+            # Unlike real space methods ('convolve', 'voigt_schreier2019'), here we calculate
             # the lineshape on the full spectral range.
             w = self.wavenumber_calc
             wstep = self.params.wstep
@@ -2322,7 +2664,7 @@ class BroadenFactory(BaseFactory):
         )
         self.profiler.start("LDM_Distribute_lines", 3)
         # ... Initialize array on which to distribute the lineshapes
-        if broadening_method in ["voigt_poly", "convolve"]:
+        if broadening_method in ["voigt_schreier2019", "voigt_whiting1968", "convolve"]:
             if self.params.sparse_ldm == True:
                 # LDM is constructed in a sparse-way later
                 pass
@@ -2335,7 +2677,7 @@ class BroadenFactory(BaseFactory):
             if self.params.sparse_ldm == True:
                 if self.verbose >= 2:
                     print(
-                        "SPARSE optimization not implemented with 'fft' mode. Use 'voigt_poly' for analytical voigt_poly, or radis.config['SPARSE_WAVERANGE'] = False"
+                        "SPARSE optimization not implemented with 'fft' mode. Use 'voigt_schreier2019' or radis.config['SPARSE_WAVERANGE'] = False"
                     )
             LDM = np.zeros(
                 (
@@ -2349,7 +2691,7 @@ class BroadenFactory(BaseFactory):
 
         # Distribute all line intensities on the 2x2x2 bins.
         if (
-            broadening_method in ["voigt_poly", "convolve"]
+            broadening_method in ["voigt_schreier2019", "voigt_whiting1968", "convolve"]
             and self.params.sparse_ldm == True
         ):
 
@@ -2484,7 +2826,11 @@ class BroadenFactory(BaseFactory):
             _add_at(LDM, ki1, li1, mi0, Iv1 * awV10)
             _add_at(LDM, ki1, li1, mi1, Iv1 * awV11)
 
-            if broadening_method in ["voigt_poly", "convolve"]:
+            if broadening_method in [
+                "voigt_schreier2019",
+                "voigt_whiting1968",
+                "convolve",
+            ]:
                 LDM = LDM[1:-1, :, :]
                 # 1:-1 to remove the empty grid point on each side
 
@@ -2496,7 +2842,7 @@ class BroadenFactory(BaseFactory):
 
         # For each value from the LDM, retrieve the lineshape and convolve all
         # corresponding lines with it before summing.
-        if broadening_method in ["voigt_poly", "convolve"]:
+        if broadening_method in ["voigt_schreier2019", "voigt_whiting1968", "convolve"]:
 
             from scipy.signal import oaconvolve
 
@@ -2573,6 +2919,7 @@ class BroadenFactory(BaseFactory):
             h=self.params.wstep,
             S=len(self.wavenumber_calc),
             trunc=self.params.truncation,  # None: lines are not cut
+            chi=self._get_chi(),
         )
 
         # Keep only the output grid
@@ -2823,6 +3170,11 @@ class BroadenFactory(BaseFactory):
         See _calc_lineshape for more information
         """
 
+        if self.params.chi in FAR_WINGS:
+            raise NotImplementedError(
+                f"`chi={self.params.chi!r}` was only published for absorption at equilibrium. Use `eq_spectrum`"
+            )
+
         # Reactivate warnings
         reset_warnings(self.warnings)
 
@@ -2995,7 +3347,10 @@ class BroadenFactory(BaseFactory):
                 + " may be inverted"
             )
 
-        wavenumber, abscoeff = self._broaden_lines(df)
+        if self.params.chi in FAR_WINGS:
+            wavenumber, abscoeff = self._broaden_lines_far_wings(df)
+        else:
+            wavenumber, abscoeff = self._broaden_lines(df)
         self.profiler.stop("calc_line_broadening", "Calculated line broadening")
 
         return wavenumber, abscoeff
@@ -3304,6 +3659,130 @@ class BroadenFactory(BaseFactory):
         if k_continuum is not None:
             abscoeff_v += k_continuum
         return abscoeff_v
+
+    def _broaden_lines_far_wings(self, df):
+        """Same as _broaden_lines, with a chi factor that depends on the distance (FAR_WINGS)
+
+        With [Perrin-1989]_, collisions with CO2 and with N2 have their own chi factor,
+        weighted by their part of the Lorentz width of each line: this is one sum of lines for
+        CO2, and one for N2. Other papers have one chi factor, for a small part of CH4 in a gas.
+
+        Papers also have a prefactor, not used in other calculations of RADIS: the same function
+        of the wavenumber and of the line position. It is applied before and after the sum.
+
+        Written by AI [Claude Opus 5.6]
+        """
+        x, Tgas, name = self.input.mole_fraction, self.input.Tgas, self.params.chi
+        wings = FAR_WINGS[name]
+        partners = list(wings["partners"])
+        own = wings["molecule"] in partners  # collisions between molecules that absorb
+        if x < 1 and not set(self._diluent) <= wings["diluents"] or x == 1 and not own:
+            raise NotImplementedError(
+                f"`chi={name!r}` only exists for {wings['molecule']} in {' or '.join(sorted(wings['diluents']))}, not for a mole fraction {x} in {self._diluent}"
+            )
+        if x < 1 and own and self.params.lbfunc:
+            raise NotImplementedError(
+                f"`chi={name!r}` needs the widths due to CO2 and to N2: it only works with `lbfunc` for pure CO2"
+            )
+        if self.dataframe_type != "pandas":
+            raise NotImplementedError(f"`chi={name!r}` only works with pandas")
+        Tmin, Tmax = wings["temperatures"]
+        if not Tmin <= Tgas <= Tmax:
+            self.warn(
+                f"`chi={name!r}` was fitted between {Tmin} and {Tmax} K: {Tgas} K is an extrapolation",
+                "AccuracyWarning",
+            )
+        if x > 0.1 and not own:
+            self.warn(
+                f"`chi={name!r}` was fitted for a few % of {wings['molecule']} in {partners[0]}. Here, all collisions are treated as collisions with {partners[0]}",
+                "AccuracyWarning",
+            )
+        self.reftracker.add(doi[wings["doi"]], "lineshape")
+
+        # part of the Lorentz width of each line that is due to CO2 (rest: N2)
+        parts = [(partners[0], 1.0)]
+        if x < 1 and own:
+            width_CO2 = pressure_broadening_HWHM(
+                airbrd=0 * df["airbrd"],
+                selbrd=df["selbrd"] if "selbrd" in df else df["airbrd"],
+                Tdpair=df["Tdpair"],
+                Tdpsel=df.get("Tdpsel"),
+                pressure_atm=self.input.pressure / 1.01325,
+                mole_fraction=x,
+                Tgas=Tgas,
+                Tref=self.input.Tref,
+                diluent={"air": 1 - x},
+                diluent_broadening_coeff={},
+            )
+            part_CO2 = width_CO2 / df["hwhm_lorentz"]
+            parts = [("CO2", part_CO2), ("N2", 1 - part_CO2)]
+
+        # divided by its value at the middle of the range, to avoid very small numbers
+        middle = wings["prefactor"](np.mean(self.wavenumber_calc[[0, -1]]), Tgas)
+        S = df["S"] / (wings["prefactor"](df["shiftwav"], Tgas) / middle)
+        abscoeff = 0
+        try:
+            for self._chi_partner, part in parts:
+                wavenumber, k = self._broaden_lines(df.assign(S=S * part))
+                abscoeff = abscoeff + k
+        finally:
+            self._chi_partner = None
+        return wavenumber, abscoeff * (wings["prefactor"](wavenumber, Tgas) / middle)
+
+    def _get_chi(self):
+        """Chi factor of the line wings, in the form used by :py:func:`~radis.lbl.ladder.sum_lines`
+
+        Returns ``()`` for normal lines, ``(xi,)`` for lines with an exponent xi, or the
+        output of :py:func:`~radis.lbl.broadening.get_chi_far_wings`.
+
+        Written by AI [Claude Opus 5.6]
+        """
+        chi = self.params.chi
+        if chi is None:
+            return ()
+        molecule = FAR_WINGS[chi]["molecule"] if chi in FAR_WINGS else "CO2"
+        if self.input.species != molecule:
+            raise NotImplementedError(
+                f"The 'chi' factor {chi!r} only exists for {molecule}, not for {self.input.species}. With several "
+                + f"molecules, use `lineshape={{{molecule!r}: {{'chi': ...}}}}`"
+            )
+        if chi in FAR_WINGS:
+            if self._chi_partner is None:
+                raise NotImplementedError(
+                    f"`chi={chi!r}` does not work with `eq_bands`"
+                )
+            return get_chi_far_wings(chi, self.input.Tgas, self._chi_partner)
+        if chi == "westlye2022":
+            # Recalculate when a factory is reused at different gas conditions.
+            chi = get_xiFactor(
+                self.input.pressure,
+                self.input.mole_fraction,
+                self.input.Tgas,
+                self.input.Tref,
+            )
+        return () if chi == 2 else (chi,)
+
+    def _add_CO2_chiCorrection(self, molecule, w_centered, gamma_v):
+        """Return the line-shape correction, fitted on the 4.3 µm band of CO2.
+
+        Chi factors that depend on the distance: see :py:func:`~radis.lbl.broadening.chi_far_wings`.
+        Else:
+
+        The ratio of the pseudo-Lorentzian profile (Westlye et al., 2022,
+        equations (5) and (6)) to the Lorentzian profile is applied to the
+        standard RADIS line shape. ``gamma_v`` is the appropriate Voigt or
+        Lorentzian half-width.
+        """
+        chi = self._get_chi()
+        if len(chi) > 1:
+            return chi_far_wings(w_centered, chi)
+        if molecule != "CO2":
+            raise NotImplementedError("Chi correction is only implemented for CO2.")
+
+        xi_factor = chi[0]
+        alpha_xi = xi_factor * np.sin(np.pi / xi_factor) / (2 * np.pi * gamma_v)
+        pseudo_lorentzian = alpha_xi / (1 + np.abs(w_centered / gamma_v) ** xi_factor)
+        return pseudo_lorentzian / lorentzian_lineshape(w_centered, gamma_v)
 
 
 def project_lines_on_grid(df, wavenumber, wstep, dataframe_type="pandas"):

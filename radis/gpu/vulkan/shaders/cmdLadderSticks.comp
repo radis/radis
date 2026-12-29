@@ -11,10 +11,15 @@ layout (local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2 ) in;
 // Written by AI [Claude Opus 5.6]
 
 #define PI 3.14159265
-// areas of the terms of the Whiting formula, see ladder.py
-#define AREA_GAUSS 1.06458005
-#define AREA_LORENTZ 1.57079633
-#define AREA_REST -5.22832958  // AREA_EXP - AREA_FRACTION
+#define I_SQRT_PI 0.564189584
+#define SQRT_LN2 0.832554611
+// Voigt function: same as in ladder.py (VOIGT_L, SERIES32 and WING)
+#define VOIGT_L 3.76060309
+#define WING 5.5
+const float SERIES[20] = {-1.47427312e-08, -1.48719132e-07, 7.423416e-08, 9.52091512e-07,
+    -6.51243416e-08, -6.45111761e-06, -5.11116944e-06, 4.14575172e-05, 9.81458181e-05,
+    -0.000161130097, -0.00119282101, -0.0017307241, 0.0060261102, 0.0429842839, 0.145751576,
+    0.357041256, 0.700801331, 1.15206341, 1.62320813, 1.98530098};
 
 layout(std140, binding = 0) uniform params {
     float c2T;      // hc / kT (cm)
@@ -42,6 +47,34 @@ float smooth_step(float u) {
     return u2 * u2 * u * (126.0 + u * (-420.0 + u * (540.0 + u * (-315.0 + u * 70.0))));
 }
 
+// same as _voigt_wing in ladder.py
+float voigt_wing(float x2, float y2, float y) {
+    float t = 1.0 / (x2 + y2);
+    x2 *= t; y2 *= t;
+    float a = x2 - y2, b = 4.0 * x2 * y2, c = 2.0 * a - 3.0 * t, e = a - 2.5 * t;
+    float d = a * (a - 3.0 * t) + 0.75 * t * t - b;
+    float p = 2.0 * x2 * (e - 2.0 * y2) * c - (e + 2.0 * x2) * d;
+    return I_SQRT_PI * y * t * p / (d * d + b * c * c);
+}
+
+// same as _voigt in ladder.py
+float voigt(float x, float y) {
+    float x2 = x * x, y2 = y * y;
+    if (x2 + y2 > WING * WING) return voigt_wing(x2, y2, y);
+    float c = VOIGT_L + y, t = 1.0 / (c * c + x2);
+    float a = (VOIGT_L * VOIGT_L - y2 - x2) * t, b = 2.0 * VOIGT_L * x * t;
+    float r = 2.0 * a, s = a * a + b * b, p = 0.0, q = 0.0;
+    for (int i = 0; i < 19; i++) {
+        float next = SERIES[i] + r * p - s * q;
+        q = p;
+        p = next;
+    }
+    float re = SERIES[19] + a * p - s * q, im = b * p;
+    float u = c * t, v = x * t;
+    float k = 2.0 * (re * (u * u - v * v) - im * 2.0 * u * v) + I_SQRT_PI * u;
+    return max(k, I_SQRT_PI * y / (1.0 + x2 + y2));  // rounding errors
+}
+
 void main() {
     uint j = gl_GlobalInvocationID.x;
     if (j >= S) return;
@@ -51,7 +84,7 @@ void main() {
 
     // the same for all lines of this grid point, with a relative error of h / position
     float v = start + float(j) * h;
-    float gamma_G = gG * v;
+    float i_width = SQRT_LN2 / (gG * v);
     float emission = 1.0 - exp(-c2T * v);
 
     for (uint i = first[j]; i < first[j + 1]; i++) {
@@ -59,29 +92,19 @@ void main() {
         float strength = exp(lines[5 * i + 1] - c2T * lines[5 * i + 2]) * emission;
         float gamma_L = p * lines[5 * i + 3] * exp(lines[5 * i + 4] * log_rT);
 
-        // Voigt width and area: same formulas as _widths in ladder.py, if trunc > 7 widths
-        float l = 2.0 * gamma_L, g = 2.0 * gamma_G;
-        float s = (l - g) / (l + g);
-        float width = (l + g) * (1.0 - 0.18121 * (1.0 - s * s)
-            - (0.023665 * exp(0.6 * s) + 0.00418 * exp(-1.9 * s)) * sin(PI * s));
-        float rL = l / width, rG = 1.0 - rL;
-        float c = 0.016 * rG * rL;
-        float x = trunc / width;
-        float x125 = x * sqrt(sqrt(x));
-        float tails = rL * atan(1.0 / (2.0 * x))
-            - 20.0 * c * (1.0 / (1.25 * x125) - 10.0 / (3.5 * x125 * x125 * x));
-        float area = width * (rG * AREA_GAUSS + rL * AREA_LORENTZ + c * AREA_REST - tails);
-        float factor = strength / area, i_width = 1.0 / width;
+        // area: same formula as _widths in ladder.py, if the truncation is far enough
+        float y = gamma_L * i_width;
+        float r = gamma_L * gamma_L + trunc * trunc;
+        float tails = atan(gamma_L / trunc)
+            + 0.5 * trunc * gamma_L / (i_width * i_width * r * r);
+        float area = (1.0 - 2.0 / PI * tails) / (I_SQRT_PI * i_width);
+        float factor = strength / area;
 
         for (int k = 0; k < M; k++) {
             float d = abs(kernels[6 * k] - offset);
-            float y = d * i_width, y2 = y * y;
-            float y225 = y2 * sqrt(sqrt(y));
-            float shape = rG * exp(-2.772 * y2) + rL / (1.0 + 4.0 * y2)
-                + c * (exp(-0.4 * y225) - 10.0 / (10.0 + y225));
             float window = smooth_step((d - kernels[6 * k + 2]) * kernels[6 * k + 3])
                 - smooth_step((d - kernels[6 * k + 4]) * kernels[6 * k + 5]);
-            sum[k] += factor * kernels[6 * k + 1] * shape * window;
+            sum[k] += factor * kernels[6 * k + 1] * voigt(d * i_width, y) * window;
         }
     }
     for (int k = 0; k < M; k++) sticks[j * M + k] = sum[k];
