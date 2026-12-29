@@ -57,7 +57,7 @@ def calc_spectrum(
     parsum_mode="full summation",
     optimization=Default("ladder"),
     chunksize=None,
-    broadening_method="voigt_poly",
+    broadening_method="voigt_schreier2019",
     overpopulation=None,
     name=None,
     save_to="",
@@ -267,14 +267,14 @@ def calc_spectrum(
         - ``"ladder"`` : line centers are computed on a fine grid and line wings on coarser grids. Lines are computed
           one by one if there are few of them, or with shared kernels if there are many. It is fast in both cases. The
           relative error is usually below 1e-3 (it reached 4e-3 in tests with very different line widths). It requires
-          ``broadening_method="voigt_poly"``. See :py:func:`~radis.lbl.ladder.sum_lines`.
+          ``broadening_method="voigt_schreier2019"``. See :py:func:`~radis.lbl.ladder.sum_lines`.
         - ``"LDM-linear"`` : lines are projected on a database of line shapes (LDM), with weights equal to their
           relative position in the grid. See [Spectral-Synthesis-Algorithm]_
         - ``"LDM-min-RMS"`` : same, with weights optimized by analytical minimization of the RMS-error.
           See [Spectral-Synthesis-Algorithm]_
         - ``None`` : no lineshape interpolation is performed and the lineshape of all lines is calculated.
 
-        Default ``"ladder"`` if ``broadening_method="voigt_poly"`` (the default), and ``"LDM-linear"`` with the other
+        Default ``"ladder"`` if ``broadening_method="voigt_schreier2019"`` (the default), and ``"LDM-linear"`` with the other
         broadening methods. Calculations on GPU always use ``"LDM-linear"``.
 
         .. note::
@@ -814,10 +814,6 @@ def _calc_spectrum_one_molecule(
         # diluent_other_than_air = len(diluent) > 1 or (
         #     len(diluent) == 1 and "air" not in diluent
         # )
-    if diluent_other_than_air and compare(databank, "exomol"):
-        raise NotImplementedError(
-            "Only air broadening is implemented in RADIS with ExoMol. Please reach out on https://github.com/radis/radis/issues"
-        )
 
     # Load databank
     # -------------

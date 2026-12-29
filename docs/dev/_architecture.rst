@@ -95,6 +95,7 @@ Methods from the Flow Chart: this methods are called successively from the
 
 - Voigt Broadening: methods of :py:class:`~radis.lbl.broadening.BroadenFactory` :
 
+    - :py:func:`radis.lbl.broadening.voigt_lineshape_schreier2019`
     - :py:func:`radis.lbl.broadening.voigt_lineshape`
     - :py:func:`radis.lbl.broadening.whiting1968`
     - :py:meth:`radis.lbl.broadening.BroadenFactory._calc_broadening_FWHM`
