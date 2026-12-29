@@ -156,7 +156,8 @@ GEISA is a good example to copy. To add ``databank="mydb"``:
 1. ``radis/api/mydbapi.py``: a parser that returns a DataFrame with the RADIS column names, and a subclass of
    :py:class:`~radis.api.dbmanager.DatabaseManager` that defines ``fetch_urlnames``, ``parse_to_local_file`` and
    ``register``.
-2. ``radis/io/mydb.py``: ``fetch_mydb``. Export it in ``radis/io/__init__.py`` and ``radis/__init__.py``.
+2. ``radis/io/mydb.py``: ``fetch_mydb``. Export it in ``radis/io/__init__.py`` (``__all__`` and ``_lazy_imports``) and in
+   ``radis/__init__.py`` (``__all__`` and ``_EXPORT_TO_MODULE``).
 3. ``radis/lbl/loader.py``, ``fetch_databank``: add the name to the list of sources, set its ``dbformat``, and add the
    branch that calls ``fetch_mydb``. Add a new format to both ``KNOWN_DBFORMAT`` and
    ``drop_auto_columns_for_dbformat``: an ``assert`` at import checks that they match.

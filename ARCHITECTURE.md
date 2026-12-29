@@ -15,3 +15,33 @@ calc_spectrum                        radis/lbl/calc.py       one SpectrumFactory
       line widths and broadening     radis/lbl/broadening.py
   -> Spectrum                        radis/spectrum/spectrum.py   units, slit, plot, compare, save
 ```
+
+## Which package imports which
+
+Imports at the top of the files, without the tests:
+
+| Package | Imports | Role |
+|---|---|---|
+| `misc`, `phys` | nothing else in RADIS | helpers, units, constants |
+| `db` | `levels`, `misc`, `phys` | molecules, isotopes, molecular constants |
+| `api` | `db`, `misc`, `phys`, `tools` | parse and cache the line databases |
+| `io` | `api`, `db`, `misc` | `fetch_*` functions |
+| `levels` | `api`, `db`, `lbl`, `misc`, `phys` | energies, partition functions |
+| `spectrum` | `db`, `misc`, `phys` | the `Spectrum` class |
+| `tools` | `api`, `db`, `misc`, `phys`, `spectrum` | slit, fit, line survey |
+| `gpu` | `misc` | GPU broadening, loaded only by `eq_spectrum_gpu` |
+| `lbl` | all of the above except `gpu` | the calculation |
+| `los` | `misc`, `spectrum` | several slabs |
+
+The classes with the most links to the rest of the code, so the riskiest to change: `Spectrum` (by far), `BaseFactory`,
+`DatabankLoader`, `DatabaseManager` (`api/dbmanager.py`) and `DataFileManager` (`api/hdf5.py`).
+
+## Import traps
+
+- **`import radis` loads almost nothing.** `radis/__init__.py` loads a submodule when one of its names is first used. A new
+  public name goes in both `__all__` and `_EXPORT_TO_MODULE`.
+- **`db` and `levels` need each other, and so do `levels` and `lbl`.** So `radis.levels.energies_co2`,
+  `radis.levels.vibrating_rotor` and `radis.levels.partfunc_cdsd` raise a circular `ImportError` when they are the first
+  thing imported. Import `radis.db` first (`radis.lbl` for `partfunc_cdsd`).
+- **Many imports are inside functions on purpose**, to avoid such a cycle or to start faster. Before you move one to the top
+  of a file, check that the module can still be imported alone: `python -c "import radis.<package>.<module>"`.

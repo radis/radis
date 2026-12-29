@@ -35,7 +35,7 @@ w, T = s.get("transmittance", wunit="cm-1")
   and check that halving it changes nothing.
 - **`neighbour_lines`** is 0 by default: lines just outside the range are ignored, so the edges of the spectrum are
   wrong. Set a few cm-1 (more at high pressure), or calculate a wider range and `crop` it.
-- **`truncation`** is 50 cm-1 by default; keep it. `truncation=None` works only with `broadening_method="fft"`.
+- **`truncation`** is 50 cm-1 by default. `truncation=None` is not necessarily more physical (real lineshapes are not infinite Voigt).
 - **`apply_slit` uses nm by default**, even on a spectrum in cm-1. Always give the unit.
 - **Names:** before the slit, only `transmittance_noslit` and `radiance_noslit` exist. `apply_slit` creates
   `transmittance` and `radiance`. `abscoeff` and `absorbance` never include the slit. `absorbance` is

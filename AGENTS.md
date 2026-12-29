@@ -26,8 +26,8 @@ RADIS calculates infrared spectra line by line. This file only holds what is not
   obvious; NumPy-style vectorized operations over manual loops.
 - **Speed usually beats memory — but ask when in doubt.** If the memory cost is non-trivial
   (large allocations, caching that could exhaust RAM) and there is a reasonable trade-off, ask
-  the user instead of guessing. Never degrade correctness for speed or memory: results must
-  match the physics.
+  the user instead of guessing. Correctness always wins. Never degrade correctness for speed or memory:
+  any speed or memory optimization must preserve numerical output within the documented tolerances.
 - **Branch from `develop`**, open the pull request against `develop`, never push to `master`,
   never change the version number.
 - **Avoid new dependencies.** A new dependency goes in both `pyproject.toml` and
@@ -35,6 +35,10 @@ RADIS calculates infrared spectra line by line. This file only holds what is not
   new dependency is really needed before adding one.
 - **Pull request description.** Write a short PR description, readable for humans: the
   *what* and *why* in 30 seconds, facts and numbers first. Paste it into the pull request.
+  - All the relevant information goes in the description (the first message), and stays up to date:
+    a future reader should not have to read the comments to understand the pull request.
+  - Do not commit images to show a result. Attach them to the pull request or to the comment, with
+    `gh pr create`, `gh pr edit` or `gh pr comment` and `--attach ./figure.png` (`gh` 2.100 has it).
 
 ## Scientific provenance and attribution
 
