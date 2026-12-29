@@ -137,7 +137,9 @@ class LadderGPU(GPUApplication):
 
         Written by AI [Claude Opus 5.6]
         """
-        copies = vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+        copies = (
+            vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT
+        )
         kwargs["usage"] = usage | copies
         if self.cached:
             buffer = super().createBuffer(bufferSize, kind | self.cached, **kwargs)
