@@ -8,9 +8,9 @@ tests with shared kernels and Lorentz widths spread over a factor 20 or more. Th
 
 Steps of the calculation
 ------------------------
-The numbers are those of the RADIS paper, in preparation (2027), and of the figure in the
-documentation (:ref:`Lineshape optimizations <label_lbl_lineshape_optimizations>`). The
-docstring of each function says which step it does.
+The numbers are those of the RADIS paper, in preparation (2027), and of the figure in
+https://github.com/radis/radis/pull/1107. The docstring of each function says which step it
+does.
 
 1. Make groups of lines with similar Gauss widths.
 
@@ -61,7 +61,7 @@ physical, and it would need fine grids far from the line center.
 
 Where the approximations come from
 ----------------------------------
-- Line shape: [Whiting-1968]_, as in :py:func:`~radis.lbl.broadening.whiting1968`.
+- Line shape: [Whiting-1968]_, with :py:func:`~radis.lbl.broadening.whiting1968`.
 - Voigt width: [Olivero-1977]_, with :py:func:`~radis.lbl.broadening.olivero_1977`.
 - Grids with doubling steps, interpolated once for all lines: Fomin 1995
   (doi:10.1016/0022-4073(95)00029-K).
@@ -82,7 +82,7 @@ from math import ceil, floor, gamma, log2, pi, sin
 import numba as nb
 import numpy as np
 
-from radis.lbl.broadening import olivero_1977
+from radis.lbl.broadening import _whiting, _whiting_wing, olivero_1977
 
 # Numbers of 32 bits: precise enough here, and loops are faster than with 64 bits. In the
 # compiled functions, constants are also written F(...), else Numba would use 64 bits.
@@ -116,71 +116,6 @@ AREA_FRACTION = (  # 10 / (10 + x**2.25)
 
 # compiled version of the function used by the other methods
 _olivero = nb.njit(inline="always", **NJ)(olivero_1977)
-
-
-@nb.njit(inline="always", **NJ)
-def _exp(x):
-    """Fast exp(x) for x < 0, with a relative error of about 1e-5
-
-    exp(x) = exp(x / 256)**256. The first factor is computed with its Taylor series. Below
-    x = -40 the result is exp(-40), about 4e-18: small enough to be zero here. This is only
-    sums and products, so the processor computes several values at once.
-
-    Written by AI [Claude Opus 5.6]
-    """
-    y = max(x, F(-40)) * F(1 / 256)
-    # 1 + y + y**2 / 2! + y**3 / 3! + y**4 / 4! + y**5 / 5!
-    e = F(1) + y * (
-        F(1) + y * (F(1 / 2) + y * (F(1 / 6) + y * (F(1 / 24) + y * F(1 / 120))))
-    )
-    # power 256: square 8 times. Without a loop, else the code is not as fast
-    e *= e
-    e *= e
-    e *= e
-    e *= e  # noqa
-    e *= e
-    e *= e
-    e *= e
-    e *= e  # noqa
-    return e
-
-
-@nb.njit(inline="always", **NJ)
-def _whiting(x, ratio_L, correction, ratio_G):
-    """Voigt line shape of [Whiting-1968]_, not normalized. Used in steps 4a and 4b
-
-    Same formula as :py:func:`~radis.lbl.broadening.whiting1968`, written for one point and
-    numbers of 32 bits. The original function gives the same results, but the ladder would be
-    up to 3.6 times slower with it. ``test_ladder_line_shape`` checks that both are the same.
-
-    x: distance to the line center / Voigt full width
-    ratio_L: Lorentz full width / Voigt full width
-    ratio_G, correction: 1 - ratio_L and 0.016 * (1 - ratio_L) * ratio_L, computed once
-    for each line
-
-    Written by AI [Claude Opus 5.6]
-    """
-    x2 = x * x
-    x225 = x2 * np.sqrt(np.sqrt(x))  # x**2.25
-    return (
-        ratio_G * _exp(F(-2.772) * x2)
-        + ratio_L / (F(1) + F(4) * x2)
-        + correction * (_exp(F(-0.4) * x225) - F(10) / (F(10) + x225))
-    )
-
-
-@nb.njit(inline="always", **NJ)
-def _whiting_wing(x, ratio_L, correction):
-    """Same as _whiting without the exponentials (step 4a)
-
-    Used more than 4 widths away from the line center: they are below 1e-7 of its maximum.
-
-    Written by AI [Claude Opus 5.6]
-    """
-    x2 = x * x
-    x225 = x2 * np.sqrt(np.sqrt(x))
-    a, b = F(1) + F(4) * x2, F(10) + x225
-    return (ratio_L * b - correction * F(10) * a) / (a * b)  # only one division
 
 
 @nb.njit(inline="always", **NJ)

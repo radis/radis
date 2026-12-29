@@ -586,15 +586,6 @@ to calculate the lineshapes efficiently.
   ``broadening_method="voigt_poly"``: RADIS uses the LDM with other broadening methods, and on GPU.
   Learn more in :py:mod:`radis.lbl.ladder`.
 
-  .. figure:: ladder_steps.png
-      :alt: Diagram of the 6 steps of the ladder. 1: make groups of lines with similar Gauss widths. 2: choose the
-          grids and split line shapes between them. 3: for each grid, choose the faster of 4a and 4b. 4a: add lines
-          one by one. 4b: compute shared kernels, heights of lines and stick spectra, then convolve. 5: interpolate
-          from the coarsest grid to the finest. 6: output.
-
-      Steps of ``optimization="ladder"``. The same numbers are used in the code, see :py:mod:`radis.lbl.ladder`.
-      Figure from the RADIS paper, in preparation (2027).
-
 - *broadening width* : lineshapes are calculated on a reduced spectral range because the
   Voigt computation times scale linearly with that parameter.
   (Gaussian x Lorentzian calculation times scale as a square with that parameter.)

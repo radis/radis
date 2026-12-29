@@ -34,8 +34,7 @@ PRIVATE METHODS - BROADENING
 (all computational-heavy functions: calculates all lines broadening,
 convolve them, apply them on all calculated range)
 
-- :py:func:`radis.lbl.broadening.whiting`
-- :py:func:`radis.lbl.broadening._whiting_jit` : precompiled version
+- :py:func:`radis.lbl.broadening.whiting1968`
 - :py:meth:`radis.lbl.broadening.BroadenFactory._calc_broadening_HWHM`
 - :py:meth:`radis.lbl.broadening.BroadenFactory._voigt_broadening`
 - :py:meth:`radis.lbl.broadening.BroadenFactory._calc_lineshape`
@@ -63,7 +62,7 @@ Formula in docstrings generated with :py:func:`~pytexit.pytexit.py2tex` ::
 from warnings import warn
 
 import numpy as np
-from numba import float64, jit
+from numba import float64, jit, njit, vectorize
 from numpy import arange, exp
 from numpy import log as ln
 from numpy import pi, sin, sqrt, zeros, zeros_like
@@ -777,8 +776,7 @@ def voigt_lineshape(w_centered, hwhm_lorentz, hwhm_voigt, jit=True):
     Other Parameters
     ----------------
     jit: boolean
-        if ``True``, use just in time compiler. Usually faster when > 10k lines.
-        Default ``True``.
+        not used anymore: the calculation is always compiled.
 
     Returns
     -------
@@ -802,10 +800,7 @@ def voigt_lineshape(w_centered, hwhm_lorentz, hwhm_voigt, jit=True):
     wl = 2 * hwhm_lorentz  # HWHM > FWHM
     wv = 2 * hwhm_voigt  # HWHM > FWHM
 
-    if jit:
-        lineshape = _whiting_jit(w_centered, wl, wv)
-    else:
-        lineshape = whiting1968(w_centered, wl, wv)
+    lineshape = whiting1968(w_centered, wl, wv)
 
     # Normalization
     #    integral = wv*(1.065+0.447*(wl/wv)+0.058*(wl/wv)**2)
@@ -852,15 +847,84 @@ def voigt_FT(w_lineshape_ft, hwhmG, hwhmL):
 # Pseudo-voigts approximations:
 
 
+# Whiting formula, written only once. The functions below are included in the compiled code that
+# calls them. They keep the precision of their inputs: 32 bits in the ladder, else 64 bits.
+# After a change here, delete the Numba cache: it does not see changes made in another file.
+F = np.float32
+_inline = njit(inline="always", fastmath=True, error_model="numpy")
+
+
+@_inline
+def _exp(x):
+    """Fast exp(x) for x < 0, with a relative error of about 1e-5
+
+    exp(x) = exp(x / 256)**256. The first factor is computed with its Taylor series. Below
+    x = -40 the result is exp(-40), about 4e-18: small enough to be zero here. This is only
+    sums and products, so the processor computes several values at once.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    y = max(x, F(-40)) * F(1 / 256)
+    # 1 + y + y**2 / 2! + y**3 / 3! + y**4 / 4! + y**5 / 5!
+    e = F(1) + y * (
+        F(1) + y * (F(1 / 2) + y * (F(1 / 6) + y * (F(1 / 24) + y * F(1 / 120))))
+    )
+    # power 256: square 8 times. Without a loop, else the code is not as fast
+    e *= e
+    e *= e
+    e *= e
+    e *= e  # noqa
+    e *= e
+    e *= e
+    e *= e
+    e *= e  # noqa
+    return e
+
+
+@_inline
+def _whiting_wing(x, ratio_L, correction):
+    """[Whiting-1968]_ formula without its two exponentials, see _whiting
+
+    Enough at more than 4 widths from the line center: the exponentials are below 1e-7 there.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    x2 = x * x
+    x225 = x2 * sqrt(sqrt(x))  # x**2.25
+    a, b = F(1) + F(4) * x2, F(10) + x225
+    return (ratio_L * b - correction * F(10) * a) / (a * b)  # only one division
+
+
+@_inline
+def _whiting(x, ratio_L, correction, ratio_G):
+    """[Whiting-1968]_ formula for one point, see :py:func:`~radis.lbl.broadening.whiting1968`
+
+    x: distance to the line center / Voigt full width
+    ratio_L: Lorentz full width / Voigt full width
+    ratio_G, correction: 1 - ratio_L and 0.016 * (1 - ratio_L) * ratio_L, computed once
+    for each line by the ladder
+
+    Written by AI [Claude Opus 5.6]
+    """
+    x2 = x * x
+    x225 = x2 * sqrt(sqrt(x))  # x**2.25
+    return (
+        _whiting_wing(x, ratio_L, correction)
+        + ratio_G * _exp(F(-2.772) * x2)
+        + correction * _exp(F(-0.4) * x225)
+    )
+
+
+@vectorize([float64(float64, float64, float64)], cache=True)
 def whiting1968(w_centered, wl, wv):
     r"""A pseudo-voigt analytical approximation.
 
     .. math::
-        \Phi(w)=\left(1-\frac{w_l}{w_v}\right) \operatorname{exp}\left(-2.772{\left(\frac{w}{w_v}\right)}^{2.25}\right)+\frac{1\frac{w_l}{w_v}}{1+4{\left(\frac{w}{w_v}\right)}^{2.25}}+0.016\left(1-\frac{w_l}{w_v}\right) \frac{w_l}{w_v} \left(\operatorname{exp}\left(-0.4w_{wv,225}\right)-\frac{10}{10+{\left(\frac{w}{w_v}\right)}^{2.25}}\right)
+        \Phi(w)=\left(1-\frac{w_l}{w_v}\right) \operatorname{exp}\left(-2.772{\left(\frac{w}{w_v}\right)}^2\right)+\frac{\frac{w_l}{w_v}}{1+4{\left(\frac{w}{w_v}\right)}^2}+0.016\left(1-\frac{w_l}{w_v}\right) \frac{w_l}{w_v} \left(\operatorname{exp}\left(-0.4{\left(\frac{w}{w_v}\right)}^{2.25}\right)-\frac{10}{10+{\left(\frac{w}{w_v}\right)}^{2.25}}\right)
 
     Parameters
     ----------
-    w_centered: 2D array
+    w_centered: array
         broadening spectral range for all lines
     wl: array
         Lorentzian FWHM
@@ -875,83 +939,17 @@ def whiting1968(w_centered, wl, wv):
 
     Notes
     -----
-    Performances:
-
-    using @jit yield a performance increase from 8.9s down to 5.1s
-    on a 50k lines, 250k wavegrid case (performances.py)
+    Compiled with Numba, and also used by ``optimization="ladder"``. Exponentials are calculated
+    with a relative error below 1e-5.
 
     See Also
     --------
     :py:func:`~radis.lbl.broadening.olivero_1977`
 
     """
-    # Calculate some temporary arrays
-    # ... fasten up the calculation by 25% (ex: test on 20 cm-1, ~6000 lines:
-    # ... 20.5.s > 16.5s) on the total eq_spectrum calculation
-    # ... w_wv is typically a (10.001, 1997) array
-    w_wv = w_centered / wv  # w_centered can be ~500 Mb
-    w_wv_2 = w_wv**2
-    wl_wv = wl / wv
-    w_wv_225 = np.abs(w_wv) ** 2.25
-
-    # Calculate!  (>>> this is the performance bottleneck <<< : ~ 2/3 of the time spent
-    #              on lineshape equation below + temp array calculation above
-    #              In particular exp(...) and ()**2.25 are very expensive <<< )
-    # ... Voigt 1st order approximation
-    lineshape = (
-        (1 - wl_wv) * exp(-2.772 * w_wv_2)
-        + wl_wv * 1 / (1 + 4 * w_wv_2)
-        # ... 2nd order correction
-        + 0.016 * (1 - wl_wv) * wl_wv * (exp(-0.4 * w_wv_225) - 10 / (10 + w_wv_225))
-    )
-    return lineshape
-
-
-@jit(
-    float64[:, :](float64[:, :], float64[:, :], float64[:, :]),
-    nopython=True,
-    cache=True,
-)
-def _whiting_jit(w_centered, wl, wv):
-    """
-    Parameters
-    ----------
-    wl: array
-        Lorentzian FWHM
-    wv: array
-        Voigt FWHM
-    w_centered: 2D array
-        broadening spectral range for all lines
-
-    Notes
-    -----
-    Performances:
-
-    using @jit yield a performance increase from 8.9s down to 5.1s
-    on a 50k lines, 250k wavegrid case (performances.py)
-    """
-    # Calculate some temporary arrays
-    # ... fasten up the calculation by 25% (ex: test on 20 cm-1, ~6000 lines:
-    # ... 20.5.s > 16.5s) on the total eq_spectrum calculation
-    # ... w_wv is typically a (10.001, 1997) array
-
-    w_wv = w_centered / wv  # w_centered can be ~500 Mb
-    w_wv_2 = w_wv**2
-    wl_wv = wl / wv
-    w_wv_225 = np.abs(w_wv) ** 2.25
-
-    # Calculate!  (>>> this is the performance bottleneck <<< : ~ 2/3 of the time spent
-    #              on lineshape equation below + temp array calculation above
-    #              In particular exp(...) and ()**2.25 are very expensive <<< )
-    # ... Voigt 1st order approximation
-
-    lineshape = (
-        (1 - wl_wv) * exp(-2.772 * w_wv_2)
-        + wl_wv * 1 / (1 + 4 * w_wv_2)
-        # ... 2nd order correction
-        + 0.016 * (1 - wl_wv) * wl_wv * (exp(-0.4 * w_wv_225) - 10 / (10 + w_wv_225))
-    )
-    return lineshape
+    ratio_L = wl / wv
+    ratio_G = 1 - ratio_L
+    return _whiting(abs(w_centered / wv), ratio_L, 0.016 * ratio_G * ratio_L, ratio_G)
 
 
 # %% Tools

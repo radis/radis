@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from radis.lbl import ladder
-from radis.lbl.broadening import olivero_1977, whiting1968
+from radis.lbl.broadening import _exp, olivero_1977, whiting1968
 from radis.lbl.ladder import sum_lines
 
 
@@ -190,13 +190,17 @@ def test_ladder_line_shape(*args, **kwargs):
     from scipy.integrate import quad
 
     x = np.linspace(-39, 0, 1000, dtype=np.float32)
-    assert np.allclose([ladder._exp(i) for i in x], np.exp(x), rtol=5e-5)
+    assert np.allclose([_exp(i) for i in x], np.exp(x), rtol=5e-5)
     trunc = 5.0
     for l, g in [(0.07, 0.002), (0.002, 0.07), (0.05, 0.05), (1e-6, 0.01)]:
         width, ratio_L, area = ladder._widths(l, g, trunc)
         assert np.isclose(width, olivero_1977(2 * g, 2 * l), rtol=1e-12)
         x = np.linspace(0, 20, 500)
-        ref = whiting1968(x * width, 2 * l, width)
+        # Whiting formula written again, with exact exponentials
+        r = 2 * l / width
+        ref = (1 - r) * np.exp(-2.772 * x**2) + r / (1 + 4 * x**2)
+        ref += 0.016 * (1 - r) * r * (np.exp(-0.4 * x**2.25) - 10 / (10 + x**2.25))
+        assert np.allclose(whiting1968(-x * width, 2 * l, width), ref, rtol=1e-5)
         par = np.float32([ratio_L, 0.016 * (1 - ratio_L) * ratio_L, 1 - ratio_L])
         shape = [ladder._whiting(np.float32(i), *par) for i in x]
         assert np.allclose(shape, ref, rtol=5e-5, atol=1e-9)
