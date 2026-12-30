@@ -1791,7 +1791,7 @@ class DatabankLoader(object):
             If ``None``, the value given on Factory creation is used. Default ``True``
         load_energies: boolean
             if ``False``, dont load energy levels. This means that nonequilibrium
-            spectra cannot be calculated, but it saves some memory. Default ``True``
+            spectra cannot be calculated, but it saves some memory. Default ``False``
             This argument only affects molecules.
         include_neighbouring_lines: bool
             ``True``, includes off-range, neighbouring lines that contribute
@@ -1837,6 +1837,56 @@ class DatabankLoader(object):
         References
         ----------
         .. [1] `HAPI: The HITRAN Application Programming Interface <http://hitran.org/hapi>`_
+
+        Examples
+        --------
+        Load a databank registered in ``~/radis.json``::
+
+            from radis import SpectrumFactory
+
+            sf = SpectrumFactory(
+                wavenum_min=2000,
+                wavenum_max=2300,
+                pressure=1,  # bar
+                isotope="1,2,3",
+                mole_fraction=0.1,
+                path_length=1,  # cm
+            )
+            sf.load_databank("HITRAN-CO-TEST")
+            s = sf.eq_spectrum(Tgas=700)
+
+        Load a local HITRAN file directly for a nonequilibrium calculation::
+
+            from radis import SpectrumFactory
+            from radis.test.utils import getTestFile
+
+            sf = SpectrumFactory(
+                wavenum_min=2380,
+                wavenum_max=2398,
+                pressure=1,  # bar
+                isotope="1",
+                mole_fraction=0.1,
+                path_length=1,  # cm
+            )
+            sf.load_databank(
+                path=getTestFile("hitran_co2_626_bandhead_4165_4200nm.par"),
+                format="hitran",
+                load_columns="noneq",
+                load_energies=True,
+            )
+            s = sf.non_eq_spectrum(Tvib=600, Trot=300)
+
+        Load a local CDSD-HITEMP file and regenerate cache file::
+
+            from radis import SpectrumFactory
+            from radis.test.utils import getTestFile
+
+            sf = SpectrumFactory(wavenum_min=2283.7, wavenum_max=2285.1, pressure=1)
+            sf.load_databank(
+                path=getTestFile("cdsd_hitemp_09_fragment.txt"),
+                format="cdsd-hitemp",
+                db_use_cached="regen",
+            )
         """
         self.profiler.start("db_loading", self._db_loading_profiler_level())
 
