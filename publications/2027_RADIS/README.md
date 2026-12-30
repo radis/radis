@@ -6,7 +6,7 @@ The scripts that draw the figures of the line shape section, and the data they n
 |---|---|---|---|
 | A, steps of the ladder | `python fig3_ladder_steps.py`: an editable PowerPoint slide (needs `python-pptx`) | none | `dfa5b620` |
 | B, same spectrum with LBL, LDM and ladder | `python fig1_accuracy.py` | test files of RADIS | `dfa5b620` |
-| C, time against the number of lines | `python fig2_speed.py` (about 25 minutes, one thread: set `NUMBA_NUM_THREADS=1`) | test files of RADIS | `dfa5b620` |
+| C, time against the number of lines | `python fig2_speed.py "1 core of AWS Graviton3" "2.6 GHz, 2 GB RAM"`: the text goes in the legend. About 2 minutes, one thread: set `NUMBA_NUM_THREADS=1` | test files of RADIS | `dfa5b620` |
 | D, error against time, RADIS and ten other methods | `cd benchmark`, then `python fig_codes.py figure_D.png` | `radis_opt.csv`, `broadening.csv` | not needed |
 | 21, kernels one by one | `python kernels_step_by_step.py kernels.png` | none | `dfa5b620` |
 
@@ -28,6 +28,6 @@ To draw the figure again, only the last files are needed. To measure again, in `
 3. `score.py <case>` gives the error of each spectrum against the exact sum of Voigt profiles, `exact.py`.
 4. `collect.py` gathers the results in `code_comparison.csv`, here `all_codes.csv`.
 
-Times are those of one core of an AWS Graviton3 processor. In the files, `optold` is RADIS with the Voigt function of Whiting (1968), measured with `dfa5b620`, and `optnew` is RADIS with the one of Schreier (2019), measured with a test version of the branch `ladder` that was not published. `radis_opt_run.py` works with `dfa5b620` and with the branch `ladder`. Measured again with `2c00899c` of that branch, for `co`, `b1` and `b2` (all methods except line by line): same errors, times within 7 %.
+All times of figures C and D were measured on the same type of computer, AWS `c7g.medium`: one core of a Graviton3 processor (ARM Neoverse V1, 2.6 GHz) and 2 GB of memory. In the files, `optold` is RADIS with the Voigt function of Whiting (1968), measured with `dfa5b620`, and `optnew` is RADIS with the one of Schreier (2019), measured with a test version of the branch `ladder` that was not published. `radis_opt_run.py` works with `dfa5b620` and with the branch `ladder`. Measured again with `2c00899c` of that branch, for `co`, `b1` and `b2` (all methods except line by line): same errors, times within 7 %.
 
 Scripts and text written by AI [Claude Opus 5.6].

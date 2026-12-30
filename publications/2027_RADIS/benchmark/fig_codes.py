@@ -220,7 +220,7 @@ for ax, (case, title) in zip(axs.flat, CASES.items()):
         drawn += 1
 assert drawn == 39 + 19, drawn
 for ax in axs[1]:
-    ax.set_xlabel("Time of the broadening step (s), 1 CPU")
+    ax.set_xlabel("Time of the broadening step (s)")
 for ax in axs[:, 0]:
     ax.annotate(
         "RMS error against the exact sum (%)",
@@ -252,6 +252,7 @@ fig.legend(
         key("D", "#9aa1aa", 4),
         key("s", "#444b55", 4.9),
         key("s", "#444b55", 4.9, True),
+        key("", INK, 0),
     ],
     [
         "RADIS, Whiting (1968) Voigt function",
@@ -259,6 +260,7 @@ fig.legend(
         "Other fast methods",
         "Other line-by-line codes",
         "Same, time estimated from part of the lines",
+        "Times: 1 core of AWS Graviton3, 2.6 GHz, 2 GB RAM",
     ],
     loc="outside upper left",
     ncols=2,

@@ -1,5 +1,9 @@
-"""Figure 2: time of the line shape step against the number of lines."""
+"""Figure 2: time of the line shape step against the number of lines.
 
+python fig2_speed.py ["processor and memory, written in the legend"]
+"""
+
+import sys
 import time
 
 import numpy as np
@@ -17,7 +21,7 @@ rng = np.random.default_rng(0)
 def best_time(f):
     f()  # first call not counted: it compiles the code
     t = []
-    for _ in range(3):
+    for _ in range(8):
         t0 = time.perf_counter()
         f()
         t.append(time.perf_counter() - t0)
@@ -38,7 +42,8 @@ for n in N:
             hwhm_gauss=rng.uniform(0.002, 0.003, n),
         )
     )
-    some = lines[:1000]  # LBL time is proportional to N: measured on 1000 lines at most
+    # LBL time is proportional to N: measured on 1000 lines at most, over the whole range
+    some = lines[:: max(1, n // 1000)]
     t["LBL"].append(best_time(lambda: lbl(sf["LDM"].wavenumber, some)) * n / len(some))
     for name, f in sf.items():
         t[name].append(best_time(lambda: radis_lineshape(f, lines)))
@@ -48,5 +53,5 @@ fig, ax = plt.subplots(figsize=(3.5, 2.8), layout="constrained")
 for (name, y), marker in zip(t.items(), "so^"):
     ax.loglog(N, y, marker + "-", color=COLOR[name], ms=3.5, mfc="white", label=name)
 ax.set(xlabel="Number of lines", ylabel="Time (s)")
-ax.legend()
+ax.legend(title="\n".join(sys.argv[1:]), title_fontsize=7)
 save(fig, "fig2_speed")
