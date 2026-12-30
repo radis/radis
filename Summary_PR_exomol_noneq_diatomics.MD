@@ -36,12 +36,15 @@ file.
 | `docs/features/features.rst` | reworded stale "electronic states" limitation |
 | `radis/test/lbl/test_exomol_noneq.py` | **new** — fast unit tests (no database): `_count_atoms`, polyatomic guard, diatomic guard not triggered |
 | `radis/test/validation/exomol_noneq_diatomics/plot_3pane.py` | **new** — shared three-pane (linear/log/difference) comparison-plot helper, paper style |
-| `radis/test/validation/exomol_noneq_diatomics/test_validation_vs_pyexocross_H2_BX.py` | **new** — H2 B–X validation vs stored PyExoCross cross-sections (`needs_connection` only for the RADIS ExoMol download; **no PyExoCross install needed**), optional `plot=True` three-pane figure |
+| `radis/test/validation/exomol_noneq_diatomics/test_validation_vs_pyexocross_H2_BX.py` | **new** — H2 B–X validation vs stored PyExoCross cross-sections (**offline**: committed ExoMol test DB, **no PyExoCross install needed**), optional `plot=True` three-pane figure |
 | `radis/test/validation/exomol_noneq_diatomics/test_validation_vs_pyexocross_H2_BX_data/` | **new** — 2 stored PyExoCross cross-section CSVs (0.1 cm⁻¹ grid, ~380 KB each) |
 | `radis/test/validation/exomol_noneq_diatomics/make_px_reference.py` | **new** — standalone generator for the PyExoCross reference CSVs (needs PyExoCross + internet; re-run only if the PyX version or the ExoMol dataset changes) |
-| `radis/test/validation/exomol_noneq_diatomics/test_validation_H2_BX_reference.py` | **new** — H2 B–X regression vs pre-calculated reference spectra (LTE 10 000 K + 3-temperature non-eq), Specair-OH pattern, optional `plot=True` |
+| `radis/test/validation/exomol_noneq_diatomics/test_validation_H2_BX_reference.py` | **new** — H2 B–X regression vs pre-calculated reference spectra (LTE 10 000 K + 3-temperature non-eq), Specair-OH pattern, optional `plot=True`, offline (committed ExoMol test DB) |
 | `radis/test/validation/exomol_noneq_diatomics/test_validation_H2_BX_reference_data/` | **new** — 2 reference CSVs (wavelength_nm, radiance_W_cm2_nm_sr; 160 001 pts each) |
 | `radis/test/validation/exomol_noneq_diatomics/test_validation_vs_specair_OH_AX.py` (+ `_data/`) | **moved** into the folder above (from `radis/test/validation/`); data paths updated; old `plot_diff` optional plots replaced by the shared three-pane style |
+| `radis/test/files/exomol/H2/1H2/ARLR/` | **new** — local ExoMol H2 ARLR database committed for the offline H2 validation tests (`.def`, `.pf`, `.states.bz2` + `.states.hdf5`, `.trans.hdf5` window-restricted to 54 213–118 377 cm⁻¹ (688 KB), air `.broad`) |
+| `.gitignore` | exceptions for the committed ExoMol test database (un-ignores the 6 files; ignores the runtime `downloads__can_be_deleted` scratch folder) |
+| `.pre-commit-config.yaml` | `check-added-large-files` excludes the ExoMol test database folder (688 KB trans cache) |
 
 ## Validation
 
@@ -114,6 +117,12 @@ All molecular-transition validation tests live in one folder,
   difference panes, half-column paper style, shared x-axis, power-of-10
   rescaled axes, 300-dpi PNG).
 
+The H2 tests run **offline**: the ExoMol H2 ARLR database is committed in
+`radis/test/files/exomol/H2/1H2/ARLR/` (see the `.gitignore` exceptions),
+and `fetch_exomol`'s database-list lookup on exomol.com is stubbed (H2 has a
+single database: ARLR). The OH Specair test keeps `needs_connection`
+(OH MYTHOS is not committed).
+
 Every test above accepts an optional `plot=True` keyword (the `__main__`
 blocks use it) that saves its three-pane comparison figure to
 `<tempdir>/radis_noneq_validation_plots/`.
@@ -123,8 +132,9 @@ Results (re-run after the move, all plots generated and inspected):
 - Fast unit tests (`radis/test/lbl/test_exomol_noneq.py`): 3/3 PASS.
 - Validation tests (`test_validation_vs_pyexocross_H2_BX.py`): 3/3 PASS
   (LTE integral ratio 0.9996, non-eq 0.9996, equilibrium limit
-  1.000000; ~13 s on cached data; downloads ExoMol H2 ARLR for RADIS on
-  first run; PyExoCross not required — stored reference curves).
+  1.000000; ~13 s on cached data; runs offline — committed ExoMol H2 ARLR
+  test DB, stubbed exomol.com database-list lookup; PyExoCross not required
+  — stored reference curves).
 - RADIS subset (lbl, levels, api; default `setup.cfg` marker filter): 80
   passed, 1 failed — the failure
   (`test_vaex_and_pandas_dataframe_load_databank`) is **pre-existing**

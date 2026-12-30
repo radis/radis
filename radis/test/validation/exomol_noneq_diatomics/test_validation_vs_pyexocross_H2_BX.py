@@ -31,8 +31,10 @@ Cases
    Telec at the same T (self-consistency). Acceptance: within 0.1%.
 
 All comparisons are optically thin (``self_absorption=False``). These tests
-need an internet connection (ExoMol H2 ARLR download for RADIS on first
-run).
+run offline: the ExoMol H2 ARLR database is committed in the repository at
+``radis/test/files/exomol/H2/1H2/ARLR/`` (see the ``.gitignore``
+exceptions), and the ExoMol "recommended database" lookup (normally scraped
+from exomol.com) is stubbed, since H2 has a single database.
 """
 
 import os
@@ -44,7 +46,7 @@ import pandas as pd
 import pytest
 
 from radis import SpectrumFactory, config
-from radis.test.utils import getValidationCase
+from radis.test.utils import getTestFile, getValidationCase
 from radis.test.validation.exomol_noneq_diatomics.plot_3pane import plot_3pane
 
 # Spectral window and grid
@@ -54,18 +56,34 @@ WSTEP = 0.01  # cm-1
 # Stored PyExoCross reference curves (see make_px_reference.py)
 DATA = "exomol_noneq_diatomics/test_validation_vs_pyexocross_H2_BX_data"
 
-# RADIS database cache. For local re-runs, point RADIS_NONEQ_RADISDB at an
-# existing download; otherwise a fresh temp cache is used (downloaded on
-# first run, needs_connection).
-RADIS_DB = os.environ.get(
-    "RADIS_NONEQ_RADISDB",
-    os.path.join(tempfile.gettempdir(), "radis_noneq_px_h2", "radisdb"),
-)
+# RADIS database cache: the ExoMol H2 ARLR database is committed in the
+# repository at radis/test/files/exomol (see the .gitignore exceptions), so
+# the tests run offline. For local re-runs against another cache, point
+# RADIS_NONEQ_RADISDB at an existing download.
+RADIS_DB = os.environ.get("RADIS_NONEQ_RADISDB", getTestFile("."))
 
 # Optional three-pane comparison plots (plot=True) are saved here.
 PLOT_DIR = os.path.join(tempfile.gettempdir(), "radis_noneq_validation_plots")
 H2_TITLE = r"H$_2$ B$^1\Sigma_u^+$ $-$ X, 1 bar, pure H$_2$"
 SIGMA_YLABEL = r"$\sigma$ (cm$^2$ molecule$^{-1}$)"
+
+
+@pytest.fixture(autouse=True)
+def _offline_exomol_db_list(monkeypatch):
+    """Stub the ExoMol database-list lookup so the tests run offline.
+
+    ``fetch_exomol`` always asks exomol.com for the list of available
+    databases (and the recommended one); with the H2 ARLR database
+    committed in ``radis/test/files/exomol``, the network answer is known
+    (H2 has a single database: ARLR).
+    """
+    import radis.io.exomol as exomol_io
+
+    monkeypatch.setattr(
+        exomol_io,
+        "get_exomol_database_list",
+        lambda *args, **kwargs: (["ARLR"], "ARLR"),
+    )
 
 
 def _radis_xsection(Tvib, Trot, Telec=None):
@@ -109,7 +127,6 @@ def _integral_ratio(w_r, I_r, w_p, I_p):
     return radis_on_px[ipk] / I_p[o_p][ipk], np.nansum(radis_on_px) / np.nansum(I_p)
 
 
-@pytest.mark.needs_connection
 def test_H2_BX_lte_vs_pyexocross(verbose=True, plot=False):
     """RADIS LTE (10000 K) vs stored PyExoCross LTE: cross-sections."""
     T = 10000.0
@@ -138,7 +155,6 @@ def test_H2_BX_lte_vs_pyexocross(verbose=True, plot=False):
     ), f"LTE integral ratio {integ:.4f} deviates from 1 by more than 1%"
 
 
-@pytest.mark.needs_connection
 def test_H2_BX_noneq_vs_pyexocross(verbose=True, plot=False):
     """RADIS 3-temperature non-eq vs stored PyExoCross (independently
     generated 3-temperature Boltzmann populations): cross-sections."""
@@ -174,7 +190,6 @@ def test_H2_BX_noneq_vs_pyexocross(verbose=True, plot=False):
     ), f"non-eq integral ratio {integ:.4f} deviates from 1 by more than 2%"
 
 
-@pytest.mark.needs_connection
 def test_H2_BX_equilibrium_limit(verbose=True, plot=False):
     """Self-consistency: at the same T, with and without explicit Telec.
 

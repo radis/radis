@@ -17,8 +17,11 @@ diatomic molecules:
 
 The tests recompute the spectra and compare against the stored reference
 files (``wavelength_nm,radiance_W_cm2_nm_sr``), following the Specair OH A-X
-pattern (see ``test_validation_vs_specair_OH_AX.py``). They need an internet
-connection (ExoMol H2 ARLR download on first run).
+pattern (see ``test_validation_vs_specair_OH_AX.py``). They run offline:
+the ExoMol H2 ARLR database is committed in the repository at
+``radis/test/files/exomol/H2/1H2/ARLR/`` (see the ``.gitignore``
+exceptions), and the ExoMol "recommended database" lookup (normally scraped
+from exomol.com) is stubbed, since H2 has a single database.
 """
 
 import os
@@ -29,12 +32,18 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from radis import Spectrum, SpectrumFactory
+from radis import Spectrum, SpectrumFactory, config
 from radis.misc.printer import printm
-from radis.test.utils import getValidationCase
+from radis.test.utils import getTestFile, getValidationCase
 from radis.test.validation.exomol_noneq_diatomics.plot_3pane import plot_3pane
 
 WMIN, WMAX = 89300.0, 90900.0
+
+# RADIS database cache: the ExoMol H2 ARLR database is committed in the
+# repository at radis/test/files/exomol (see the .gitignore exceptions), so
+# the tests run offline. For local re-runs against another cache, point
+# RADIS_NONEQ_RADISDB at an existing download.
+RADIS_DB = os.environ.get("RADIS_NONEQ_RADISDB", getTestFile("."))
 
 # Optional three-pane comparison plots (plot=True) are saved here.
 PLOT_DIR = os.path.join(tempfile.gettempdir(), "radis_noneq_validation_plots")
@@ -78,8 +87,27 @@ def _load_reference(csv_path):
     )
 
 
+@pytest.fixture(autouse=True)
+def _offline_exomol_db_list(monkeypatch):
+    """Stub the ExoMol database-list lookup so the tests run offline.
+
+    ``fetch_exomol`` always asks exomol.com for the list of available
+    databases (and the recommended one); with the H2 ARLR database
+    committed in ``radis/test/files/exomol``, the network answer is known
+    (H2 has a single database: ARLR).
+    """
+    import radis.io.exomol as exomol_io
+
+    monkeypatch.setattr(
+        exomol_io,
+        "get_exomol_database_list",
+        lambda *args, **kwargs: (["ARLR"], "ARLR"),
+    )
+
+
 def _setup_H2_factory():
     """Create a SpectrumFactory for the H2 B-X band (89300-90900 cm-1)."""
+    config["DEFAULT_DOWNLOAD_PATH"] = RADIS_DB
     sf = SpectrumFactory(
         wavenum_min=WMIN,
         wavenum_max=WMAX,
@@ -117,7 +145,6 @@ def _compare_to_reference(s_radis, s_ref):
     return int_ratio, max_diff
 
 
-@pytest.mark.needs_connection
 def test_H2_BX_lte_vs_reference(verbose=True, plot=False):
     """RADIS optically-thin LTE (10000 K) vs pre-calculated reference."""
     s_ref = _load_reference(
@@ -149,7 +176,6 @@ def test_H2_BX_lte_vs_reference(verbose=True, plot=False):
     ), f"Regression: LTE max|diff|/peak {max_diff:.3e} exceeds 1e-4"
 
 
-@pytest.mark.needs_connection
 def test_H2_BX_noneq_vs_reference(verbose=True, plot=False):
     """RADIS 3-temperature non-eq (Tvib=2000, Trot=1000, Telec=10000) vs
     pre-calculated reference."""
