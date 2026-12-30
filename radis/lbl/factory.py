@@ -1714,9 +1714,9 @@ class SpectrumFactory(BandFactory):
             s2 = sf.non_eq_spectrum(Tvib=(2000, 2000, 2000), Trot=600, path_length=1, pressure=1)
 
         ExoMol multi-state diatomic molecules. For an ExoMol database, the
-        rovibrational energy levels (needed to build the 4-temperature
-        populations) are read from the ExoMol ``.states`` file, so the databank
-        must be fetched with ``load_energies=True`` ::
+        rovibrational energy levels (needed to build the 3-temperature
+        Tvib/Trot/Telec populations) are read from the ExoMol ``.states``
+        file, so the databank must be fetched with ``load_energies=True`` ::
 
             from radis import SpectrumFactory
             sf = SpectrumFactory(
@@ -1771,7 +1771,7 @@ class SpectrumFactory(BandFactory):
             self.input.Telec = Telec
             singleTvibmode = True  # to trigger calc_populations_noneq below
         else:
-            # 4-temperature (electronic) non-equilibrium spectra are only
+            # 3-temperature (electronic) non-equilibrium spectra are only
             # supported for ExoMol multi-state *diatomic* molecules (OH, H2,
             # CH, ...). Polyatomic ExoMol datasets are not supported.
             if (
@@ -1780,7 +1780,7 @@ class SpectrumFactory(BandFactory):
                 and _count_atoms(self.input.species) > 2
             ):
                 raise NotImplementedError(
-                    f"4-temperature (electronic) non-equilibrium spectra are "
+                    f"3-temperature (electronic) non-equilibrium spectra are "
                     "only supported for ExoMol multi-state *diatomic* molecules "
                     f"(e.g. OH, H2, CH). {self.input.species} is a polyatomic "
                     "molecule, which is not (yet) supported. Use an equilibrium "
@@ -1835,10 +1835,10 @@ class SpectrumFactory(BandFactory):
         # Warn about electronic spectra accuracy for molecules
         if not self.input.isatom and Telec is not None:
             self.warn(
-                "Non-equilibrium electronic (4-temperature) spectra are "
+                "Non-equilibrium electronic (3-temperature) spectra are "
                 "supported for ExoMol multi-state diatomic molecules "
                 "(e.g. OH A-X, H2 B-X), validated against PyExoCross. "
-                "See radis.test.validation.test_validation_vs_pyexocross_* "
+                "See radis.test.validation.exomol_noneq_diatomics "
                 "for the current validation status.",
                 "ElectronicSpectraWarning",
             )

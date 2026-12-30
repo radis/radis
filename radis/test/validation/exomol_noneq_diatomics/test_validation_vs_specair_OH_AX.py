@@ -125,9 +125,7 @@ def test_OH_AX_eq_vs_specair(verbose=True, plot=False):
     )
 
     sf = _setup_OH_factory()
-    s_radis = sf.non_eq_spectrum(
-        Ttrans=400, Trot=400, Tvib=400, Telec=10000, name="RADIS"
-    )
+    s_radis = sf.non_eq_spectrum(Trot=400, Tvib=400, Telec=10000, name="RADIS")
     s_radis.apply_slit(0.1)
 
     ratio = _integrate_radiance(s_radis) / _integrate_radiance(s_specair)
@@ -151,13 +149,13 @@ def test_OH_AX_eq_vs_specair(verbose=True, plot=False):
 def test_OH_AX_eq_vs_noneq_self_consistency(verbose=True, plot=False):
     """Test 2: RADIS eq_spectrum vs non_eq_spectrum at same temperature.
 
-    At thermal equilibrium (Tvib=Trot=Ttrans=400K, no Telec), both code
-    paths should produce identical spectra within numerical error.
+    At thermal equilibrium (Tvib=Trot=400K, no Telec), both code paths
+    should produce identical spectra within numerical error.
     """
     sf = _setup_OH_factory()
 
     s_eq = sf.eq_spectrum(Tgas=400, name="RADIS-eq")
-    s_noneq = sf.non_eq_spectrum(Tvib=400, Trot=400, Ttrans=400, name="RADIS-noneq")
+    s_noneq = sf.non_eq_spectrum(Tvib=400, Trot=400, name="RADIS-noneq")
 
     I_eq = s_eq.get_integral("radiance_noslit")
     I_noneq = s_noneq.get_integral("radiance_noslit")
@@ -234,13 +232,13 @@ def test_OH_AX_noneq_vs_specair(verbose=True, plot=False):
         _save_3pane(
             s_radis_c2,
             s_Specair_c2,
-            "non-eq Case 2 (Ttrans=300, Trot=500, Tvib=2000, Telec=10000)",
+            "non-eq Case 2 (Tgas=300, Trot=500, Tvib=2000, Telec=10000)",
             "oh_ax_noneq_case2_vs_specair_3pane.png",
         )
         _save_3pane(
             s_radis_c3,
             s_Specair_c3,
-            "non-eq Case 3 (Ttrans=300, Trot=2000, Tvib=500, Telec=15000)",
+            "non-eq Case 3 (Tgas=300, Trot=2000, Tvib=500, Telec=15000)",
             "oh_ax_noneq_case3_vs_specair_3pane.png",
         )
 

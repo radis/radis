@@ -1,14 +1,15 @@
-# PR: 4-temperature (electronic) non-equilibrium spectra for ExoMol multi-state diatomic molecules
+# PR: 3-temperature (electronic) non-equilibrium spectra for ExoMol multi-state diatomic molecules
 
 Stacked on `#1121` (lineshape option) ← `#1110` (Voigt) ← `#1107` (ladder).
 Branch: `noneq_exomol_diatomics` (based on `origin/lineshape` @ `49f2e5d4`).
 
 ## Summary
 
-Extend RADIS non-equilibrium spectra to **electronic** (4-temperature)
-populations for **ExoMol multi-state diatomic molecules** (OH, H2, CH, ...),
-e.g. OH A–X and H2 B–X emission. The rovibrational energy levels needed to
-build the populations are read from the ExoMol `.states` file.
+Extend RADIS non-equilibrium spectra to **electronic** (3-temperature:
+Tvib, Trot, Telec) populations for **ExoMol multi-state diatomic molecules**
+(OH, H2, CH, ...), e.g. OH A–X and H2 B–X emission. The rovibrational energy
+levels needed to build the populations are read from the ExoMol `.states`
+file.
 
 - `non_eq_spectrum(..., Telec=...)` now works for ExoMol diatomics when the
   databank was fetched with `load_energies=True`.
@@ -36,7 +37,7 @@ build the populations are read from the ExoMol `.states` file.
 | `radis/test/lbl/test_exomol_noneq.py` | **new** — fast unit tests (no database): `_count_atoms`, polyatomic guard, diatomic guard not triggered |
 | `radis/test/validation/exomol_noneq_diatomics/plot_3pane.py` | **new** — shared three-pane (linear/log/difference) comparison-plot helper, paper style |
 | `radis/test/validation/exomol_noneq_diatomics/test_validation_vs_pyexocross_H2_BX.py` | **new** — H2 B–X validation vs PyExoCross (`needs_connection`), optional `plot=True` three-pane figure |
-| `radis/test/validation/exomol_noneq_diatomics/test_validation_H2_BX_reference.py` | **new** — H2 B–X regression vs pre-calculated reference spectra (LTE 10 000 K + 4-temperature non-eq), Specair-OH pattern, optional `plot=True` |
+| `radis/test/validation/exomol_noneq_diatomics/test_validation_H2_BX_reference.py` | **new** — H2 B–X regression vs pre-calculated reference spectra (LTE 10 000 K + 3-temperature non-eq), Specair-OH pattern, optional `plot=True` |
 | `radis/test/validation/exomol_noneq_diatomics/test_validation_H2_BX_reference_data/` | **new** — 2 reference CSVs (wavelength_nm, radiance_W_cm2_nm_sr; 160 001 pts each) |
 | `radis/test/validation/exomol_noneq_diatomics/test_validation_vs_specair_OH_AX.py` (+ `_data/`) | **moved** into the folder above (from `radis/test/validation/`); data paths updated; old `plot_diff` optional plots replaced by the shared three-pane style |
 
@@ -46,21 +47,24 @@ build the populations are read from the ExoMol `.states` file.
 
 Window 89300–90900 cm⁻¹ (~110–112 nm), the B–X 0–0 band (0–0 at 90,203 cm⁻¹,
 110.9 nm). ExoMol H2 ARLR, wstep 0.01 cm⁻¹, 1 bar, 1 cm, pure H2, air
-broadening, optically thin. Unit bridge: RADIS radiance ×1e4/(N·L) = PyExoCross
-per-molecule emission coefficient (cgs), confirmed to <0.1% in LTE.
+broadening, optically thin. Both codes compute the **absorption cross-section
+per molecule** (cm²/molecule per cm⁻¹) on the same wavenumber grid, so the
+curves are directly comparable in absolute value; the tests assert on the
+integral ratio.
 
 | Case | Peak ratio | Integral ratio |
 |------|-----------|----------------|
 | LTE (T = 10 000 K), PyX method 'L' | 0.9991 | 0.9996 |
-| 4-temperature (Tvib=2000, Trot=1000, Telec=10000), PyX method 'P' with independently generated populations | 0.9940 | 0.9998 |
-| eq-limit self-consistency: 3-T vs 4-T at same T (10 000 K) | ratio 1.0000 | < 0.1% |
+| 3-temperature (Tvib=2000, Trot=1000, Telec=10000), PyX method 'P' with independently generated populations | 0.9899 | 0.9996 |
+| eq-limit self-consistency: implicit vs explicit Telec at same T (10 000 K) | ratio 1.0000 | < 0.1% |
 
 Acceptance targets (LTE < 1%, non-eq < 1–2%, eq-limit < 0.1%) all met.
 
-Note: PyExoCross cannot reproduce RADIS 4-temperature mode with its own 'T'
-NLTE method (its electronic population is locked to Tvib because Evib
-includes Te); the comparison therefore uses PyX's 'P' (population file) mode
-fed with populations generated independently from the ExoMol `.states` file.
+Note: PyExoCross cannot reproduce RADIS electronic non-equilibrium with its
+own 'T' NLTE method (its electronic population is locked to Tvib because
+Evib includes Te); the comparison therefore uses PyX's 'P' (population file)
+mode fed with populations generated independently from the ExoMol `.states`
+file.
 
 ### OH A–X vs Specair (regression, existing pattern)
 
@@ -114,7 +118,7 @@ Results (re-run after the move, all plots generated and inspected):
 
 - Fast unit tests (`radis/test/lbl/test_exomol_noneq.py`): 3/3 PASS.
 - Validation tests (`test_validation_vs_pyexocross_H2_BX.py`): 3/3 PASS
-  (LTE integral ratio 0.9996, non-eq 0.9998, 3T/4T equilibrium limit
+  (LTE integral ratio 0.9996, non-eq 0.9996, equilibrium limit
   1.000000; ~13 s on cached data; downloads ExoMol H2 ARLR for RADIS +
   PyExoCross on first run).
 - RADIS subset (lbl, levels, api; default `setup.cfg` marker filter): 80
@@ -144,4 +148,4 @@ Results (re-run after the move, all plots generated and inspected):
   not part of this PR).
 - The stale cutoff-docstring drive-by fix (deliberately not included).
 - CH validation (see above).
-- Polyatomic ExoMol 4-temperature support (explicit `NotImplementedError`).
+- Polyatomic ExoMol electronic non-equilibrium support (explicit `NotImplementedError`).

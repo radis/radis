@@ -2,7 +2,7 @@
 """Regression tests: RADIS H2 B-X spectra vs pre-calculated reference spectra.
 
 The reference spectra were generated with the RADIS branch implementing
-4-temperature (electronic) non-equilibrium spectra for ExoMol multi-state
+3-temperature (electronic) non-equilibrium spectra for ExoMol multi-state
 diatomic molecules:
 
 - Database: ExoMol H2 ARLR (recommended multi-state line list)
@@ -12,8 +12,8 @@ diatomic molecules:
   air broadening, wstep 0.2 cm-1 (coarse grid: keeps the reference files
   under the 500 KB pre-commit limit; the test recomputes at the same
   resolution)
-- Case 1 (LTE): Tvib=Trot=Ttrans=10000 K (optically-thin equilibrium)
-- Case 2 (non-eq): Tvib=2000, Trot=1000, Telec=10000, Ttrans=1000 K
+- Case 1 (LTE): Tvib=Trot=10000 K (optically-thin equilibrium)
+- Case 2 (non-eq): Tvib=2000, Trot=1000, Telec=10000 K
 
 The tests recompute the spectra and compare against the stored reference
 files (``wavelength_nm,radiance_W_cm2_nm_sr``), following the Specair OH A-X
@@ -130,9 +130,7 @@ def test_H2_BX_lte_vs_reference(verbose=True, plot=False):
         )
     )
 
-    s = _setup_H2_factory().non_eq_spectrum(
-        Tvib=10000, Trot=10000, Ttrans=10000, name="RADIS"
-    )
+    s = _setup_H2_factory().non_eq_spectrum(Tvib=10000, Trot=10000, name="RADIS")
 
     int_ratio, max_diff = _compare_to_reference(s, s_ref)
     if verbose:
@@ -153,8 +151,8 @@ def test_H2_BX_lte_vs_reference(verbose=True, plot=False):
 
 @pytest.mark.needs_connection
 def test_H2_BX_noneq_vs_reference(verbose=True, plot=False):
-    """RADIS 4-temperature non-eq (Tvib=2000, Trot=1000, Telec=10000,
-    Ttrans=1000) vs pre-calculated reference."""
+    """RADIS 3-temperature non-eq (Tvib=2000, Trot=1000, Telec=10000) vs
+    pre-calculated reference."""
     s_ref = _load_reference(
         getValidationCase(
             join(
@@ -166,7 +164,7 @@ def test_H2_BX_noneq_vs_reference(verbose=True, plot=False):
     )
 
     s = _setup_H2_factory().non_eq_spectrum(
-        Tvib=2000, Trot=1000, Telec=10000, Ttrans=1000, name="RADIS"
+        Tvib=2000, Trot=1000, Telec=10000, name="RADIS"
     )
 
     int_ratio, max_diff = _compare_to_reference(s, s_ref)

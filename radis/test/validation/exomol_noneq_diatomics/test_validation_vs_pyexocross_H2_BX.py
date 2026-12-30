@@ -1,34 +1,35 @@
 # -*- coding: utf-8 -*-
-"""Validate RADIS H2 B-X 4-temperature non-equilibrium spectra against
-PyExoCross.
+"""Validate RADIS H2 B-X 3-temperature non-equilibrium absorption
+cross-sections against PyExoCross.
 
 Window
 ------
 89300-90900 cm-1 (~110-112 nm), the H2 B(1Sigma+)-X 0-0 band (0-0 at
 90203 cm-1, 110.86 nm). Database: ExoMol H2 ARLR (recommended multi-state
-line list).
+line list) in both codes.
 
-Tests
+Both codes compute the absorption cross-section per molecule
+(cm2/molecule per cm-1) on the same wavenumber grid (wstep 0.01 cm-1), so
+the curves are directly comparable in absolute value. The tests assert on
+the integral ratio; with ``plot=True`` a three-pane comparison figure
+(linear / log / difference) is saved to
+``<tempdir>/radis_noneq_validation_plots/``.
+
+Cases
 -----
-1. ``test_H2_BX_lte_vs_pyexocross``: RADIS ``non_eq(T,T,T)`` (optically thin)
-   vs PyExoCross LTE (``abs_emi='Em'``). Validates line data, Einstein A,
-   air broadening and the partition function. Acceptance: integral ratio
-   within 1%.
-2. ``test_H2_BX_noneq_vs_pyexocross``: RADIS ``non_eq(Tvib,Trot,Telec)``
-   vs PyExoCross population NLTE (``nlte_method='P'``) fed with
-   independently-generated 4-temperature Boltzmann populations. Validates the
-   4-temperature population physics and the non-eq spectrum. Acceptance:
-   integral ratio within 2%.
-3. ``test_H2_BX_equilibrium_limit``: RADIS 3-temperature vs 4-temperature at
-   the same T (self-consistency). Acceptance: ratio within 0.1%.
+1. ``test_H2_BX_lte_vs_pyexocross``: T = 10000 K (LTE). Validates line
+   data, Einstein A, air broadening and the partition function.
+   Acceptance: integral ratio within 1%.
+2. ``test_H2_BX_noneq_vs_pyexocross``: 3-temperature non-eq
+   (Tvib=2000, Trot=1000, Telec=10000 K). PyExoCross is fed with
+   independently generated 3-temperature Boltzmann populations
+   (``nlte_method='P'``). Acceptance: integral ratio within 2%.
+3. ``test_H2_BX_equilibrium_limit``: RADIS with and without explicit
+   Telec at the same T (self-consistency). Acceptance: within 0.1%.
 
-All comparisons are optically thin (``self_absorption=False``). The
-PyExoCross emission coefficient (per molecule, cgs) is converted to a RADIS
-comparable quantity by dividing the RADIS radiance by ``N*L`` (H2 number
-density x path length).
-
-These tests need an internet connection (they download the ExoMol H2 ARLR
-database for both RADIS and PyExoCross) and a PyExoCross installation.
+All comparisons are optically thin (``self_absorption=False``). These tests
+need an internet connection (they download the ExoMol H2 ARLR database for
+both RADIS and PyExoCross) and a PyExoCross installation.
 """
 
 import bz2
@@ -43,20 +44,10 @@ px = pytest.importorskip("pyexocross")
 from radis import SpectrumFactory, config
 from radis.test.validation.exomol_noneq_diatomics.plot_3pane import plot_3pane
 
-# Physical constants (cgs)
-C2 = 1.4387768775039338  # hc/k, cm K
-K_CGS = 1.380649e-16  # erg / K
-
-# Spectral window and species
+# Spectral window and grid (same in both codes)
 WMIN, WMAX = 89300.0, 90900.0
-MOLECULE = "H2"
-ISOTOPE = 1
-PX_ISOTOPOLOGUE = "1H2"
-DATASET = "ARLR"
-PX_DB_URL = "https://www.exomol.com/db"
-WSTEP = 0.01
-CUTOFF = 100.0
-PROFILE = "SciPyVoigt"
+WSTEP = 0.01  # cm-1
+C2 = 1.4387768775039338  # hc/k, cm K
 
 # Cache locations. For local re-runs, point these at an existing download via
 # the RADIS_NONEQ_RADISDB / RADIS_NONEQ_PXDB environment variables; otherwise
@@ -67,40 +58,8 @@ PX_DB = os.environ.get("RADIS_NONEQ_PXDB") or os.path.join(_CACHE, "pxdb")
 
 # Optional three-pane comparison plots (plot=True) are saved here.
 PLOT_DIR = os.path.join(tempfile.gettempdir(), "radis_noneq_validation_plots")
-
-JNU_YLABEL = r"$j_\nu$ (erg s$^{-1}$ molecule$^{-1}$ sr$^{-1}$ cm$^{-1}$)"
 H2_TITLE = r"H$_2$ B$^1\Sigma_u^+$ $-$ X, 1 bar, pure H$_2$"
-
-
-def _save_3pane(
-    w1_cm1, I1, w2_cm1, I2, title, fname, ref_label="PyExoCross", radis_label="RADIS"
-):
-    """Three-pane comparison plot of two per-molecule coefficients given on
-    wavenumber (cm-1, ascending) grids; converted to nm for the plot."""
-    path = plot_3pane(
-        1e7 / w1_cm1[::-1],
-        I1[::-1],
-        1e7 / w2_cm1[::-1],
-        I2[::-1],
-        title,
-        JNU_YLABEL,
-        os.path.join(PLOT_DIR, fname),
-        radis_label=radis_label,
-        ref_label=ref_label,
-    )
-    print(f"3-pane plot saved: {path}")
-    return path
-
-
-# %% -----------------------------------------------------------------------
-# Helpers
-# ---------------------
-
-
-def _number_density(T, pressure_bar=1.0):
-    """H2 number density (molecules/cm3) for a pure gas at T, pressure."""
-    P_dyn = pressure_bar * 1e6  # 1 bar = 1e6 dyn/cm2
-    return P_dyn / (K_CGS * T)
+SIGMA_YLABEL = r"$\sigma$ (cm$^2$ molecule$^{-1}$)"
 
 
 def _ensure_px_data():
@@ -111,10 +70,10 @@ def _ensure_px_data():
     broad_folder = os.path.join(PX_DB, "H2", "1H2")
     os.makedirs(folder, exist_ok=True)
     files = [
-        f"{PX_DB_URL}/H2/1H2/ARLR/1H2__ARLR.def.json",
-        f"{PX_DB_URL}/H2/1H2/ARLR/1H2__ARLR.pf",
-        f"{PX_DB_URL}/H2/1H2/ARLR/1H2__ARLR.states.bz2",
-        f"{PX_DB_URL}/H2/1H2/ARLR/1H2__ARLR.trans.bz2",
+        "https://www.exomol.com/db/H2/1H2/ARLR/1H2__ARLR.def.json",
+        "https://www.exomol.com/db/H2/1H2/ARLR/1H2__ARLR.pf",
+        "https://www.exomol.com/db/H2/1H2/ARLR/1H2__ARLR.states.bz2",
+        "https://www.exomol.com/db/H2/1H2/ARLR/1H2__ARLR.trans.bz2",
     ]
     for url in files:
         path = os.path.join(folder, os.path.basename(url))
@@ -126,7 +85,7 @@ def _ensure_px_data():
             f.write(r.content)
         os.replace(path + ".part", path)
     # air broadening file (H2 has no self.broad on ExoMol)
-    broad_url = f"{PX_DB_URL}/H2/1H2/1H2__air.broad"
+    broad_url = "https://www.exomol.com/db/H2/1H2/1H2__air.broad"
     broad_path = os.path.join(broad_folder, "1H2__air.broad")
     if not (os.path.exists(broad_path) and os.path.getsize(broad_path) > 0):
         r = requests.get(broad_url, timeout=120)
@@ -136,13 +95,14 @@ def _ensure_px_data():
                 f.write(r.content)
 
 
-def _radis_factory():
+def _radis_xsection(Tvib, Trot, Telec=None):
+    """RADIS absorption cross-section (cm2/molecule per cm-1, nm grid)."""
     config["DEFAULT_DOWNLOAD_PATH"] = RADIS_DB
     sf = SpectrumFactory(
         wavenum_min=WMIN,
         wavenum_max=WMAX,
-        molecule=MOLECULE,
-        isotope=ISOTOPE,
+        molecule="H2",
+        isotope=1,
         pressure=1,
         path_length=1,
         mole_fraction=1.0,
@@ -153,147 +113,109 @@ def _radis_factory():
     sf.warnings["ElectronicSpectraWarning"] = "ignore"
     sf.warnings["HighTemperatureWarning"] = "ignore"
     sf.fetch_databank("exomol", "default", load_energies=True)
-    return sf
+    s = sf.non_eq_spectrum(Tvib=Tvib, Trot=Trot, Telec=Telec)
+    return s.get("xsection", wunit="nm", copy=False, trim_nan=True)
 
 
-def _radis_emission_per_molecule(s, Tgas):
-    """RADIS optically-thin radiance converted to a per-molecule coefficient.
-
-    Returns (wavenumber, coefficient) where the coefficient is the RADIS
-    radiance divided by N*L (N = H2 number density at Tgas, L = 1 cm), in
-    erg s-1 molecule-1 sr-1 cm (same cgs basis as the PyExoCross emission
-    coefficient).
-    """
-    w, I = s.get("radiance_noslit", wunit="cm-1", Iunit="mW/cm2/sr/cm-1")
-    I_cgs = I * 1e4  # mW/cm2/sr/cm-1 -> erg/s/cm2/sr/cm-1
-    N = _number_density(Tgas)
-    L = 1.0
-    return w, I_cgs / (N * L)
-
-
-def _px_emission(T_doppler, nlte_method="L", pop_file=None, save_path=None):
-    """PyExoCross per-molecule emission coefficient (abs_emi='Em')."""
-    if save_path is None:
-        save_path = os.path.join(tempfile.gettempdir(), "radis_noneq_px_out")
+def _px_xsection(T, nlte_method="L", pop_file=None):
+    """PyExoCross absorption cross-section (cm2/molecule per cm-1, nm grid)."""
     kwargs = dict(
         database="ExoMol",
-        molecule=MOLECULE,
-        isotopologue=PX_ISOTOPOLOGUE,
-        dataset=DATASET,
+        molecule="H2",
+        isotopologue="1H2",
+        dataset="ARLR",
         read_path=PX_DB + os.sep,
-        save_path=save_path,
+        save_path=os.path.join(_CACHE, "pxcache"),
         min_range=WMIN,
         max_range=WMAX,
         bin_size=WSTEP,
         wn_wl="WN",
         wn_wl_unit="cm-1",
-        temperatures=[T_doppler],
+        temperatures=[T],
         pressures=[1.0],
         pressure_unit="bar",
-        abs_emi="Em",
-        profile=PROFILE,
+        abs_emi="Abs",
+        profile="SciPyVoigt",
         broadeners=["air"],
         ratios=[1.0],
-        cutoff=CUTOFF,
+        cutoff=100.0,
         output="memory",
         verbose=False,
         log="none",
     )
-    if nlte_method == "P":
-        kwargs["nlte_method"] = "P"
+    if nlte_method != "L":
+        kwargs["nlte_method"] = nlte_method
         kwargs["nlte_path"] = pop_file
     res = px.cross_sections(**kwargs)
     w = np.asarray(res.coords["wavenumber"])
-    vals = np.asarray(res.select(T=T_doppler, P=1.0))
-    return w, vals
+    return 1e7 / w, np.asarray(res.select(T=T, P=1.0))
 
 
-def _radis_non_eq(Tvib, Trot, Telec=None, Ttrans=None):
-    sf = _radis_factory()
-    kw = dict(Tvib=Tvib, Trot=Trot)
-    if Telec is not None:
-        kw["Telec"] = Telec
-    if Ttrans is not None:
-        kw["Ttrans"] = Ttrans
-    return sf.non_eq_spectrum(**kw)
-
-
-def _make_pop_file(Tvib, Trot, Telec, out_path):
-    """Independently-generated 4-temperature Boltzmann populations for all
-    H2 ARLR levels, standard decomposition: Te = min E per state,
-    Evib = min E(state,v) - Te, Erot = E - Te - Evib.
-
-    Written as a comma-separated 2-column file (id,population) as required by
-    PyExoCross ``nlte_method='P'``.
-    """
+def _pop_file(Tvib, Trot, Telec, out_path):
+    """3-temperature Boltzmann populations for all H2 ARLR levels, written
+    as the comma-separated (id, population) file required by PyExoCross
+    ``nlte_method='P'``. Standard decomposition: Te = min E per state,
+    Evib = min E(state, v) - Te, Erot = E - Te - Evib."""
     states_path = os.path.join(PX_DB, "H2", "1H2", "ARLR", "1H2__ARLR.states.bz2")
     with bz2.open(states_path, "rt") as f:
         rows = [l.split() for l in f if l.strip()]
     ID = np.array([int(r[0]) for r in rows])
     E = np.array([float(r[1]) for r in rows])
-    gtot = np.array([float(r[2]) for r in rows])
+    g = np.array([float(r[2]) for r in rows])
     Es = np.array([r[4] for r in rows])
     v = np.array([int(r[5]) for r in rows])
-
     Te = np.empty_like(E)
     Evib = np.empty_like(E)
-    for s_name in np.unique(Es):
-        m = Es == s_name
-        Te_s = E[m].min()
-        Te[m] = Te_s
+    for name in np.unique(Es):
+        m = Es == name
+        Te[m] = E[m].min()
         for vv in np.unique(v[m]):
-            mv = m & (v == vv)
-            Evib[mv] = E[mv].min() - Te_s
-    Erot = E - Te - Evib
+            Evib[m & (v == vv)] = E[m & (v == vv)].min() - E[m].min()
     pop = (
-        gtot
+        g
         * np.exp(-C2 * Te / Telec)
         * np.exp(-C2 * Evib / Tvib)
-        * np.exp(-C2 * Erot / Trot)
+        * np.exp(-C2 * (E - Te - Evib) / Trot)
     )
     with open(out_path, "w") as f:
-        for i, p in zip(ID, pop):
-            f.write(f"{i},{p:.10e}\n")
+        f.writelines(f"{i},{p:.10e}\n" for i, p in zip(ID, pop))
     return out_path
 
 
-def _integral_ratio(radis_w, radis_c, px_w, px_c):
-    """Integral and peak ratio of the RADIS per-molecule coefficient to the
-    PyExoCross emission coefficient (RADIS interpolated onto the PyX grid)."""
-    radis_on_px = np.interp(px_w, radis_w, radis_c, left=0.0, right=0.0)
-    ipk = int(np.nanargmax(px_c))
-    peak_ratio = radis_on_px[ipk] / px_c[ipk]
-    int_ratio = np.nansum(radis_on_px) / np.nansum(px_c)
-    return peak_ratio, int_ratio
-
-
-# %% -----------------------------------------------------------------------
-# Tests
-# ---------------------
+def _integral_ratio(w_r, I_r, w_p, I_p):
+    """Integral and peak ratio of the RADIS cross-section to PyExoCross
+    (RADIS interpolated onto the PyX grid). Both nm grids are descending
+    (wavenumber-ascending), so they are sorted for np.interp."""
+    o_r, o_p = np.argsort(w_r), np.argsort(w_p)
+    radis_on_px = np.interp(w_p[o_p], w_r[o_r], I_r[o_r], left=0.0, right=0.0)
+    ipk = int(np.nanargmax(I_p[o_p]))
+    return radis_on_px[ipk] / I_p[o_p][ipk], np.nansum(radis_on_px) / np.nansum(I_p)
 
 
 @pytest.mark.needs_connection
 def test_H2_BX_lte_vs_pyexocross(verbose=True, plot=False):
-    """RADIS optically-thin LTE (non_eq at T,T,T) vs PyExoCross LTE emission."""
+    """RADIS LTE (10000 K) vs PyExoCross LTE: absorption cross-sections."""
     _ensure_px_data()
     T = 10000.0
 
-    s = _radis_non_eq(Tvib=T, Trot=T, Ttrans=T)
-    w_r, I_r = _radis_emission_per_molecule(s, T)
-
-    w_p, I_p = _px_emission(T, nlte_method="L")
+    w_r, I_r = _radis_xsection(T, T)
+    w_p, I_p = _px_xsection(T)
 
     peak, integ = _integral_ratio(w_r, I_r, w_p, I_p)
     if verbose:
-        print(f"H2 B-X LTE ({T}K): peak ratio={peak:.4f}, integral ratio={integ:.4f}")
+        print(
+            f"H2 B-X LTE ({T:.0f} K): peak ratio={peak:.4f}, integral ratio={integ:.4f}"
+        )
     if plot:
-        _save_3pane(
+        plot_3pane(
             w_r,
             I_r,
             w_p,
             I_p,
             f"{H2_TITLE}, T = {T:.0f} K (LTE)",
-            "h2_bx_lte_vs_pyexocross_3pane.png",
+            SIGMA_YLABEL,
+            os.path.join(PLOT_DIR, "h2_bx_lte_vs_pyexocross_3pane.png"),
+            ref_label="PyExoCross",
         )
     assert np.isclose(
         integ, 1.0, rtol=0.01
@@ -302,35 +224,36 @@ def test_H2_BX_lte_vs_pyexocross(verbose=True, plot=False):
 
 @pytest.mark.needs_connection
 def test_H2_BX_noneq_vs_pyexocross(verbose=True, plot=False):
-    """RADIS 4-temperature non-eq vs PyExoCross population NLTE (method 'P')."""
+    """RADIS 3-temperature non-eq vs PyExoCross (nlte_method='P'):
+    absorption cross-sections."""
     _ensure_px_data()
     Tvib, Trot, Telec = 2000.0, 1000.0, 10000.0
 
-    pop_file = os.path.join(tempfile.gettempdir(), "radis_h2_pop.txt")
-    _make_pop_file(Tvib, Trot, Telec, pop_file)
-
-    s = _radis_non_eq(Tvib=Tvib, Trot=Trot, Telec=Telec, Ttrans=Trot)
-    w_r, I_r = _radis_emission_per_molecule(s, Trot)  # N uses Ttrans=Trot
-
-    w_p, I_p = _px_emission(Trot, nlte_method="P", pop_file=pop_file)
+    w_r, I_r = _radis_xsection(Tvib, Trot, Telec)
+    pop_file = _pop_file(
+        Tvib, Trot, Telec, os.path.join(tempfile.gettempdir(), "radis_h2_pop.txt")
+    )
+    w_p, I_p = _px_xsection(Trot, nlte_method="P", pop_file=pop_file)
 
     peak, integ = _integral_ratio(w_r, I_r, w_p, I_p)
     if verbose:
         print(
-            f"H2 B-X non-eq (Tvib={Tvib},Trot={Trot},Telec={Telec}): "
+            f"H2 B-X non-eq (Tvib={Tvib:.0f}, Trot={Trot:.0f}, Telec={Telec:.0f} K): "
             f"peak ratio={peak:.4f}, integral ratio={integ:.4f}"
         )
     if plot:
-        _save_3pane(
+        plot_3pane(
             w_r,
             I_r,
             w_p,
             I_p,
             (
-                f"{H2_TITLE}, T$_{{trans}}$={Trot:.0f}, T$_{{rot}}$={Trot:.0f}, "
-                f"T$_{{vib}}$={Tvib:.0f}, T$_{{elec}}$={Telec:.0f} K"
+                f"{H2_TITLE}, T$_{{vib}}$={Tvib:.0f}, T$_{{rot}}$={Trot:.0f}, "
+                f"T$_{{elec}}$={Telec:.0f} K"
             ),
-            "h2_bx_noneq_vs_pyexocross_3pane.png",
+            SIGMA_YLABEL,
+            os.path.join(PLOT_DIR, "h2_bx_noneq_vs_pyexocross_3pane.png"),
+            ref_label="PyExoCross",
         )
     assert np.isclose(
         integ, 1.0, rtol=0.02
@@ -339,35 +262,32 @@ def test_H2_BX_noneq_vs_pyexocross(verbose=True, plot=False):
 
 @pytest.mark.needs_connection
 def test_H2_BX_equilibrium_limit(verbose=True, plot=False):
-    """RADIS 3-temperature vs 4-temperature at the same T must agree.
+    """Self-consistency: at the same T, with and without explicit Telec.
 
-    non_eq(Tvib=T, Trot=T, Ttrans=T) (electronic defaults to Trot) and
-    non_eq(Tvib=T, Trot=T, Telec=T, Ttrans=T) (explicit 4-temperature) both
-    represent thermal equilibrium, so their integrated radiance must match.
+    Telec defaults to Trot, so ``non_eq_spectrum(Tvib=T, Trot=T)`` and
+    ``non_eq_spectrum(Tvib=T, Trot=T, Telec=T)`` both represent thermal
+    equilibrium; their integrated cross-sections must match.
     """
-    _ensure_px_data()
     T = 10000.0
 
-    s3 = _radis_non_eq(Tvib=T, Trot=T, Ttrans=T)
-    s4 = _radis_non_eq(Tvib=T, Trot=T, Telec=T, Ttrans=T)
-
-    I3 = s3.get_integral("radiance_noslit")
-    I4 = s4.get_integral("radiance_noslit")
-    ratio = I3 / I4
+    w3, I3 = _radis_xsection(T, T)
+    w4, I4 = _radis_xsection(T, T, Telec=T)
+    ratio = np.nansum(I4) / np.nansum(I3)
     if verbose:
-        print(f"H2 B-X equilibrium limit ({T}K): 3T/4T ratio={ratio:.6f}")
+        print(
+            f"H2 B-X equilibrium limit ({T:.0f} K): Telec implicit/explicit ratio={ratio:.6f}"
+        )
     if plot:
-        w4, I4_c = _radis_emission_per_molecule(s4, T)
-        w3, I3_c = _radis_emission_per_molecule(s3, T)
-        _save_3pane(
+        plot_3pane(
             w4,
-            I4_c,
+            I4,
             w3,
-            I3_c,
-            f"{H2_TITLE}, T = {T:.0f} K (3T vs 4T equilibrium limit)",
-            "h2_bx_equilibrium_limit_3pane.png",
-            radis_label="RADIS 4T",
-            ref_label="RADIS 3T",
+            I3,
+            f"{H2_TITLE}, T = {T:.0f} K (implicit vs explicit Telec)",
+            SIGMA_YLABEL,
+            os.path.join(PLOT_DIR, "h2_bx_equilibrium_limit_3pane.png"),
+            radis_label="RADIS (Telec=T)",
+            ref_label="RADIS (Telec default)",
         )
     assert np.isclose(
         ratio, 1.0, rtol=1e-3
