@@ -139,5 +139,5 @@ def plot_3pane(
 
     os.makedirs(os.path.dirname(os.path.abspath(fname)), exist_ok=True)
     fig.savefig(fname, dpi=300, bbox_inches="tight")
-    plt.close(fig)
+    # plt.close(fig)
     return fname

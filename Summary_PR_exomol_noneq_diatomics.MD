@@ -36,7 +36,9 @@ file.
 | `docs/features/features.rst` | reworded stale "electronic states" limitation |
 | `radis/test/lbl/test_exomol_noneq.py` | **new** — fast unit tests (no database): `_count_atoms`, polyatomic guard, diatomic guard not triggered |
 | `radis/test/validation/exomol_noneq_diatomics/plot_3pane.py` | **new** — shared three-pane (linear/log/difference) comparison-plot helper, paper style |
-| `radis/test/validation/exomol_noneq_diatomics/test_validation_vs_pyexocross_H2_BX.py` | **new** — H2 B–X validation vs PyExoCross (`needs_connection`), optional `plot=True` three-pane figure |
+| `radis/test/validation/exomol_noneq_diatomics/test_validation_vs_pyexocross_H2_BX.py` | **new** — H2 B–X validation vs stored PyExoCross cross-sections (`needs_connection` only for the RADIS ExoMol download; **no PyExoCross install needed**), optional `plot=True` three-pane figure |
+| `radis/test/validation/exomol_noneq_diatomics/test_validation_vs_pyexocross_H2_BX_data/` | **new** — 2 stored PyExoCross cross-section CSVs (0.1 cm⁻¹ grid, ~380 KB each) |
+| `radis/test/validation/exomol_noneq_diatomics/make_px_reference.py` | **new** — standalone generator for the PyExoCross reference CSVs (needs PyExoCross + internet; re-run only if the PyX version or the ExoMol dataset changes) |
 | `radis/test/validation/exomol_noneq_diatomics/test_validation_H2_BX_reference.py` | **new** — H2 B–X regression vs pre-calculated reference spectra (LTE 10 000 K + 3-temperature non-eq), Specair-OH pattern, optional `plot=True` |
 | `radis/test/validation/exomol_noneq_diatomics/test_validation_H2_BX_reference_data/` | **new** — 2 reference CSVs (wavelength_nm, radiance_W_cm2_nm_sr; 160 001 pts each) |
 | `radis/test/validation/exomol_noneq_diatomics/test_validation_vs_specair_OH_AX.py` (+ `_data/`) | **moved** into the folder above (from `radis/test/validation/`); data paths updated; old `plot_diff` optional plots replaced by the shared three-pane style |
@@ -46,11 +48,13 @@ file.
 ### H2 B–X vs PyExoCross (new)
 
 Window 89300–90900 cm⁻¹ (~110–112 nm), the B–X 0–0 band (0–0 at 90,203 cm⁻¹,
-110.9 nm). ExoMol H2 ARLR, wstep 0.01 cm⁻¹, 1 bar, 1 cm, pure H2, air
-broadening, optically thin. Both codes compute the **absorption cross-section
-per molecule** (cm²/molecule per cm⁻¹) on the same wavenumber grid, so the
-curves are directly comparable in absolute value; the tests assert on the
-integral ratio.
+110.9 nm). ExoMol H2 ARLR, 1 bar, 1 cm, pure H2, air broadening, optically
+thin. Both codes compute the **absorption cross-section per molecule**
+(cm²/molecule per cm⁻¹), so the curves are directly comparable in absolute
+value; the tests assert on the integral ratio. The PyExoCross curves are
+stored as reference files (PyExoCross 1.1.23, 0.1 cm⁻¹ grid; RADIS computed
+at 0.01 cm⁻¹ and interpolated onto that grid), so PyExoCross is not required
+at test time.
 
 | Case | Peak ratio | Integral ratio |
 |------|-----------|----------------|
@@ -119,8 +123,8 @@ Results (re-run after the move, all plots generated and inspected):
 - Fast unit tests (`radis/test/lbl/test_exomol_noneq.py`): 3/3 PASS.
 - Validation tests (`test_validation_vs_pyexocross_H2_BX.py`): 3/3 PASS
   (LTE integral ratio 0.9996, non-eq 0.9996, equilibrium limit
-  1.000000; ~13 s on cached data; downloads ExoMol H2 ARLR for RADIS +
-  PyExoCross on first run).
+  1.000000; ~13 s on cached data; downloads ExoMol H2 ARLR for RADIS on
+  first run; PyExoCross not required — stored reference curves).
 - RADIS subset (lbl, levels, api; default `setup.cfg` marker filter): 80
   passed, 1 failed — the failure
   (`test_vaex_and_pandas_dataframe_load_databank`) is **pre-existing**
