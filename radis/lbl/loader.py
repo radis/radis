@@ -1461,12 +1461,17 @@ class DatabankLoader(object):
                 local_paths.append(local_path)
                 partition_function_exomol[molecule][iso] = Z_exomol
 
-                # Store .states file path for non-equilibrium calculations
+                # Store .states file path for non-equilibrium calculations.
+                # The downloaded file is named <isotope>__<database>.states.bz2
+                # with the *resolved* ExoMol database name (last element of
+                # local_path), which may differ from the `database` argument,
+                # e.g. when 'default' is given.
                 from pathlib import Path
 
-                states_file = Path(local_path) / f"{Z_exomol.name}__{database}.states"
+                db_name = Path(local_path).name
+                states_file = Path(local_path) / f"{Z_exomol.name}__{db_name}.states"
                 states_file_bz2 = (
-                    Path(local_path) / f"{Z_exomol.name}__{database}.states.bz2"
+                    Path(local_path) / f"{Z_exomol.name}__{db_name}.states.bz2"
                 )
                 if states_file.exists():
                     states_paths[iso] = str(states_file)
@@ -1474,7 +1479,7 @@ class DatabankLoader(object):
                     # Use .bz2 file - PartFuncExoMolStates can read it directly
                     states_paths[iso] = str(states_file_bz2)
                 elif self.verbose and load_energies:
-                    print(f"Warning: .states file not found at {states_file}")
+                    print(f"Warning: .states file not found at {states_file_bz2}")
 
             # Merge
             if frames == []:

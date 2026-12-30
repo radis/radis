@@ -76,6 +76,7 @@ for Developers:
 
 """
 
+import re
 from typing import Union
 from warnings import warn
 
@@ -104,6 +105,23 @@ from radis.phys.units import convert_universal
 from radis.phys.units_astropy import convert_and_strip_units
 from radis.spectrum.equations import calc_radiance
 from radis.spectrum.spectrum import Spectrum
+
+
+def _count_atoms(species):
+    """Count the number of atoms in a chemical formula string.
+
+    Examples
+    --------
+    ``"H2"`` -> 2, ``"OH"`` -> 2, ``"CO2"`` -> 3, ``"H2O"`` -> 3, ``"CH4"`` -> 5.
+
+    Returns 0 for ``None`` or an empty string.
+    """
+    if not species:
+        return 0
+    return sum(
+        int(n) if n else 1 for _, n in re.findall(r"([A-Z][a-z]?)(\d*)", species)
+    )
+
 
 # %% Main functions
 
@@ -1695,7 +1713,26 @@ class SpectrumFactory(BandFactory):
             # all vibrational temperatures are equal :
             s2 = sf.non_eq_spectrum(Tvib=(2000, 2000, 2000), Trot=600, path_length=1, pressure=1)
 
+        ExoMol multi-state diatomic molecules. For an ExoMol database, the
+        rovibrational energy levels (needed to build the 4-temperature
+        populations) are read from the ExoMol ``.states`` file, so the databank
+        must be fetched with ``load_energies=True`` ::
 
+            from radis import SpectrumFactory
+            sf = SpectrumFactory(
+                wavenum_min=89300,
+                wavenum_max=90900,
+                molecule="H2",
+                isotope=1,
+                wstep=0.01,
+            )
+            sf.fetch_databank("exomol", "default", load_energies=True)
+            s = sf.non_eq_spectrum(
+                Tvib=2000, Trot=1000, Telec=10000, path_length=1, pressure=1
+            )
+
+        Only multi-state *diatomic* ExoMol molecules (OH, H2, CH, ...) are
+        supported; polyatomic ExoMol datasets raise ``NotImplementedError``.
 
         .. minigallery:: radis.lbl.SpectrumFactory.non_eq_spectrum
             :add-heading:
@@ -1734,6 +1771,21 @@ class SpectrumFactory(BandFactory):
             self.input.Telec = Telec
             singleTvibmode = True  # to trigger calc_populations_noneq below
         else:
+            # 4-temperature (electronic) non-equilibrium spectra are only
+            # supported for ExoMol multi-state *diatomic* molecules (OH, H2,
+            # CH, ...). Polyatomic ExoMol datasets are not supported.
+            if (
+                Telec is not None
+                and self.params.dbformat == "exomol-radisdb"
+                and _count_atoms(self.input.species) > 2
+            ):
+                raise NotImplementedError(
+                    f"4-temperature (electronic) non-equilibrium spectra are "
+                    "only supported for ExoMol multi-state *diatomic* molecules "
+                    f"(e.g. OH, H2, CH). {self.input.species} is a polyatomic "
+                    "molecule, which is not (yet) supported. Use an equilibrium "
+                    "spectrum (eq_spectrum) or a HITRAN/HITEMP database instead."
+                )
             if isinstance(Tvib, tuple):
                 Tvib = tuple([convert_and_strip_units(T, u.K) for T in Tvib])
             elif not is_float(Tvib):
@@ -1783,13 +1835,11 @@ class SpectrumFactory(BandFactory):
         # Warn about electronic spectra accuracy for molecules
         if not self.input.isatom and Telec is not None:
             self.warn(
-                "Non-equilibrium electronic spectra for molecules is work in "
-                "progress in RADIS. Validation against Specair for OH(A-X) shows "
-                "~20%% discrepancy in integrated radiance - likely due to. "
-                "differences between the two databases. "
-                "See the 'plot_compare_OH_AX_radis_specair' example and "
-                "radis.test.validation.test_validation_vs_specair_OH_AX "
-                "for current validation status.",
+                "Non-equilibrium electronic (4-temperature) spectra are "
+                "supported for ExoMol multi-state diatomic molecules "
+                "(e.g. OH A-X, H2 B-X), validated against PyExoCross. "
+                "See radis.test.validation.test_validation_vs_pyexocross_* "
+                "for the current validation status.",
                 "ElectronicSpectraWarning",
             )
 

@@ -1815,6 +1815,19 @@ class BaseFactory(DatabankLoader):
 
         # Checks and loads Energy level database
         if not self.input.isatom and self.misc.load_energies == False:
+            if (
+                self.levels is None
+                and self.params.levelsfmt == "radis"
+                and self.params.dbformat == "exomol-radisdb"
+            ):
+                raise ValueError(
+                    f"Non-equilibrium spectrum for {self.input.species} requires "
+                    "rovibrational energy levels, which for ExoMol databases are read "
+                    "from the ExoMol .states file. Re-run the databank fetch with "
+                    "load_energies=True, e.g. "
+                    f"fetch_databank('exomol', ..., load_energies=True). "
+                    "Equilibrium spectra do not need load_energies."
+                )
             self._init_rovibrational_energies(self.levels, self.params.levelsfmt)
             self.misc.load_energies = True
 
@@ -1955,6 +1968,25 @@ class BaseFactory(DatabankLoader):
             df.attrs["id"] = int(id_set)
             if self.save_memory:
                 del df["id"]
+
+        # ExoMol: the per-level statistical weights (nuclear spin, electronic
+        # degeneracy, Lambda-doubling, ...) are already set from the ExoMol
+        # .states file by _calculate_exomol_energies (grotu/grotl, gvibu/gvibl).
+        # Do not recompute them from gs(id, iso) * gi(id, iso): that product is
+        # only defined for a few HITRAN molecules and is not valid for ExoMol
+        # multi-state diatomics (e.g. H2, CH), for which gs() is undefined.
+        if dbformat == "exomol-radisdb" and self.params.levelsfmt == "radis":
+            if "gvibu" not in df:
+                df["gvibu"] = 1
+            if "gvibl" not in df:
+                df["gvibl"] = 1
+            if "grotu" not in df:
+                df["grotu"] = 1
+            if "grotl" not in df:
+                df["grotl"] = 1
+            df["gu"] = df.gvibu * df.grotu
+            df["gl"] = df.gvibl * df.grotl
+            return
 
         if "iso" in df:  # multiple isotopes in database
             id = df.attrs["id"]

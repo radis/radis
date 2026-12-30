@@ -139,9 +139,16 @@ def read_def(deff):
     unc = False
     for i, com in enumerate(dat["COMMENT"]):
         if "Default value of Lorentzian half-width" in com:
-            alpha_ref = float(dat["VAL"][i])
+            try:
+                alpha_ref = float(dat["VAL"][i])
+            except ValueError:
+                # Some .def files declare no default (value is "None")
+                alpha_ref = None
         elif "Default value of temperature exponent" in com:
-            n_Texp = float(dat["VAL"][i])
+            try:
+                n_Texp = float(dat["VAL"][i])
+            except ValueError:
+                n_Texp = None
         elif "No. of transition files" in com:
             ntransf = int(dat["VAL"][i])
         elif "Maximum wavenumber (in cm-1)" in com:

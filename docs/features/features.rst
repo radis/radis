@@ -27,7 +27,7 @@ RADIS does *not* include, so far:
 
 - Line-mixing effects and speed-dependant lineshapes. [HAPI]_ is a Python alternative that does it.
 - Collisional-induced absorption (CIA) or emission.
-- Electronic states other than electronic ground states
+- Electronic states other than the electronic ground state, except for 4-temperature non-equilibrium spectra of ExoMol multi-state diatomic molecules (e.g. OH, H2, CH), see :py:meth:`~radis.lbl.factory.SpectrumFactory.non_eq_spectrum`
 - Hamiltonian calculations (a private module for CO2 is available `on request <mailto:erwan.pannier@gmail.com>`__)
 - Raman spectra (contribute in `#43 <https://github.com/radis/radis/issues/43>`__)
 
