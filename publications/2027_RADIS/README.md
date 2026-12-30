@@ -28,6 +28,6 @@ To draw the figure again, only the last files are needed. To measure again, in `
 3. `score.py <case>` gives the error of each spectrum against the exact sum of Voigt profiles, `exact.py`.
 4. `collect.py` gathers the results in `code_comparison.csv`, here `all_codes.csv`.
 
-Times are those of one core of an AWS Graviton3 processor. In the files, `optold` is RADIS with the Voigt function of Whiting (1968), measured with `dfa5b620`, and `optnew` is RADIS with the one of Schreier (2019), measured with a test version of the branch `ladder` that was not published. `radis_opt_run.py` works with `dfa5b620` and with the branch `ladder` of today.
+Times are those of one core of an AWS Graviton3 processor. In the files, `optold` is RADIS with the Voigt function of Whiting (1968), measured with `dfa5b620`, and `optnew` is RADIS with the one of Schreier (2019), measured with a test version of the branch `ladder` that was not published. `radis_opt_run.py` works with `dfa5b620` and with the branch `ladder`. Measured again with `2c00899c` of that branch, for `co`, `b1` and `b2` (all methods except line by line): same errors, times within 7 %.
 
 Scripts and text written by AI [Claude Opus 5.6].
