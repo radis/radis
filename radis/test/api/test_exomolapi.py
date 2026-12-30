@@ -229,3 +229,35 @@ def test_cache_has_states_nu_lines(engine, tmp_path):
     assert not cache_has_states_nu_lines(mgr, cache_file)  # old cache
     mgr.add_metadata(cache_file, NU_LINES_SOURCE_METADATA)
     assert cache_has_states_nu_lines(mgr, cache_file)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("output", ["pandas", "vaex"])
+def test_default_broadening_without_broad_file(output, tmp_path):
+    """Without a .broad file, all lines get the default broadening parameters of
+    the .def file, for both DataFrame types
+
+    Written by AI [Claude Opus 5.6]"""
+    import pandas as pd
+
+    from radis.api.exomolapi import MdbExomol
+
+    df = pd.DataFrame({"jlower": [0, 1, 2], "jupper": [1, 2, 3]})
+    if output == "vaex":
+        vaex = pytest.importorskip("vaex")
+        df = vaex.from_pandas(df)
+
+    # Set only what set_broadening_coef needs: MdbExomol() downloads the database
+    mdb = MdbExomol.__new__(MdbExomol)
+    mdb.engine = "vaex" if output == "vaex" else "pytables"
+    mdb.verbose = False
+    mdb.broadf = True
+    mdb.broad_files = {"air": str(tmp_path / "missing__air.broad")}
+    mdb.alpha_ref_def = 0.0715
+    mdb.n_Texp_def = 0.62
+
+    with pytest.warns(UserWarning, match="default broadening parameters are used"):
+        mdb.set_broadening_coef(df, output=output, species="air")
+
+    assert df["airbrd"].tolist() == [0.0715] * 3
+    assert df["Tdpair"].tolist() == [0.62] * 3
