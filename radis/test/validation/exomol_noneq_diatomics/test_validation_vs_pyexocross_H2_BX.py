@@ -41,6 +41,7 @@ import pytest
 px = pytest.importorskip("pyexocross")
 
 from radis import SpectrumFactory, config
+from radis.test.validation.exomol_noneq_diatomics.plot_3pane import plot_3pane
 
 # Physical constants (cgs)
 C2 = 1.4387768775039338  # hc/k, cm K
@@ -63,6 +64,32 @@ PROFILE = "SciPyVoigt"
 _CACHE = os.path.join(tempfile.gettempdir(), "radis_noneq_px_h2")
 RADIS_DB = os.environ.get("RADIS_NONEQ_RADISDB") or os.path.join(_CACHE, "radisdb")
 PX_DB = os.environ.get("RADIS_NONEQ_PXDB") or os.path.join(_CACHE, "pxdb")
+
+# Optional three-pane comparison plots (plot=True) are saved here.
+PLOT_DIR = os.path.join(tempfile.gettempdir(), "radis_noneq_validation_plots")
+
+JNU_YLABEL = r"$j_\nu$ (erg s$^{-1}$ molecule$^{-1}$ sr$^{-1}$ cm$^{-1}$)"
+H2_TITLE = r"H$_2$ B$^1\Sigma_u^+$ $-$ X, 1 bar, pure H$_2$"
+
+
+def _save_3pane(
+    w1_cm1, I1, w2_cm1, I2, title, fname, ref_label="PyExoCross", radis_label="RADIS"
+):
+    """Three-pane comparison plot of two per-molecule coefficients given on
+    wavenumber (cm-1, ascending) grids; converted to nm for the plot."""
+    path = plot_3pane(
+        1e7 / w1_cm1[::-1],
+        I1[::-1],
+        1e7 / w2_cm1[::-1],
+        I2[::-1],
+        title,
+        JNU_YLABEL,
+        os.path.join(PLOT_DIR, fname),
+        radis_label=radis_label,
+        ref_label=ref_label,
+    )
+    print(f"3-pane plot saved: {path}")
+    return path
 
 
 # %% -----------------------------------------------------------------------
@@ -246,7 +273,7 @@ def _integral_ratio(radis_w, radis_c, px_w, px_c):
 
 
 @pytest.mark.needs_connection
-def test_H2_BX_lte_vs_pyexocross(verbose=True):
+def test_H2_BX_lte_vs_pyexocross(verbose=True, plot=False):
     """RADIS optically-thin LTE (non_eq at T,T,T) vs PyExoCross LTE emission."""
     _ensure_px_data()
     T = 10000.0
@@ -259,13 +286,22 @@ def test_H2_BX_lte_vs_pyexocross(verbose=True):
     peak, integ = _integral_ratio(w_r, I_r, w_p, I_p)
     if verbose:
         print(f"H2 B-X LTE ({T}K): peak ratio={peak:.4f}, integral ratio={integ:.4f}")
+    if plot:
+        _save_3pane(
+            w_r,
+            I_r,
+            w_p,
+            I_p,
+            f"{H2_TITLE}, T = {T:.0f} K (LTE)",
+            "h2_bx_lte_vs_pyexocross_3pane.png",
+        )
     assert np.isclose(
         integ, 1.0, rtol=0.01
     ), f"LTE integral ratio {integ:.4f} deviates from 1 by more than 1%"
 
 
 @pytest.mark.needs_connection
-def test_H2_BX_noneq_vs_pyexocross(verbose=True):
+def test_H2_BX_noneq_vs_pyexocross(verbose=True, plot=False):
     """RADIS 4-temperature non-eq vs PyExoCross population NLTE (method 'P')."""
     _ensure_px_data()
     Tvib, Trot, Telec = 2000.0, 1000.0, 10000.0
@@ -284,13 +320,25 @@ def test_H2_BX_noneq_vs_pyexocross(verbose=True):
             f"H2 B-X non-eq (Tvib={Tvib},Trot={Trot},Telec={Telec}): "
             f"peak ratio={peak:.4f}, integral ratio={integ:.4f}"
         )
+    if plot:
+        _save_3pane(
+            w_r,
+            I_r,
+            w_p,
+            I_p,
+            (
+                f"{H2_TITLE}, T$_{{trans}}$={Trot:.0f}, T$_{{rot}}$={Trot:.0f}, "
+                f"T$_{{vib}}$={Tvib:.0f}, T$_{{elec}}$={Telec:.0f} K"
+            ),
+            "h2_bx_noneq_vs_pyexocross_3pane.png",
+        )
     assert np.isclose(
         integ, 1.0, rtol=0.02
     ), f"non-eq integral ratio {integ:.4f} deviates from 1 by more than 2%"
 
 
 @pytest.mark.needs_connection
-def test_H2_BX_equilibrium_limit(verbose=True):
+def test_H2_BX_equilibrium_limit(verbose=True, plot=False):
     """RADIS 3-temperature vs 4-temperature at the same T must agree.
 
     non_eq(Tvib=T, Trot=T, Ttrans=T) (electronic defaults to Trot) and
@@ -308,13 +356,26 @@ def test_H2_BX_equilibrium_limit(verbose=True):
     ratio = I3 / I4
     if verbose:
         print(f"H2 B-X equilibrium limit ({T}K): 3T/4T ratio={ratio:.6f}")
+    if plot:
+        w4, I4_c = _radis_emission_per_molecule(s4, T)
+        w3, I3_c = _radis_emission_per_molecule(s3, T)
+        _save_3pane(
+            w4,
+            I4_c,
+            w3,
+            I3_c,
+            f"{H2_TITLE}, T = {T:.0f} K (3T vs 4T equilibrium limit)",
+            "h2_bx_equilibrium_limit_3pane.png",
+            radis_label="RADIS 4T",
+            ref_label="RADIS 3T",
+        )
     assert np.isclose(
         ratio, 1.0, rtol=1e-3
     ), f"equilibrium-limit ratio {ratio:.6f} deviates from 1 by more than 0.1%"
 
 
 if __name__ == "__main__":
-    test_H2_BX_lte_vs_pyexocross()
-    test_H2_BX_noneq_vs_pyexocross()
-    test_H2_BX_equilibrium_limit()
+    test_H2_BX_lte_vs_pyexocross(plot=True)
+    test_H2_BX_noneq_vs_pyexocross(plot=True)
+    test_H2_BX_equilibrium_limit(plot=True)
     print("ALL OK")

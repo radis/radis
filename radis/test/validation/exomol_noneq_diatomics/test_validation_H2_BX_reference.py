@@ -21,6 +21,8 @@ pattern (see ``test_validation_vs_specair_OH_AX.py``). They need an internet
 connection (ExoMol H2 ARLR download on first run).
 """
 
+import os
+import tempfile
 from os.path import join
 
 import numpy as np
@@ -30,8 +32,36 @@ import pytest
 from radis import Spectrum, SpectrumFactory
 from radis.misc.printer import printm
 from radis.test.utils import getValidationCase
+from radis.test.validation.exomol_noneq_diatomics.plot_3pane import plot_3pane
 
 WMIN, WMAX = 89300.0, 90900.0
+
+# Optional three-pane comparison plots (plot=True) are saved here.
+PLOT_DIR = os.path.join(tempfile.gettempdir(), "radis_noneq_validation_plots")
+DATA = "exomol_noneq_diatomics"  # folder holding this test and its data
+
+H2_TITLE = r"H$_2$ B$^1\Sigma_u^+$ $-$ X, 1 bar, pure H$_2$"
+RADIANCE_YLABEL = r"$L_\lambda$ (W cm$^{-2}$ nm$^{-1}$ sr$^{-1}$)"
+
+
+def _save_3pane(s_radis, s_ref, title, fname):
+    """Optional three-pane comparison plot of a RADIS spectrum and a
+    reference spectrum (radiance, W/cm2/nm/sr, nm grid)."""
+    w_r, I_r = s_radis.get("radiance_noslit", wunit="nm", Iunit="W/cm2/nm/sr")
+    w_f, I_f = s_ref.get("radiance", wunit="nm", Iunit="W/cm2/nm/sr")
+    path = plot_3pane(
+        w_r,
+        I_r,
+        w_f,
+        I_f,
+        f"{H2_TITLE}, {title}",
+        RADIANCE_YLABEL,
+        os.path.join(PLOT_DIR, fname),
+        radis_label="RADIS",
+        ref_label="reference",
+    )
+    print(f"3-pane plot saved: {path}")
+    return path
 
 
 def _load_reference(csv_path):
@@ -93,7 +123,9 @@ def test_H2_BX_lte_vs_reference(verbose=True, plot=False):
     s_ref = _load_reference(
         getValidationCase(
             join(
-                "test_validation_H2_BX_reference_data", "radiance_H2_BX_LTE_T10000.csv"
+                DATA,
+                "test_validation_H2_BX_reference_data",
+                "radiance_H2_BX_LTE_T10000.csv",
             )
         )
     )
@@ -108,6 +140,8 @@ def test_H2_BX_lte_vs_reference(verbose=True, plot=False):
             f">>> H2 B-X LTE 10000 K: integral ratio = {int_ratio:.6f}, "
             f"max|diff|/peak = {max_diff:.3e}"
         )
+    if plot:
+        _save_3pane(s, s_ref, "LTE (10000 K)", "h2_bx_ref_lte_3pane.png")
 
     assert np.isclose(
         int_ratio, 1.0, rtol=1e-5
@@ -124,6 +158,7 @@ def test_H2_BX_noneq_vs_reference(verbose=True, plot=False):
     s_ref = _load_reference(
         getValidationCase(
             join(
+                DATA,
                 "test_validation_H2_BX_reference_data",
                 "radiance_H2_BX_noneq_Tvib2000_Trot1000_Telec10000.csv",
             )
@@ -140,6 +175,13 @@ def test_H2_BX_noneq_vs_reference(verbose=True, plot=False):
             f">>> H2 B-X non-eq (Tvib=2000, Trot=1000, Telec=10000): "
             f"integral ratio = {int_ratio:.6f}, max|diff|/peak = {max_diff:.3e}"
         )
+    if plot:
+        _save_3pane(
+            s,
+            s_ref,
+            "non-eq (Tvib=2000, Trot=1000, Telec=10000)",
+            "h2_bx_ref_noneq_3pane.png",
+        )
 
     assert np.isclose(
         int_ratio, 1.0, rtol=1e-5
@@ -150,6 +192,6 @@ def test_H2_BX_noneq_vs_reference(verbose=True, plot=False):
 
 
 if __name__ == "__main__":
-    test_H2_BX_lte_vs_reference()
-    test_H2_BX_noneq_vs_reference()
+    test_H2_BX_lte_vs_reference(plot=True)
+    test_H2_BX_noneq_vs_reference(plot=True)
     print("ALL OK")

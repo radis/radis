@@ -3,7 +3,7 @@
 spectra.
 
 The fast tests here need no database. The tests that require an ExoMol
-databank are in ``radis.test.validation.test_validation_vs_pyexocross_H2_BX``
+databank are in ``radis.test.validation.exomol_noneq_diatomics.test_validation_vs_pyexocross_H2_BX``
 (needs_connection).
 """
 
