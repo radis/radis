@@ -160,6 +160,18 @@ def residual_LTE(params, conditions, s_data, sf, log, verbose):
     return residual
 
 
+def _join_Tvib(kwargs):
+    """Replace "Tvib0", "Tvib1"... in ``kwargs`` with one "Tvib" tuple.
+
+    :py:func:`~radis.tools.new_fitting.get_conditions` makes one fit parameter for each
+    vibrational temperature, but
+    :py:meth:`~radis.lbl.factory.SpectrumFactory.non_eq_spectrum` expects them together.
+    """
+    names = [name for name in kwargs if name.startswith("Tvib") and name != "Tvib"]
+    if names:
+        kwargs["Tvib"] = tuple(kwargs.pop(name) for name in names)
+
+
 def residual_NonLTE(params, conditions, s_data, sf, log, verbose):
     """A cost function that calculates a non-LTE spectrum based on the
     initial conditions and values of fit parameters, then returning a
@@ -212,7 +224,7 @@ def residual_NonLTE(params, conditions, s_data, sf, log, verbose):
     # These keys must be ignored when parsing parameters. They will be dealt with separately
     ignore_keys = [
         "offsetnm",
-        "offsetcm-1",
+        "offsetcm1",
     ]
 
     # Retrieve current values of parameters, for calculating model spectrum
@@ -222,13 +234,7 @@ def residual_NonLTE(params, conditions, s_data, sf, log, verbose):
             kwargs[param] = float(params[param])
 
     # Deal with the case of multiple Tvib temperatures
-    if "Tvib0" in kwargs:  # There is trace of a "Tvib fragmentation" before
-        Tvib = []
-        for kw in kwargs:
-            if "Tvib" in kw:  # Such as "Tvib0", "Tvib1" or so
-                Tvib.append(kwargs[kw])  # Bring them altogether, uwu
-                kwargs.pop(kw)  # Dispose the fragmented one in kwargs
-        kwargs["Tvib"] = tuple(Tvib)  # Finally, we have the tuple of Tvib
+    _join_Tvib(kwargs)
 
     # Model spectrum calculation
     s_model = sf.non_eq_spectrum(**kwargs)
@@ -237,8 +243,8 @@ def residual_NonLTE(params, conditions, s_data, sf, log, verbose):
     if "offsetnm" in params:
         offset_value = float(params["offsetnm"])
         s_model = s_model.offset(offset_value, "nm")
-    if "offsetcm-1" in params:
-        offset_value = float(params["offsetcm-1"])
+    if "offsetcm1" in params:
+        offset_value = float(params["offsetcm1"])
         s_model = s_model.offset(offset_value, "cm-1")
 
     # FURTHER REFINE THE MODELED SPECTRUM BEFORE CALCULATING DIFF
@@ -811,6 +817,7 @@ def fit_spectrum(
     if LTE:
         s_result = sf.eq_spectrum(**fit_show)
     else:
+        _join_Tvib(fit_show)
         s_result = sf.non_eq_spectrum(**fit_show)
 
     # In case offset is detected in parameters
