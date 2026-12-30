@@ -1911,9 +1911,6 @@ class MdbExomol(DatabaseManager):
         None. Store values in Data Frame.
 
         """
-        if self.engine == "vaex":
-            import vaex
-
         if alpha_ref_def:
             self.alpha_ref_def = alpha_ref_def
         if n_Texp_def:
@@ -1946,14 +1943,8 @@ class MdbExomol(DatabaseManager):
                 )
             print("The default broadening parameters are used.")
 
-            if output != "vaex":
-                self.alpha_ref = np.array(self.alpha_ref_def * np.ones(len(df)))
-                self.n_Texp = np.array(self.n_Texp_def * np.ones(len(df)))
-            else:
-                self.alpha_ref = vaex.from_arrays(
-                    alpha_ref=[alpha_ref_def] * np.ones(len(df))
-                )
-                self.n_Texp = vaex.from_arrays(n_Texp=[n_Texp_def] * np.ones(len(df)))
+            self.alpha_ref = np.array(self.alpha_ref_def * np.ones(len(df)))
+            self.n_Texp = np.array(self.n_Texp_def * np.ones(len(df)))
 
         # Status: the 2 solumns self.alpha_ref and self.n_Texp are ready.
         # Next step: add the 2 solumns in df with the proper labels
