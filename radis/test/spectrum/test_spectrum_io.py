@@ -98,6 +98,28 @@ def test_xsc_io(plot=False, *args, **kwargs):
         s.plot()
 
 
+def test_xsc_conditions_are_not_shared(tmp_path):
+    """Loading a second cross section doesn't change the first one"""
+
+    from radis.phys.units import Unit as u
+    from radis.test.utils import getTestFile
+
+    file_233K = getTestFile("CH3COCH3_233.4_375.2_700.0-1780.0_13.xsc")
+    file_296K = tmp_path / "296K.xsc"
+    with open(file_233K) as f:
+        file_296K.write_text(f.read().replace("233.4", "296.0", 1))
+
+    s = Spectrum.from_xsc(file_233K)
+    Spectrum.from_xsc(file_296K)
+    assert s.c["Tgas"] == 233.4 * u("K")
+
+    # ... also if the user passes the same conditions for both files
+    conditions = {"mole_fraction": 0.1, "path_length": 2}
+    s = Spectrum.from_xsc(file_233K, conditions)
+    Spectrum.from_xsc(file_296K, conditions)
+    assert s.c["Tgas"] == 233.4 * u("K")
+
+
 if __name__ == "__main__":
     test_specutils_io(plot=True)
     test_reading_from_Matlab(plot=True)

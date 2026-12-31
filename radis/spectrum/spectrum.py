@@ -1135,7 +1135,7 @@ class Spectrum(object):
     def from_xsc(
         self,
         file,
-        conditions={},
+        conditions=None,
     ):
         """Generates a Spectrum from a manually downloaded HITRAN cross-section file
         under `.xsc` format. Uses :py:func:`~radis.api.hitran.hitranapi.hitranxsc`
@@ -1158,6 +1158,9 @@ class Spectrum(object):
 
         from radis.phys.units import Unit as u
 
+        # Each spectrum needs its own dict, or loading the next file changes the
+        # temperature and pressure of this one.
+        conditions = dict(conditions or {})
         conditions.update(
             {
                 "thermal_equilibrium": True,
