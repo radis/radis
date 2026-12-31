@@ -21,6 +21,7 @@ import pandas as pd
 import radis
 from radis.api.dbmanager import DatabaseManager
 from radis.api.kuruczapi import get_atomic_number, get_ionization_state
+from radis.api.nistapi import weights_from_J
 from radis.misc.utils import getProjectRoot
 
 
@@ -225,6 +226,7 @@ class NISTPFManager(DatabaseManager):
             "output": 0,  # return output in its entirety rather than in pages
             "level_out": "on",  # output energies of each level
             "g_out": "on",  # output statistical weights each level
+            "j_out": "on",  # output J of each level, used to check the weights
         }
 
         query = urllib.parse.urlencode(payload, doseq=True)
@@ -277,9 +279,10 @@ class NISTPFManager(DatabaseManager):
 
 
 def read_NIST_pfs(file):
-    df = pd.read_csv(file, sep="\t", index_col=False)
+    df = pd.read_csv(file, sep="\t", index_col=False, dtype={"J": "str"})
     df.rename(columns={"Level (cm-1)": "E"}, inplace=True)
     df["E"] = df["E"].astype("float")
+    df["g"] = weights_from_J(df.pop("J"), df["g"])
     return df
 
 
