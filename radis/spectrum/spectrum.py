@@ -1614,10 +1614,14 @@ class Spectrum(object):
         :ref:`the Spectrum page <label_spectrum>`
         """
 
-        # Get units to export
         if wunit == "default":
             wunit = self.get_waveunit()
-        wunit = cast_waveunit(wunit)
+        if wunit == "nm" and self.conditions.get("medium") == "vacuum":
+            wunit = "nm_vac"
+
+        w, I, wunit, yunit = self.get(
+            var, wunit=wunit, Iunit=Iunit, return_units="as_str"
+        )
         if wunit == "cm-1":
             xlabel = "Wavenumber (cm-1)"
         elif wunit == "nm":
@@ -1627,21 +1631,8 @@ class Spectrum(object):
         else:
             raise ValueError(wunit)
 
-        if Iunit == "default":
-            try:
-                yunit = self.units[var]
-            except KeyError:  # unit not defined in dictionary
-                yunit = "a.u"
-        else:
-            yunit = Iunit
-
         header = f"{xlabel}\t{var} ({yunit})"
-
-        np.savetxt(
-            filename,
-            np.vstack(self.get(var, wunit=wunit, Iunit=Iunit)).T,
-            header=header,
-        )
+        np.savetxt(filename, np.vstack((w, I)).T, header=header)
 
     def update(self, quantity="all", optically_thin=None, verbose=True):
         r"""Calculate missing quantities: ex: if path_length and emisscoeff are
