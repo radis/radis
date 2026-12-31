@@ -1,0 +1,40 @@
+case,code,broadening_s,rms_pct,estimated,how
+b1,dctr,0.694,0.026079,0,its own timers without its strengths and widths
+b1,exocross_serial_voigt,30.3,2.9245e-06,0,its own timer around the sum of lines
+b1,exojax_direct,960,4.1064e-12,0,sum of lines called alone; compiled before the clock starts
+b1,hapi2_dit,0.08217,8.6483,0,sum of lines called alone
+b1,hapi2_full,523.6,2.656e-09,0,full call - same call with lines one step wide
+b1,hapi_full,205.8,1.0744e-07,0,full call - same call with lines one step wide
+b1,marfa,0.4673,1.717,0,timer added around the sum of lines with lines in memory
+b1,premodit_fixed,0.1978,0.22502,0,lines put on its grids + spectrum
+b1,pyexocross_full,85.62,1.0872e-07,0,sum of lines called alone
+b1,pyrox_full,59.57,2.5801e-11,0,sum of lines called alone
+b2,dctr,1.902,0.10329,0,its own timers without its strengths and widths
+b2,exocross_serial_voigt,7.3,7.7385e-06,0,its own timer around the sum of lines
+b2,exojax_direct,231.3,7.2382e-10,0,sum of lines called alone; compiled before the clock starts
+b2,hapi2_dit,0.2174,1.1697,0,sum of lines called alone
+b2,hapi2_full,124.4,3.3711e-08,0,full call - same call with lines one step wide
+b2,hapi_full,71.75,7.1331e-06,0,full call - same call with lines one step wide
+b2,marfa,0.1102,2.2107,0,timer added around the sum of lines with lines in memory
+b2,premodit_fixed,0.292,0.06952,0,lines put on its grids + spectrum
+b2,pyexocross_full,29.17,7.1436e-06,0,sum of lines called alone
+b2,pyrox_full,14.4,6.1922e-11,0,sum of lines called alone
+co,dctr,2.045,0.72628,0,its own timers without its strengths and widths
+co,exocross_serial_voigt,13.9,0.00066609,0,its own timer around the sum of lines
+co,exojax_direct,449,3.1658e-06,0,sum of lines called alone; compiled before the clock starts
+co,hapi2_dit,0.1279,1.0605,0,sum of lines called alone
+co,hapi2_full,240.2,7.1049e-06,0,full call - same call with lines one step wide
+co,hapi_full,121.7,0.00050766,0,full call - same call with lines one step wide
+co,marfa,0.02355,4.492,0,timer added around the sum of lines with lines in memory
+co,premodit_fixed,0.322,0.2679,0,lines put on its grids + spectrum
+co,pyexocross_full,114.1,0.00066677,0,sum of lines called alone
+co,pyrox_full,31.46,1.7081e-09,0,sum of lines called alone
+hit,dctr,3.045,4.5678,0,its own timers without its strengths and widths
+hit,exocross_serial_voigt,1136,0.00068034,1,its own timer around the sum of lines
+hit,hapi2_dit,0.3258,1.6501,0,sum of lines called alone
+hit,hapi2_full,1.623e+04,6.0575e-06,1,full call - same call with lines one step wide
+hit,hapi_full,7319,0.00027071,1,full call - same call with lines one step wide
+hit,marfa,2.304,7.6518,0,timer added around the sum of lines with lines in memory
+hit,premodit_fixed,2.387,0.90459,0,lines put on its grids + spectrum
+hit,pyexocross_full,2.433e+04,0.00050937,1,sum of lines called alone
+hit,pyrox_full,2896,1.4408e-09,1,sum of lines called alone
