@@ -822,7 +822,13 @@ def _fix_format(file, sload):
         lines = sload["lines"]
         from radis.db.classes import HITRAN_CLASS1, get_molecule
 
-        if "v1u" in lines and get_molecule(lines.id.iloc[0]) in HITRAN_CLASS1:
+        # (lines stored by recent versions have no "id" column: the molecule
+        # id is in lines.attrs, which is not stored, and they already use "vu")
+        if (
+            "v1u" in lines
+            and "id" in lines
+            and get_molecule(lines.id.iloc[0]) in HITRAN_CLASS1
+        ):
             printr(
                 f"File {basename(file)}"
                 + " has a deprecated structure "

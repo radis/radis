@@ -371,7 +371,11 @@ def LineSurvey(
             molecule = get_molecule(attrs["id"])
 
         else:
-            molecule = spec.conditions["molecule"]
+            # "species" in recent versions, "molecule" in older spectra
+            if "species" in spec.conditions:
+                molecule = spec.conditions["species"]
+            else:
+                molecule = spec.conditions["molecule"]
             if isinstance(molecule, str):
                 id = get_molecule_identifier(molecule)
                 molecule = get_molecule(id)

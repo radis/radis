@@ -97,6 +97,43 @@ def test_merge_slabs_resample_intersect(verbose=True, *args, **kwargs):
 
 
 @pytest.mark.fast
+def test_merge_slabs_lines_without_id():
+    """MergeSlabs with lines that have no molecule ``id`` (for instance spectra
+    stored with their lines and loaded again) should add the ``id`` from the
+    molecule name, in the "species" (or older "molecule") condition. See https://github.com/radis/radis/issues/1076
+    """
+    import pandas as pd
+
+    from radis import Spectrum
+
+    w = np.linspace(2000, 2010, 101)
+
+    def make_spectrum(molecule, center, key="species"):
+        return Spectrum(
+            {"wavenumber": w, "abscoeff": np.exp(-((w - center) ** 2))},
+            units={"abscoeff": "cm-1"},
+            conditions={key: molecule, "path_length": 1},
+            cond_units={"path_length": "cm"},
+            lines=pd.DataFrame({"wav": [center], "int": [1e-20]}),
+            waveunit="cm-1",
+        )
+
+    s = MergeSlabs(make_spectrum("CO", 2003), make_spectrum("CO2", 2007))
+    assert list(s.lines["id"]) == [5, 2]
+
+    # older spectra store the molecule in the "molecule" condition
+    s = MergeSlabs(
+        make_spectrum("CO", 2003, key="molecule"),
+        make_spectrum("CO2", 2007, key="molecule"),
+    )
+    assert list(s.lines["id"]) == [5, 2]
+
+    # molecules without a HITRAN id keep their name
+    s = MergeSlabs(make_spectrum("CO", 2003), make_spectrum("Fe_I", 2007))
+    assert list(s.lines["id"]) == [5, "Fe_I"]
+
+
+@pytest.mark.fast
 def test_equilibrium_condition():
     """See issue #370
 

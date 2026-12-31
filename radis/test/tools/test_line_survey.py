@@ -49,6 +49,22 @@ def test_line_survey(verbose=True, plot=False, warnings=True, *args, **kwargs):
 
 
 @pytest.mark.fast
+def test_line_survey_lines_without_id(tmp_path):
+    """Line survey of a spectrum whose lines have no molecule ``id`` column,
+    such as spectra computed by recent versions, stored with their lines and
+    loaded again (the molecule is then only in the "species" condition).
+    See https://github.com/radis/radis/issues/1076"""
+
+    s = load_spec(getTestFile("CO_Tgas1500K_mole_fraction0.01.spec"), binary=True)
+    del s.lines["id"]
+    s.conditions["species"] = s.conditions.pop("molecule")
+
+    file = str(tmp_path / "line_survey.html")
+    s.line_survey(overlay="abscoeff", writefile=file)
+    assert exists(file)
+
+
+@pytest.mark.fast
 def test_line_survey_hwhm_voigt(
     verbose=True, plot=False, warnings=True, *args, **kwargs
 ):
