@@ -371,8 +371,10 @@ def crop(s: Spectrum, wmin=None, wmax=None, wunit=None, inplace=False) -> Spectr
         raise ValueError("Please precise unit for wmin and wmax with `unit=`")
     elif wunit not in ["nm", "cm-1", "nm_vac", "nm_air"]:
         if wunit in wlunit_list:
-            wmin = convert_and_strip_units(wmin * wlunit_list[wunit], u.nm)
-            wmax = convert_and_strip_units(wmax * wlunit_list[wunit], u.nm)
+            if wmin is not None:
+                wmin = convert_and_strip_units(wmin * wlunit_list[wunit], u.nm)
+            if wmax is not None:
+                wmax = convert_and_strip_units(wmax * wlunit_list[wunit], u.nm)
             wunit = "nm"
         else:
             raise ValueError(
@@ -389,19 +391,16 @@ def crop(s: Spectrum, wmin=None, wmax=None, wunit=None, inplace=False) -> Spectr
     # Convert wmin, wmax to Spectrum wavespace  (stored_waveunit)
     # (deal with cases where wavelength are given in 'air' or 'vacuum')
     # TODO @dev: rewrite with wunit='cm-1', 'nm_air', 'nm_vac'
+    # Wavelength and wavenumber reverse both bounds, including an open end.
     wmin0, wmax0 = wmin, wmax
     if stored_waveunit == "cm-1":
         # convert wmin, wmax to wavenumber
         if wunit == "nm":
-            if wmax0 is not None:
-                wmin = nm_air2cm(wmax0)  # note: min/max inverted
-            if wmin0 is not None:
-                wmax = nm_air2cm(wmin0)  # note: min/max inverted
+            wmin = nm_air2cm(wmax0) if wmax0 is not None else None
+            wmax = nm_air2cm(wmin0) if wmin0 is not None else None
         elif wunit == "nm_vac":
-            if wmax0 is not None:
-                wmin = nm2cm(wmax0)  # note: min/max inverted
-            if wmin0 is not None:
-                wmax = nm2cm(wmin0)  # note: min/max inverted
+            wmin = nm2cm(wmax0) if wmax0 is not None else None
+            wmax = nm2cm(wmin0) if wmin0 is not None else None
         elif wunit == "cm-1":
             pass
         else:
@@ -416,10 +415,8 @@ def crop(s: Spectrum, wmin=None, wmax=None, wunit=None, inplace=False) -> Spectr
             if wmax0 is not None:
                 wmax = vacuum2air(wmax0)
         elif wunit == "cm-1":
-            if wmax0 is not None:
-                wmin = cm2nm_air(wmax0)  # note: min/max inverted
-            if wmin0 is not None:
-                wmax = cm2nm_air(wmin0)  # note: min/max inverted
+            wmin = cm2nm_air(wmax0) if wmax0 is not None else None
+            wmax = cm2nm_air(wmin0) if wmin0 is not None else None
         else:
             raise ValueError(wunit)
     elif stored_waveunit == "nm_vac":
@@ -432,10 +429,8 @@ def crop(s: Spectrum, wmin=None, wmax=None, wunit=None, inplace=False) -> Spectr
         elif wunit == "nm_vac":
             pass
         elif wunit == "cm-1":
-            if wmax0 is not None:
-                wmin = cm2nm(wmax0)  # note: min/max inverted
-            if wmin0 is not None:
-                wmax = cm2nm(wmin0)  # note: min/max inverted
+            wmin = cm2nm(wmax0) if wmax0 is not None else None
+            wmax = cm2nm(wmin0) if wmin0 is not None else None
         else:
             raise ValueError(wunit)
     else:
