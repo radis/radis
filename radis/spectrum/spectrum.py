@@ -4491,6 +4491,25 @@ class Spectrum(object):
 
             s_nm = s.resample(s.get_wavelength(), "nm", inplace=False)
 
+        Resample on a new wavenumber grid without changing ``s``::
+
+            import numpy as np
+            from radis import load_spec
+            from radis.test.utils import getTestFile
+
+            s = load_spec(getTestFile("synth-NH3-1-500-2000cm-P10-mf0.01-p1.spec"))
+            w_new = np.linspace(1000, 1050, 5000)
+            s_new = s.resample(w_new, inplace=False)
+
+        Use a transparent medium out of bounds instead of ``nan``::
+
+            w_wide = np.linspace(990, 1060, 20000)
+            s_wide = s.resample(w_wide, out_of_bounds="transparent", inplace=False)
+
+        Resample on another Spectrum's grid::
+
+            s_matched = s.resample(s_new, inplace=False)
+
         .. minigallery:: radis.spectrum.spectrum.Spectrum.resample
 
         See Also
