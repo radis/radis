@@ -1,5 +1,6 @@
 import urllib
 
+import numpy as np
 import pandas as pd
 
 from radis.api.dbmanager import DatabaseManager
@@ -49,6 +50,7 @@ class NISTDatabaseManager(DatabaseManager):
             "forbid_out": 1,  # include 'Forbidden (M1,E2,...)' transitions
             "enrg_out": "on",  # output energies of upper and lower level
             "g_out": "on",  # output statistical weights of upper and lower levels
+            "J_out": "on",  # output J of upper and lower levels, used to check the weights
         }
 
         query = urllib.parse.urlencode(payload, doseq=True)
@@ -167,8 +169,27 @@ class NISTDatabaseManager(DatabaseManager):
             ) from e
 
 
+def weights_from_J(J, g):
+    """Return the statistical weights ``2J+1``
+
+    NIST ASD 5.12 gives ``g = 2J`` for the levels of S I, see
+    https://github.com/radis/radis/issues/1131.
+
+    Parameters
+    ----------
+    J: pandas.Series of str
+        J as given by NIST, for example ``"2"`` or ``"3/2"``
+    g: pandas.Series
+        statistical weights given by NIST. They are kept where J is not a single value
+        (unresolved levels: ``"1/2,3/2"`` or empty).
+    """
+    parts = J.astype("str").str.strip().str.extract(r"^(\d+)(/2)?$")
+    twice_J = parts[0].astype("float") * np.where(parts[1].isna(), 2, 1)
+    return (twice_J + 1).fillna(g)
+
+
 def nist2df(file, species):
-    df = pd.read_csv(file, sep="\t")
+    df = pd.read_csv(file, sep="\t", dtype={"J_i": "str", "J_k": "str"})
 
     df = df[
         df["Acc"] != "Acc"
@@ -182,8 +203,11 @@ def nist2df(file, species):
     for col in ["Ei(cm-1)", "Ek(cm-1)", "Aki(s^-1)", "g_i", "g_k"]:
         if df[col].dtype == "object" or pd.api.types.is_string_dtype(df[col]):
             df[col] = (
-                df[col].str.strip("()[]?").astype("float")
-            )  # see `fetch_urlnames` or https://physics.nist.gov/PhysRefData/ASD/Html/levelshelp.html about meaning of question mark, brackets and parentheses
+                df[col].str.strip("()[]?†+aouxyz").astype("float")
+            )  # see `fetch_urlnames` or https://physics.nist.gov/PhysRefData/ASD/Html/levelshelp.html about meaning of question mark, brackets, parentheses and letters (for example "79142.833u" or "28647.43+x")
+
+    for level in ["i", "k"]:
+        df[f"g_{level}"] = weights_from_J(df[f"J_{level}"], df[f"g_{level}"])
 
     # based on Kurucz method:
     cond = (df["Ek(cm-1)"] - df["Ei(cm-1)"]) > 0
