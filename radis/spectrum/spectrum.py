@@ -106,6 +106,18 @@ def _is_running_in_notebook():
         return False  # Probably standard Python interpreter
 
 
+def _to_python_number(x):
+    """Convert real numbers that are not a Python ``int`` or ``float`` (ex:
+    ``np.int64``, ``np.float32``) to one. Anything else is returned unchanged."""
+    if isinstance(x, (int, float)):  # includes np.float64
+        return x
+    if isinstance(x, numbers.Integral):
+        return int(x)
+    if isinstance(x, numbers.Real):
+        return float(x)
+    return x
+
+
 class Spectrum(object):
     """This class holds results calculated with the
     :py:class:`~radis.lbl.factory.SpectrumFactory` calculation, with other
@@ -6096,6 +6108,7 @@ class Spectrum(object):
         - for numeric values: add a baseline (returns a copy)
         - for 2 Spectra: not defined (not physical)
         """
+        other = _to_python_number(other)
 
         if isinstance(other, float) or isinstance(other, int):
             from radis.spectrum.operations import add_constant
@@ -6125,6 +6138,7 @@ class Spectrum(object):
         - for numeric values: add a baseline (inplace)
         - for 2 Spectra: not defined (not physical)
         """
+        other = _to_python_number(other)
         if isinstance(other, float) or isinstance(other, int):
             from radis.spectrum.operations import add_constant
 
@@ -6147,6 +6161,7 @@ class Spectrum(object):
         - for numeric values: substract a baseline (returns a copy)
         - for 2 Spectra: defined only for baseline substraction
         """
+        other = _to_python_number(other)
         if isinstance(other, float) or isinstance(other, int):
             from radis.spectrum.operations import add_constant
 
@@ -6176,6 +6191,7 @@ class Spectrum(object):
         - for numeric values: substract a baseline (inplace)
         - for 2 Spectra: defined only for baseline substraction
         """
+        other = _to_python_number(other)
         if isinstance(other, float) or isinstance(other, int):
             from radis.spectrum.operations import add_constant
 
@@ -6205,6 +6221,8 @@ class Spectrum(object):
         """
         import astropy.units as u
 
+        other = _to_python_number(other)
+
         if (
             isinstance(other, float)
             or isinstance(other, int)
@@ -6217,7 +6235,7 @@ class Spectrum(object):
             raise NotImplementedError(
                 "* not implemented for 2 Spectrum objects. Use > to combine them along the line of sight, as in SerialSlabs"
             )
-        elif isinstance(other, np.array):
+        elif isinstance(other, np.ndarray):
             raise NotImplementedError(
                 f"* not implemented for a Spectrum and a {type(other)} object. Use a dimensioned (with units) array"
             )
@@ -6230,6 +6248,8 @@ class Spectrum(object):
         r"""Right side multiplication."""
         import astropy.units as u
 
+        other = _to_python_number(other)
+
         if (
             isinstance(other, float)
             or isinstance(other, int)
@@ -6242,7 +6262,7 @@ class Spectrum(object):
             raise NotImplementedError(
                 "* not implemented for 2 Spectrum objects. Use > to combine them along the line of sight, as in SerialSlabs"
             )
-        elif isinstance(other, np.array):
+        elif isinstance(other, np.ndarray):
             raise NotImplementedError(
                 f"right side * not implemented for a Spectrum and a {type(other)} object. Use a dimensioned (with units) array"
             )
@@ -6260,6 +6280,8 @@ class Spectrum(object):
         """
         import astropy.units as u
 
+        other = _to_python_number(other)
+
         if (
             isinstance(other, float)
             or isinstance(other, int)
@@ -6270,7 +6292,7 @@ class Spectrum(object):
             return multiply(self, other, inplace=True)
         elif isinstance(other, Spectrum):
             raise NotImplementedError("* not implemented for 2 Spectrum objects. Use >")
-        elif isinstance(other, np.array):
+        elif isinstance(other, np.ndarray):
             raise NotImplementedError(
                 f"*= not implemented for a Spectrum and a {type(other)} object. Use a dimensioned (with units) array"
             )
@@ -6288,6 +6310,8 @@ class Spectrum(object):
         """
         import astropy.units as u
 
+        other = _to_python_number(other)
+
         if isinstance(other, float) or isinstance(other, int):
             from radis.spectrum.operations import multiply
 
@@ -6298,7 +6322,7 @@ class Spectrum(object):
 
             return multiply(self, 1 / other.value, unit=1 / other.unit, inplace=False)
 
-        elif isinstance(other, np.array):
+        elif isinstance(other, np.ndarray):
             raise NotImplementedError(
                 f"/ not implemented for a Spectrum and a {type(other)} object. Use a dimensioned (with units) array"
             )
@@ -6321,6 +6345,8 @@ class Spectrum(object):
         (equivalent to optically thin scaling)
         """
         import astropy.units as u
+
+        other = _to_python_number(other)
 
         if isinstance(other, float) or isinstance(other, int):
             from radis.spectrum.operations import multiply
