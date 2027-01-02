@@ -393,6 +393,79 @@ def test_get_baseline(plot=False, *args, **kwargs):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize(
+    "wunit, Iunit, conditions",
+    [
+        # intensity per nm, stored in wavenumber (and the other way round)
+        ("cm-1", "mW/cm2/sr/nm", {}),
+        ("nm", "mW/cm2/sr/cm-1", {}),
+        ("nm_vac", "mW/cm2/sr/cm-1", {}),
+        # default output unit isn't the stored one
+        ("cm-1", "mW/cm2/sr/cm-1", {"default_output_unit": "nm"}),
+        ("cm-1", "mW/cm2/sr/nm", {"default_output_unit": "nm_vac"}),
+        # units already match
+        ("cm-1", "mW/cm2/sr/cm-1", {}),
+        ("nm", "mW/cm2/sr/nm", {}),
+    ],
+)
+def test_concat_spectra_units(wunit, Iunit, conditions, *args, **kwargs):
+    """Test that :py:func:`~radis.spectrum.operations.concat_spectra` keeps the
+    values of both spectra in the units of the first one"""
+    from radis import Spectrum
+    from radis.spectrum.operations import concat_spectra
+
+    w1, w2 = np.array([2000.0, 2001, 2002]), np.array([6000.0, 6001, 6002])
+    I1, I2 = np.array([1.0, 2, 3]), np.array([4.0, 5, 6])
+    s1, s2 = (
+        Spectrum.from_array(
+            w, I, "radiance_noslit", wunit=wunit, Iunit=Iunit, conditions=conditions
+        )
+        for w, I in [(w1, I1), (w2, I2)]
+    )
+
+    s = concat_spectra(s1, s2)
+
+    assert s.get_waveunit() == wunit
+    assert s.units["radiance_noslit"] == Iunit
+    w, I = s.get("radiance_noslit", wunit=wunit, Iunit=Iunit)
+    assert np.allclose(w, np.hstack((w1, w2)), rtol=1e-10)
+    assert np.allclose(I, np.hstack((I1, I2)), rtol=1e-10)
+
+    # s1 is read without a copy: changing the result must not change it
+    s._q["wavespace"][:] = 0
+    s._q["radiance_noslit"][:] = 0
+    assert np.array_equal(s1._q["wavespace"], w1)
+    assert np.array_equal(s1._q["radiance_noslit"], I1)
+
+
+@pytest.mark.fast
+def test_concat_spectra_converts_second_spectrum(*args, **kwargs):
+    """Test :py:func:`~radis.spectrum.operations.concat_spectra` with two spectra
+    in different units"""
+    from radis import Spectrum
+    from radis.spectrum.operations import concat_spectra
+
+    s1 = Spectrum.from_array(
+        np.array([2000.0, 2001, 2002]),
+        np.ones(3),
+        "radiance_noslit",
+        wunit="cm-1",
+        Iunit="mW/cm2/sr/nm",
+    )
+    w2 = np.array([6000.0, 6001, 6002])
+    s2 = Spectrum.from_array(
+        1e7 / w2, np.ones(3), "radiance_noslit", wunit="nm_vac", Iunit="mW/cm2/sr/cm-1"
+    )
+
+    s = concat_spectra(s1, s2)
+
+    w, I = s.get("radiance_noslit", wunit="cm-1", Iunit="mW/cm2/sr/nm")
+    assert np.allclose(w, np.hstack((2000, 2001, 2002, w2)))
+    # I_nm = I_cm * |dw_cm/dw_nm| = I_cm * w_cm**2 / 1e7
+    assert np.allclose(I, np.hstack((np.ones(3), w2**2 / 1e7)))
+
+
+@pytest.mark.fast
 def test_resample_even(*args, **kwargs):
     """Test :py:meth:`~radis.spectrum.spectrum.Spectrum.resample_even` ,
     and that :py:meth:`~radis.spectrum.spectrum.Spectrum.apply_slit` properly fails
