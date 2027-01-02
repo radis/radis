@@ -276,6 +276,51 @@ def test_broadening(plot=False):
     assert get_residual(s_cpu, s_gpu, "emissivity_noslit") < 1.5e-4
 
 
+@pytest.mark.needs_gpu
+@pytest.mark.fast
+def test_recalc_gpu_neighbour_lines():
+    """Ensure recalc_gpu slices abscoeff by woutrange when neighbour_lines > 0."""
+
+    sf = SpectrumFactory(
+        wmin=2000,
+        wmax=2005,
+        wstep=0.001,
+        pressure=0.1,
+        mole_fraction=0.01,
+        neighbour_lines=50,
+        broadening_method="fft",
+        molecule="CO",
+    )
+    sf.fetch_databank("hitran")
+
+    s_gpu = sf.eq_spectrum_gpu(
+        Tgas=300.0,
+        path_length=1.0,
+        backend="vulkan",
+        diluent={"air": 0.99},
+    )
+    w, _ = s_gpu.get("abscoeff")
+
+    abscoeff_recalc = s_gpu.recalc_gpu("abscoeff", Tgas=1000.0)
+    radiance_recalc = s_gpu.recalc_gpu("radiance_noslit", Tgas=1000.0)
+    s_gpu.exit_gpu()
+
+    s_ref = sf.eq_spectrum_gpu(
+        Tgas=1000.0,
+        path_length=1.0,
+        backend="vulkan",
+        diluent={"air": 0.99},
+        exit_gpu=True,
+    )
+    _, abscoeff_ref = s_ref.get("abscoeff")
+    _, radiance_ref = s_ref.get("radiance_noslit")
+
+    assert len(abscoeff_recalc) == len(w)
+    assert len(radiance_recalc) == len(w)
+    assert allclose(abscoeff_recalc, abscoeff_ref, rtol=1e-4, atol=1e-6)
+    assert allclose(radiance_recalc, radiance_ref, rtol=1e-4, atol=1e-6)
+
+
 # --------------------------
 if __name__ == "__main__":
 
