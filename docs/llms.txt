@@ -1,0 +1,29 @@
+# RADIS
+
+> RADIS is an open-source Python package that calculates, compares and fits line-by-line spectra of molecules (mostly infrared), atoms and ions, at equilibrium or not. It downloads the line databases itself: HITRAN, HITEMP, ExoMol, GEISA, NIST and Kurucz.
+
+Install with `pip install radis`. Before writing a script that uses RADIS, read the skill below: it is short and lists the usual mistakes.
+
+## Start here
+
+- [Skill for AI agents](https://raw.githubusercontent.com/radis/radis/develop/.agents/skills/radis-spectra/SKILL.md): calculate, compare and fit a spectrum, choose the database and the grid
+- [Example gallery](https://radis.readthedocs.io/en/latest/auto_examples/index.html): scripts that run, by topic
+
+## Documentation
+
+- [Line-by-line module](https://radis.readthedocs.io/en/latest/lbl/lbl.html): calculation options, databases, broadening, speed
+- [The Spectrum object](https://radis.readthedocs.io/en/latest/spectrum/spectrum.html): read, convert, plot, store, fit and compare spectra, apply a slit
+- [Line of sight](https://radis.readthedocs.io/en/latest/los/los.html): combine several slabs
+- [API reference](https://radis.readthedocs.io/en/latest/modules.html)
+- [How to cite RADIS and its algorithms](https://radis.readthedocs.io/en/latest/references/attribution.html)
+
+## Atoms and ions
+
+- [Calculate an atomic spectrum](https://radis.readthedocs.io/en/latest/auto_examples/1_Spectra_handling/plot_0simpleAtomicSpectrum.html): NIST and Kurucz lines
+- [Atomic partition functions](https://radis.readthedocs.io/en/latest/auto_examples/1_Spectra_handling/plot_1partitionFunction_potentialLowering.html): sources and potential lowering
+- [Custom broadening function](https://radis.readthedocs.io/en/latest/auto_examples/1_Spectra_handling/plot_2custom_Lorentzian_broadening.html): needed with NIST lines
+
+## Change RADIS
+
+- [Developer guide](https://radis.readthedocs.io/en/latest/dev/developer.html): architecture, tests, contributing
+- [Notes for AI coding agents](https://raw.githubusercontent.com/radis/radis/develop/AGENTS.md)

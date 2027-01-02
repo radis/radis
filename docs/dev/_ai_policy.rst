@@ -14,3 +14,11 @@ AI tools can sometimes produce incorrect or suboptimal code, so we rely on your 
 Also note that your code will be reviewed if
 - your Pull Request passes the CI tests
 - your additional features or bug correction are associated with new tests
+
+Files for AI tools
+~~~~~~~~~~~~~~~~~~
+
+- `AGENTS.md <https://github.com/radis/radis/blob/develop/AGENTS.md>`__: set-up, tests and conventions, for AI tools that change RADIS.
+- `radis-spectra <https://github.com/radis/radis/tree/develop/.agents/skills/radis-spectra>`__: a skill for AI tools that *use* RADIS
+  to calculate, compare or fit spectra. To use it in your own project, copy the ``radis-spectra`` folder into ``.claude/skills/``
+  (Claude Code) or ``.agents/skills/`` (Codex, Copilot).
