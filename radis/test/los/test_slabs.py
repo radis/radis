@@ -97,6 +97,44 @@ def test_merge_slabs_resample_intersect(verbose=True, *args, **kwargs):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize("combine_slabs", [SerialSlabs, MergeSlabs])
+def test_slabs_with_small_shift(combine_slabs):
+    """A shift of one grid step (0.01 cm-1), as from a Doppler shift, must be taken
+    into account even if it is small compared to the wavenumber.
+    """
+    from radis.test.utils import getTestFile
+    from radis.tools.database import load_spec
+
+    s1 = load_spec(getTestFile("CO_Tgas1500K_mole_fraction0.5.spec"), binary=True)
+    s1.update("all")
+    s2 = s1.offset(0.01, "cm-1", inplace=False)
+
+    with pytest.raises(ValueError, match="must be the same"):
+        combine_slabs(s1, s2)
+
+    s = combine_slabs(s1, s2, resample="intersect")
+
+    w, T = s.get("transmittance_noslit", wunit="cm-1")
+    w1, T1 = s1.get("transmittance_noslit", wunit="cm-1")
+    expected = np.interp(w, w1, T1) * np.interp(w, w1 + 0.01, T1)
+    assert np.allclose(T, expected, atol=1e-3)
+
+
+@pytest.mark.fast
+def test_slabs_same_wavespace_in_nm_and_cm():
+    """Rounding errors of the cm-1 to nm conversion must not require a resampling."""
+    from radis.test.utils import getTestFile
+    from radis.tools.database import load_spec
+
+    s = load_spec(getTestFile("CO_Tgas1500K_mole_fraction0.01.spec"), binary=True)
+    s.update("all")
+    s_nm = s.resample(s.get_wavelength(), "nm", inplace=False)
+
+    T = s.get("transmittance_noslit")[1]
+    assert np.allclose((s > s_nm).get("transmittance_noslit")[1], T**2)
+
+
+@pytest.mark.fast
 def test_equilibrium_condition():
     """See issue #370
 

@@ -405,9 +405,11 @@ def resample_slabs(
         try:
             assert all([(w == wl[0]).all() for w in wl[1:]])
         except AssertionError:
-            # ok if wavespace is the same within some tolerance
+            # ok if wavespace is the same within 1% of the grid step, to allow for
+            # rounding errors in cm-1 <> nm conversions, but not for shifted spectra
             #   @dev: testing with == first is 10x faster and works in most cases.
-            if all([allclose(w, wl[0]) for w in wl[1:]]):
+            atol = 0.01 * abs(diff(wl[0])).min()
+            if all([allclose(w, wl[0], rtol=0, atol=atol) for w in wl[1:]]):
                 return True
             return False
         except Exception:  # ex:  different lengths
