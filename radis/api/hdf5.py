@@ -147,7 +147,14 @@ def _rewrite_with_compression(
                 if dpath.startswith(columns_prefix) and dpath.endswith("/data")
                 else None
             )
-            if col is not None and col in column_names:
+            # String columns are copied verbatim: vaex cannot read back a
+            # compressed string dataset (``TypeError: a bytes-like object is
+            # required, not 'ColumnNumpyLike'``). This matters for ExoMol
+            # caches written with ``skip_optional_data=False`` (ExoJAX
+            # ``optional_quantum_states=True``), whose quantum-state labels
+            # (e.g. parity) are string columns.
+            is_string = h5py.check_string_dtype(dset.dtype)
+            if col is not None and col in column_names and not is_string:
                 data = dset[()]
                 attrs = dict(dset.attrs.items())
                 new_dset = dst.create_dataset(
@@ -208,6 +215,11 @@ def compress_hdf5_datasets(
     transition files, ~1 GB per 100 cm-1), the ~2-3x size reduction largely
     offsets the slightly larger I/O. Note that consumers of the files
     therefore need ``hdf5plugin`` installed to open them (pulled in by RADIS).
+
+    String columns (e.g. the optional quantum-state labels of ExoMol caches
+    written with ``skip_optional_data=False``) are never compressed: vaex
+    fails to read a compressed string dataset back
+    (``TypeError: a bytes-like object is required, not 'ColumnNumpyLike'``).
     """
     filter_name, level = _compression_spec(compression, complevel)
     if filter_name is None:
@@ -224,6 +236,8 @@ def compress_hdf5_datasets(
         # Skip the rewrite if everything is already at the requested settings
         for col in column_names:
             dset = columns_group[col]["data"]
+            if h5py.check_string_dtype(dset.dtype):
+                continue  # string columns are never compressed
             cur_name, cur_level = _dataset_filter(dset)
             if cur_name != filter_name or (level is not None and cur_level != level):
                 break
