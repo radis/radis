@@ -52,7 +52,7 @@ def calc_spectrum(
     medium="air",
     wstep=0.01,
     truncation=Default(50),
-    neighbour_lines=0,
+    neighbour_lines="auto",
     cutoff=1e-27,
     parsum_mode="full summation",
     optimization="simple",
@@ -242,10 +242,13 @@ def calc_spectrum(
                 typically scale as :math:`~truncation ^2` ). The default ``50`` was
                 chosen to maintain a good accuracy, and still exhibit the sub-Lorentzian
                 behavior of most lines far (few hundreds :math:`cm^{-1}`) from the line center.
-    neighbour_lines: float (:math:`cm^{-1}`)
-        The calculated spectral range is increased (by ``neighbour_lines`` cm-1
-        on each side) to take into account overlaps from out-of-range lines.
-        Default is ``0`` :math:`cm^{-1}`.​
+    neighbour_lines: float (:math:`cm^{-1}`) or ``'auto'``
+        Include lines centered this far outside each edge of the requested
+        spectrum. The output range stays unchanged. On CPU, the default
+        ``'auto'`` uses ``truncation`` so that lines whose wings reach the
+        spectrum are included. Without a finite truncation or in GPU mode,
+        ``'auto'`` uses ``0``. Set ``neighbour_lines=0`` to load only lines
+        centered in the requested range, which can be faster for narrow windows.
     cutoff: float (~ unit of Linestrength: :math:`cm^{-1}/(molec.cm^{-2})`)
         discard linestrengths that are lower that this, to reduce calculation
         times. ``1e-27`` is what is generally used to generate line databases such as
@@ -546,6 +549,10 @@ def calc_spectrum(
         else:  # argument_dict keys are the molecules:
             for mol in molecule_reference_set:
                 molecule_dict[mol][argument_name] = argument_dict[mol]
+
+    # GPU recalculation expects the calculation grid to match the output grid.
+    if mode == "gpu" and neighbour_lines == "auto":
+        neighbour_lines = 0
 
     # Stage 3: Now let's calculate all the spectra
     s_list = []

@@ -189,10 +189,10 @@ class SpectrumFactory(BandFactory):
          typically scale as :math:`~truncation ^2` ). The default ``50`` was
          chosen to maintain a good accuracy, and still exhibit the sub-Lorentzian
          behavior of most lines far (few hundreds :math:`cm^{-1}`) from the line center.
-    neighbour_lines: float (:math:`cm^{-1}`)
-        The calculated spectral range is increased (by ``neighbour_lines`` cm-1
-        on each side) to take into account overlaps from out-of-range lines.
-        Default is ``0`` :math:`cm^{-1}`.​
+    neighbour_lines: float (:math:`cm^{-1}`) or ``'auto'``
+        Include lines centered this far outside each edge of the requested
+        spectrum. Defaults to ``0`` for direct factory calls. Set ``'auto'``
+        to use the lineshape ``truncation``, or ``0`` if there is no truncation.
     wstep: float (cm-1) or `'auto'`
         Resolution of wavenumber grid. Default ``0.01`` cm-1.
         If `'auto'`, it is ensured that there
@@ -681,11 +681,10 @@ class SpectrumFactory(BandFactory):
 
         self.params.truncation = self.truncation = truncation  # line truncation
         # self.params.truncation is the input, self.truncation will be the value (different from input if input was None)
-        self.params.neighbour_lines = neighbour_lines  # including neighbour lines
+        if neighbour_lines == "auto":
+            neighbour_lines = truncation if truncation is not None else 0
+        self.params.neighbour_lines = neighbour_lines
 
-        # # reduce neighbour_lines if unnecessary
-        # if truncation and truncation < neighbour_lines:
-        #     self.warn
         # Define max range on which to load lines (required for fetch_databank / load_databank)
         self.params.wavenum_min_calc = wavenum_min - neighbour_lines
         self.params.wavenum_max_calc = wavenum_max + neighbour_lines
