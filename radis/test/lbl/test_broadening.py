@@ -14,6 +14,7 @@ from os.path import dirname, join
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import pytest
 from numpy import isclose
 
@@ -483,6 +484,52 @@ def test_broadening_LDM(verbose=True, plot=False, *args, **kwargs):
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize(
+    "broadening_method", ["voigt_schreier2019", "voigt_whiting1968", "convolve"]
+)
+@pytest.mark.parametrize("molecule", ["CO", "CO2"])
+@pytest.mark.parametrize("chi", ["westlye2022", 3.0])
+def test_chi_only_for_co2(broadening_method, molecule, chi):
+    """The chi factor lowers the wings of CO2, and is refused for other molecules."""
+    sf = SpectrumFactory(
+        wavenum_min=2300,
+        wavenum_max=2301,
+        species=molecule,
+        pressure=10,
+        broadening_method=broadening_method,
+        verbose=False,
+    )
+    sf.input.Tgas = 1000
+    sf.dataframe_type = "pandas"
+    sf.wbroad_centered = np.linspace(-5, 5, 1001)
+    df = pd.DataFrame({"hwhm_lorentz": [0.1], "hwhm_gauss": [0.01]})
+    sf._reset_profiler(0)
+    sf.profiler.start("spectrum_calculation", 1)
+    sf.profiler.start("spectrum_calc_before_obj", 2)
+
+    uncorrected, *_ = sf._calc_lineshape_LDM(df)
+    sf.params.chi = chi
+    if molecule != "CO2":
+        with pytest.raises(NotImplementedError, match="only exists for CO2"):
+            sf._calc_lineshape_LDM(df)
+        return
+    corrected, *_ = sf._calc_lineshape_LDM(df)
+
+    for l, profiles in uncorrected.items():
+        for m, profile in profiles.items():
+            assert corrected[l][m][0] < profile[0]
+            assert corrected[l][m][-1] < profile[-1]
+
+    if chi == "westlye2022":
+        # The automatic exponent must be recalculated if conditions change.
+        sf.input.pressure = 0.5
+        low_pressure, *_ = sf._calc_lineshape_LDM(df)
+        for l, profiles in uncorrected.items():
+            for m, profile in profiles.items():
+                np.testing.assert_allclose(low_pressure[l][m], profile)
+
+
+@pytest.mark.fast
 def test_broadening_LDM_FT(verbose=True, plot=False, *args, **kwargs):
     """
     Test use of LDM with and without Fourier Transform
@@ -673,7 +720,24 @@ def test_lineshape(*args, **kwargs):
     assert not same(s, spectrum(["CO", "CO2"]))
     assert not same(s, spectrum(["CO", "CO2"], truncation=10))
 
+    # chi factor: only for CO2, and lines are not cut unless the user asks for it
+    chi = {"chi": "westlye2022"}
+    for options, truncation in (
+        (dict(lineshape=chi), None),
+        (dict(lineshape=chi, truncation=20), 20),
+        (dict(lineshape={**chi, "truncation": 20}), 20),
+        (dict(lineshape=chi, optimization="LDM-linear", neighbour_lines=5), 160),
+    ):
+        s = spectrum("CO2", **options)
+        assert s.conditions["truncation"] == truncation
+        assert s.conditions["chi"] == "westlye2022"
+    spectrum(["CO", "CO2"], lineshape={"CO2": chi})
+    with pytest.raises(NotImplementedError, match="only exists for CO2"):
+        spectrum(["CO", "CO2"], lineshape=chi)
+
     for lineshape, error in (
+        ({"chi": "other"}, NotImplementedError),
+        ({"chi": 1}, NotImplementedError),
         ("ht", NotImplementedError),
         ({"profile": "ht"}, NotImplementedError),
         ({"trunc": 10}, ValueError),

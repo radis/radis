@@ -6,6 +6,7 @@ import pytest
 from scipy.special import voigt_profile, wofz
 
 from radis.lbl import ladder
+from radis.lbl.broadening import olivero_1977
 from radis.lbl.ladder import sum_lines
 
 
@@ -420,6 +421,83 @@ def test_ladder_spectrum(*args, **kwargs):
         k.append(sf.eq_spectrum(700).get("abscoeff")[1])
     assert np.allclose(k[0], k[1], rtol=0.01, atol=1e-3 * k[0].max())
     assert np.allclose(k[0][[0, -1]], k[1][[0, -1]], rtol=0.01)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    "xi, h, trunc, gamma_L",
+    [(2.16, 0.02, 250, 0.05), (2.54, 0.05, 50, 0.3), (2.85, 0.1, 250, 1.2)],
+)
+def test_ladder_chi_factor(xi, h, trunc, gamma_L, *args, **kwargs):
+    """CO2 at high pressure: same result as a direct sum, line by line and with kernels
+
+    Written by AI [Claude Opus 5.6]
+    """
+    start, S = 2000.0, int(400 / h) + 1
+    a = lines(60, start, start + 400, (gamma_L, 3 * gamma_L), (0.002, 0.004))
+    w, ref, full = start + h * np.arange(S), np.zeros(S), np.zeros(S)
+    for p, s, l, g in zip(*a):
+        width = olivero_1977(2 * g, 2 * l)
+        half = voigt(np.arange(int(round(trunc / h)) + 1) * h, l, g)
+        x = np.abs(w - p)
+        y = 2 * x / width
+        k = s / (h * (2 * half.sum() - half[0] - half[-1]))
+        k = k * voigt(x, l, g) * (x <= trunc)
+        k *= xi / 2 * np.sin(np.pi / xi) * (1 + y**2) / (1 + y**xi)
+        full += k
+        ref += k * end(x, trunc)
+    for first in (None, 3, 99):
+        k = sum_lines(*a, start, h, S, trunc, first_shared_grid=first, xi=xi)
+        assert error(k, (ref, full)) < 1e-3, f"first shared grid: {first}"
+
+
+@pytest.mark.fast
+def test_ladder_chi_correction_spectrum(*args, **kwargs):
+    """The chi factor gives the same CO2 spectrum with the ladder and with the LDM
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis import SpectrumFactory
+    from radis.misc.utils import Default
+    from radis.test.utils import setup_test_line_databases
+
+    setup_test_line_databases()
+
+    def spectrum(**options):
+        p = dict(
+            wavenum_min=2380,
+            wavenum_max=2400,
+            molecule="CO2",
+            isotope="1",
+            wstep=0.01,
+            truncation=50,
+            pressure=20,
+            verbose=False,
+            warnings="ignore",
+        )
+        sf = SpectrumFactory(**{**p, **options})
+        sf.load_databank("HITRAN-CO2-TEST")
+        return sf.eq_spectrum(500).get("abscoeff")[1]
+
+    ladder = dict(optimization="ladder")
+    chi = {"chi": "westlye2022"}
+    on, off = spectrum(lineshape=chi, **ladder), spectrum(**ladder)
+    ldm = spectrum(lineshape=chi, optimization="LDM-linear")
+    # the LDM itself is 1 to 2 % away from a direct sum here, see test_ladder_chi_factor
+    assert np.abs(on / ldm - 1).max() < 0.02
+    assert np.abs(on / off - 1).max() > 0.05  # the correction does something
+    # default with a chi factor: lines are not cut (ladder), or cut after the full range (LDM)
+    p = dict(lineshape=chi, truncation=Default(50))
+    on, ldm = spectrum(**p, **ladder), spectrum(**p, optimization="LDM-linear")
+    assert np.abs(on / ldm - 1).max() < 0.02
+    assert np.array_equal(spectrum(lineshape={"chi": 2}, **ladder), off)
+    # modes without the correction: error, instead of a wrong spectrum
+    for options in (
+        dict(optimization=None),
+        dict(optimization="LDM-linear", broadening_method="fft", truncation=None),
+    ):
+        with pytest.raises(NotImplementedError, match="chi"):
+            spectrum(lineshape=chi, **options)
 
 
 @pytest.mark.fast

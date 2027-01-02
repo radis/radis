@@ -250,15 +250,22 @@ def calc_spectrum(
           Same as the ``broadening_method`` parameter below, which still works. Give only one of them.
         - ``"truncation"``: distance (:math:`cm^{-1}`) at which lines are cut, or ``None`` not to cut them.
           Same as the ``truncation`` parameter above, which still works. Give only one of them.
+          Default: ``50``, or no cut with a ``"chi"`` factor.
+        - ``"chi"``: correction of the far wings, multiplied to the profile. ``None`` (default), or
+          ``"westlye2022"`` for CO2 at high pressure (see :py:func:`~radis.lbl.broadening.get_xiFactor`; fitted
+          on the 4.3 µm band and applied to all bands). It does nothing at 1 bar or less: lines are then
+          normal Voigt lines, not cut unless ``"truncation"`` is given. A number sets the exponent of the
+          wings: ``2`` for normal lines, more for lower wings. Not available with ``optimization=None``, ``broadening_method="fft"`` or on GPU.
 
         Example::
 
             lineshape={"profile": "voigt_whiting1968", "truncation": 100}
+            lineshape={"chi": "westlye2022"}  # CO2 only
 
         With several molecules, a dictionary with molecule names as keys sets the shape of each one.
         Molecules that are not in it use the default::
 
-            lineshape={"CO2": {"truncation": 100}, "H2O": {"truncation": 25}}
+            lineshape={"CO2": {"chi": "westlye2022"}, "H2O": {"truncation": 25}}
     neighbour_lines: float (:math:`cm^{-1}`)
         The calculated spectral range is increased (by ``neighbour_lines`` cm-1
         on each side) to take into account overlaps from out-of-range lines.

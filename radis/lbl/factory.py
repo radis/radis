@@ -196,10 +196,18 @@ class SpectrumFactory(BandFactory):
           Same as the ``broadening_method`` parameter below, which still works. Give only one of them.
         - ``"truncation"``: distance (:math:`cm^{-1}`) at which lines are cut, or ``None`` not to cut them.
           Same as the ``truncation`` parameter above, which still works. Give only one of them.
+          Default: ``50``, or no cut with a ``"chi"`` factor.
+        - ``"chi"``: correction of the far wings, multiplied to the profile. ``None`` (default), or
+          ``"westlye2022"`` for CO2 at high pressure (see :py:func:`~radis.lbl.broadening.get_xiFactor`; fitted
+          on the 4.3 µm band and applied to all bands). It does nothing at 1 bar or less: lines are then
+          normal Voigt lines, not cut unless ``"truncation"`` is given. A number sets the exponent of the
+          wings: ``2`` for normal lines, more for lower wings. Not available with ``optimization=None``, ``broadening_method="fft"`` or on GPU.
+          ``sf.params.chi`` can be changed later, but this does not change ``sf.params.truncation``.
 
         Example::
 
             lineshape={"profile": "voigt_whiting1968", "truncation": 100}
+            lineshape={"chi": "westlye2022"}  # CO2 only
     neighbour_lines: float (:math:`cm^{-1}`)
         The calculated spectral range is increased (by ``neighbour_lines`` cm-1
         on each side) to take into account overlaps from out-of-range lines.
@@ -677,7 +685,7 @@ class SpectrumFactory(BandFactory):
         # Time Based variables
         self.verbose = verbose
 
-        truncation, broadening_method = _read_lineshape(
+        truncation, broadening_method, chi = _read_lineshape(
             lineshape, truncation, broadening_method
         )
         if truncation == 0:
@@ -725,7 +733,12 @@ class SpectrumFactory(BandFactory):
             )
 
         if isinstance(truncation, Default):
-            truncation = truncation.value
+            if chi is None:
+                truncation = truncation.value
+            elif optimization == "ladder":
+                truncation = None
+            else:  # the LDM needs a value: use the full spectral range
+                truncation = wavenum_max - wavenum_min + 2 * neighbour_lines
 
         self.params.truncation = self.truncation = truncation  # line truncation
         # self.params.truncation is the input, self.truncation will be the value (different from input if input was None)
@@ -743,6 +756,7 @@ class SpectrumFactory(BandFactory):
 
         self.params.optimization = optimization
         self.params.folding_thresh = folding_thresh
+        self.params.chi = chi
         self.misc.zero_padding = zero_padding
         self.params.lbfunc = lbfunc
 
@@ -1167,6 +1181,9 @@ class SpectrumFactory(BandFactory):
             # the GPU code always uses the LDM, with linear weights
             self.params.optimization = "LDM-linear"
 
+        if self.params.chi is not None:
+            raise NotImplementedError("The 'chi' factor does not work on the GPU")
+
         if self.input.isatom:
             raise NotImplementedError(
                 "eq_spectrum_gpu hasn't been implemented for atomic spectra"
@@ -1513,6 +1530,9 @@ class SpectrumFactory(BandFactory):
             :add-heading:
 
         """
+        if self.params.chi is not None:
+            raise NotImplementedError("The 'chi' factor does not work on the GPU")
+
         if self.input.isatom:
             raise NotImplementedError(
                 "eq_spectrum_gpu hasn't been implemented for atomic spectra"
@@ -2691,22 +2711,29 @@ def _generate_wavenumber_range(wavenum_min, wavenum_max, wstep, neighbour_lines)
 def _read_lineshape(lineshape, truncation, broadening_method):
     """Read the ``lineshape`` parameter of :py:class:`~radis.lbl.factory.SpectrumFactory`
 
-    Returns the truncation and the broadening method: those of ``lineshape`` if they are given
-    there, else the values of the two other parameters.
+    Returns the truncation and the broadening method (those of ``lineshape`` if they are given
+    there, else the values of the two other parameters), and the chi factor.
 
     Written by AI [Claude Opus 5.6]
     """
     if not isinstance(lineshape, dict):
         lineshape = {} if lineshape is None else {"profile": lineshape}
-    unknown = set(lineshape) - {"profile", "truncation"}
+    unknown = set(lineshape) - {"profile", "truncation", "chi"}
     if unknown:
         raise ValueError(
-            f"Unknown keys in `lineshape`: {unknown}. Use 'profile' or 'truncation'"
+            f"Unknown keys in `lineshape`: {unknown}. Use 'profile', 'truncation' or 'chi'"
         )
     profiles = ("voigt_schreier2019", "voigt_whiting1968")
     if lineshape.get("profile", profiles[0]) not in profiles:
         raise NotImplementedError(
             f"Line profile {lineshape['profile']!r} is not available. Use one of {profiles}"
+        )
+    chi = lineshape.get("chi")
+    if chi not in (None, "westlye2022") and not (
+        isinstance(chi, (int, float)) and chi >= 2
+    ):
+        raise NotImplementedError(
+            f"Chi factor {chi!r} is not available. Use 'westlye2022', or a number (2 or more)"
         )
 
     def read(key, name, value):
@@ -2721,7 +2748,7 @@ def _read_lineshape(lineshape, truncation, broadening_method):
     broadening_method = read("profile", "broadening_method", broadening_method)
     if isinstance(broadening_method, Default):
         broadening_method = broadening_method.value
-    return read("truncation", "truncation", truncation), broadening_method
+    return read("truncation", "truncation", truncation), broadening_method, chi
 
 
 def _generate_broadening_range(wstep, truncation):

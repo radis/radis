@@ -514,6 +514,7 @@ class Parameters(ConditionDict):
         "wstep",
         "diluent",
         "lbfunc",
+        "chi",
     ]
 
     def __setitem__(self, key, value):
@@ -584,6 +585,7 @@ class Parameters(ConditionDict):
         lines because of lineshape broadening. Default ``True``."""
         self.parsum_mode = "full summation"  #: int : "full summation" or "tabulation"  . calculation mode of partition function. See :py:class:`~radis.levels.partfunc.RovibParFuncCalculator`
         self.sparse_ldm = "auto"  #: str: "auto", True, False  . Sparse LDM calculation. See :py:meth:`radis.lbl.broadening.BroadenFactory._apply_lineshape_LDM`
+        self.chi = None  #: str, float or None: correction of the far wings. See ``lineshape`` in :py:class:`~radis.lbl.factory.SpectrumFactory`
 
 
 class MiscParams(ConditionDict):
