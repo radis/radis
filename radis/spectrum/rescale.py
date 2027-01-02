@@ -879,9 +879,10 @@ def _recompute_from_abscoeff_at_equilibrium(
         rescaled["absorbance"] = absorbance
         units["absorbance"] = ""
 
-    # Calculate cross-section
+    # Calculate cross-section (unless it is known already)
     if (
         "xsection" in recompute
+        and "xsection" not in rescaled
         and "pressure" in spec.conditions
         and "Tgas" in spec.conditions
         and "mole_fraction" in spec.conditions
@@ -2050,6 +2051,12 @@ def _recalculate(
             rescaled[k] = spec.get(k, wunit=spec.get_waveunit(), Iunit=spec.units[k])[
                 1
             ]  # note: creates a copy
+    elif "xsection" in initial:
+        # cross-sections are per molecule: they do not depend on mole fraction
+        # or path length
+        rescaled["xsection"] = spec.get(
+            "xsection", wunit=waveunit, Iunit=spec.units["xsection"]
+        )[1]
 
     # Start with abscoeff
 
@@ -2501,6 +2508,8 @@ def rescale_mole_fraction(
         )
     if new_mole_fraction > 1 and not force:
         warn(f"rescaling to mole fraction > 1: {new_mole_fraction}")
+    if old_mole_fraction == 0 and new_mole_fraction != 0:
+        raise ZeroDivisionError("Cannot rescale from a mole fraction of 0")
 
     for q in ["transmittance", "radiance"]:
         qns = q + "_noslit"

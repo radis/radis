@@ -511,6 +511,91 @@ def test_xsections(*args, **kwargs):
     )
 
 
+def _co_spectrum(mole_fraction, equilibrium=True):
+    """CO spectrum with all quantities, from a local HITRAN file"""
+    sf = radis.SpectrumFactory(
+        2100,
+        2150,
+        isotope="1",
+        mole_fraction=mole_fraction,
+        path_length=1,
+        wstep=0.01,
+        verbose=False,
+    )
+    sf.load_databank(
+        path=getTestFile("hitran_co_3iso_2000_2300cm.par"), format="hitran"
+    )
+    if equilibrium:
+        s = sf.eq_spectrum(600)
+    else:
+        s = sf.non_eq_spectrum(Tvib=900, Trot=600)
+    s.update("all", verbose=False)
+    return s
+
+
+@pytest.mark.parametrize("equilibrium", [True, False])
+def test_rescale_keeps_xsection(equilibrium, *args, **kwargs):
+    """Cross-sections are per molecule: they must not change with mole fraction
+    or path length"""
+    s0 = _co_spectrum(0.1, equilibrium)
+    xsection = s0.get("xsection")[1]
+
+    s = s0.copy()
+    for rescale, value in [
+        (s.rescale_mole_fraction, 0.2),
+        (s.rescale_path_length, 10),
+        (s.rescale_mole_fraction, 0.1),
+        (s.rescale_path_length, 1),
+    ]:
+        rescale(value)
+        assert np.array_equal(s.get("xsection")[1], xsection)
+
+    # Everything is back to the initial values
+    for var in s0.get_vars():
+        assert np.allclose(s.get(var)[1], s0.get(var)[1], rtol=1e-6, atol=0)
+
+    # Compare with a direct calculation. Only the self-broadening differs
+    s.rescale_mole_fraction(0.2)
+    s.update("all", verbose=False)
+    s_direct = _co_spectrum(0.2, equilibrium)
+    for var in ["xsection", "abscoeff"]:
+        assert np.isclose(s.get(var)[1].max(), s_direct.get(var)[1].max(), rtol=0.02)
+
+
+@pytest.mark.fast
+def test_rescale_xsection_only(*args, **kwargs):
+    """Rescale a Spectrum that only stores the cross-section"""
+    s0 = _co_spectrum(0.1)
+    s = s0.copy()
+    for var in s0.get_vars():
+        if var != "xsection":
+            del s._q[var]
+            del s.units[var]
+
+    s.rescale_mole_fraction(0.2)
+    s.rescale_path_length(10)
+    assert np.array_equal(s.get("xsection")[1], s0.get("xsection")[1])
+
+    # The other quantities are derived for the new conditions
+    s0.rescale_mole_fraction(0.2)
+    s0.rescale_path_length(10)
+    for var in ["abscoeff", "absorbance", "radiance_noslit"]:
+        assert np.allclose(s.get(var)[1], s0.get(var)[1], rtol=1e-6, atol=0)
+
+
+@pytest.mark.fast
+def test_rescale_mole_fraction_zero(*args, **kwargs):
+    """Rescaling to 0 keeps the cross-section, rescaling from 0 is an error"""
+    s0 = _co_spectrum(0.1)
+    s = s0.copy()
+    s.rescale_mole_fraction(0, force=True)
+    assert (s.get("abscoeff")[1] == 0).all()
+    assert np.array_equal(s.get("xsection")[1], s0.get("xsection")[1])
+
+    with pytest.raises(ZeroDivisionError, match="mole fraction of 0"):
+        s.rescale_mole_fraction(0.1)
+
+
 def test_astropy_units(verbose=True, warnings=True, *args, **kwargs):
     """This test is to assert the use of astropy units in rescale function,
     by comparing the absorbance of a spectrum rescaled with astropy units
@@ -563,6 +648,10 @@ def _run_all_tests(verbose=True, warnings=True, *args, **kwargs):
     test_recompute_equilibrium(verbose=verbose, warnings=warnings, *args, **kwargs)
     test_rescale_all_quantities(verbose=verbose, *args, **kwargs)
     test_xsections(*args, **kwargs)
+    test_rescale_keeps_xsection(True)
+    test_rescale_keeps_xsection(False)
+    test_rescale_xsection_only()
+    test_rescale_mole_fraction_zero()
     test_astropy_units(verbose=True, warnings=True, *args, **kwargs)
 
 
