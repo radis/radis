@@ -189,6 +189,17 @@ class SpectrumFactory(BandFactory):
          typically scale as :math:`~truncation ^2` ). The default ``50`` was
          chosen to maintain a good accuracy, and still exhibit the sub-Lorentzian
          behavior of most lines far (few hundreds :math:`cm^{-1}`) from the line center.
+    lineshape: str or dict
+        Shape of the lines. A name such as ``"voigt_schreier2019"``, or a dictionary with some of these details:
+
+        - ``"profile"``: ``"voigt_schreier2019"`` (default) or ``"voigt_whiting1968"``.
+          Same as the ``broadening_method`` parameter below, which still works. Give only one of them.
+        - ``"truncation"``: distance (:math:`cm^{-1}`) at which lines are cut, or ``None`` not to cut them.
+          Same as the ``truncation`` parameter above, which still works. Give only one of them.
+
+        Example::
+
+            lineshape={"profile": "voigt_whiting1968", "truncation": 100}
     neighbour_lines: float (:math:`cm^{-1}`)
         The calculated spectral range is increased (by ``neighbour_lines`` cm-1
         on each side) to take into account overlaps from out-of-range lines.
@@ -462,7 +473,7 @@ class SpectrumFactory(BandFactory):
         optimization=Default("ladder"),
         folding_thresh=1e-6,
         zero_padding=-1,
-        broadening_method="voigt_schreier2019",
+        broadening_method=Default("voigt_schreier2019"),
         cutoff=0,
         parsum_mode="full summation",
         verbose=True,
@@ -477,6 +488,7 @@ class SpectrumFactory(BandFactory):
         potential_lowering=None,
         pfsource="default",
         parallel=True,
+        lineshape=None,
         **kwargs,
     ):
 
@@ -665,6 +677,9 @@ class SpectrumFactory(BandFactory):
         # Time Based variables
         self.verbose = verbose
 
+        truncation, broadening_method = _read_lineshape(
+            lineshape, truncation, broadening_method
+        )
         if truncation == 0:
             raise ValueError(
                 "Lineshape truncation must be > 0. If you want no truncation (compute lineshape on the full spectral range), use `truncation=None`. \nNote (advanced) : no truncation is not physically more accurate. Most molecules exhibit a sub-lorentzian behavior far from the line centers. A truncation at around 40-50 cm-1 is a good choice"
@@ -2671,6 +2686,42 @@ def _generate_wavenumber_range(wavenum_min, wavenum_max, wstep, neighbour_lines)
     assert len(wavenumber_calc) == len(wavenumber) + 2 * len(w_out_of_range_left)
 
     return wavenumber, wavenumber_calc, woutrange
+
+
+def _read_lineshape(lineshape, truncation, broadening_method):
+    """Read the ``lineshape`` parameter of :py:class:`~radis.lbl.factory.SpectrumFactory`
+
+    Returns the truncation and the broadening method: those of ``lineshape`` if they are given
+    there, else the values of the two other parameters.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    if not isinstance(lineshape, dict):
+        lineshape = {} if lineshape is None else {"profile": lineshape}
+    unknown = set(lineshape) - {"profile", "truncation"}
+    if unknown:
+        raise ValueError(
+            f"Unknown keys in `lineshape`: {unknown}. Use 'profile' or 'truncation'"
+        )
+    profiles = ("voigt_schreier2019", "voigt_whiting1968")
+    if lineshape.get("profile", profiles[0]) not in profiles:
+        raise NotImplementedError(
+            f"Line profile {lineshape['profile']!r} is not available. Use one of {profiles}"
+        )
+
+    def read(key, name, value):
+        if key not in lineshape:
+            return value
+        if not isinstance(value, Default) and value != lineshape[key]:
+            raise ValueError(
+                f"Two different values: `{name}={value!r}` and `lineshape={lineshape}`"
+            )
+        return lineshape[key]
+
+    broadening_method = read("profile", "broadening_method", broadening_method)
+    if isinstance(broadening_method, Default):
+        broadening_method = broadening_method.value
+    return read("truncation", "truncation", truncation), broadening_method
 
 
 def _generate_broadening_range(wstep, truncation):
