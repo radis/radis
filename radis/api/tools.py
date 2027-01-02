@@ -6,6 +6,7 @@
 
 # TODO refactor : rename this file as hitran_utils.py
 
+from collections import OrderedDict
 from warnings import warn
 
 import numpy as np
@@ -178,15 +179,68 @@ def _create_dtype(columns, linereturnformat):
     return _format_dtype(dtype)
 
 
+# String fields of the fixed-width HITRAN 2004 format that no HITEMP parser
+# ever reads (the HITRAN ``fetch_hitran`` path can ask for ierr/iref via
+# add_HITRAN_uncertainty_code=True, but HITEMP has no such option). Skipping
+# them at read time keeps ~0.18-0.2 GB of pandas object expansion per ~527 MB
+# .par file from ever happening. globu/globl/locu/locl must NOT be dropped
+# (quanta parsers).
+_NEVER_USED_HITEMP_STRING_FIELDS = ("ierr", "iref", "lmix")
+
+
+def _create_dtype_skipping_never_used_strings(columns, linereturnformat):
+    """Build the same packed record dtype as :func:`_create_dtype` but without
+    the fields in ``_NEVER_USED_HITEMP_STRING_FIELDS``.
+
+    Byte layout is unchanged (same itemsize): each kept field keeps its original
+    offset, so ``np.fromfile`` / buffer reads advance one full record per line
+    while never materializing the skipped fields. Do NOT simply remove fields
+    from ``columns`` and rebuild -- gp/gpp/_linereturn would shift and misparse.
+
+    Written by AI.
+    """
+    full_dt = _create_dtype(columns, linereturnformat)
+    kept = [n for n in full_dt.names if n not in _NEVER_USED_HITEMP_STRING_FIELDS]
+    return np.dtype(
+        {
+            "names": kept,
+            "formats": [full_dt.fields[n][0] for n in kept],
+            "offsets": [full_dt.fields[n][1] for n in kept],
+            "itemsize": full_dt.itemsize,
+        }
+    )
+
+
+def _drop_never_used_string_columns(columns):
+    """Reduced ``columns`` OrderedDict matching
+    :func:`_create_dtype_skipping_never_used_strings`.
+
+    Written by AI.
+    """
+    return OrderedDict(
+        (k, v) for k, v in columns.items() if k not in _NEVER_USED_HITEMP_STRING_FIELDS
+    )
+
+
 def _format_dtype(dtype):
     """Format dtype from specific columns.
 
     Crash with hopefully helping error message
     """
     try:
-        dt = np.dtype(
-            [(str(k), c) for k, c in dtype]
-        )  # DeprecationWarning: Data type alias 'a' was deprecated in NumPy 2.0. Use the 'S' alias instead.
+        # NumPy 2.5 removed the legacy "aN" fixed-width string alias; use "SN".
+        formatted_dtype = [
+            (
+                str(k),
+                (
+                    f"S{c[1:]}"
+                    if isinstance(c, str) and c.startswith("a") and c[1:].isdigit()
+                    else c
+                ),
+            )
+            for k, c in dtype
+        ]
+        dt = np.dtype(formatted_dtype)
         # Note: dtype names cannot be `unicode` in Python2. Hence the str()
     except TypeError as err:
         # Cant read database. Try to be more explicit for user before crashing
@@ -277,7 +331,9 @@ def drop_object_format_columns(df, verbose=True):
 def replace_PQR_with_m101(df):
     """Return O, P, Q, R, S in column ``branch`` with -2, -1, 0, 1, 2 to get a fully numeric
     database. This improves performances quite a lot, as Pandas doesnt have a
-    fixed-string dtype hence would use the slow ``object`` dtype.
+    fixed-string dtype hence would use the slow ``object`` dtype. A blank
+    branch is converted to NaN and reported as invalid. Edited with AI
+    assistance.
 
     Parameters
     ----------
@@ -321,6 +377,7 @@ def replace_PQR_with_m101(df):
             "2": 2,
             "-1": -1,
             "-2": -2,
+            "": float("nan"),
         }
         valid_values = [-2, -1, 0, 1, 2]
 
@@ -345,8 +402,7 @@ def replace_PQR_with_m101(df):
             # invalid_values = df["branch"][~new_col.isin(valid_values)] #not implemented in vaex
             is_invalid = ~new_col.isin(valid_values)
             # Raise a warning if there are branch values outside valid_values
-            if is_invalid.unique() != [False]:
-                invalid_indices = invalid_values.index
+            if any(is_invalid.unique()):
                 warn(
                     "Invalid values found in 'branch' column.\nValid values are branch = [-2, -1, 0, 1, 2]",
                     UserWarning,

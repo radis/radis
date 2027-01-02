@@ -3,6 +3,7 @@
 Defines the :py:class:`~radis.api.hdf5.DataFileManager` class
 """
 
+import gc
 import os
 import pathlib
 import sys
@@ -11,6 +12,7 @@ from os.path import abspath, exists, expanduser, splitext
 from time import time
 
 import h5py
+import hdf5plugin  # noqa: F401  # registers the zstd/lz4 HDF5 filters with h5py/vaex
 import pandas as pd
 from tables.exceptions import NoSuchNodeError
 
@@ -28,6 +30,215 @@ def vaexsafe_colname(name):
     https://github.com/vaexio/vaex/issues/1255
     """
     return name.replace("/", "_")
+
+
+# Filter id of the Zstandard compression filter, as bundled by hdf5plugin
+# (https://github.com/nexusformat/HDF5-External-Filter-Plugins)
+H5Z_FILTER_ZSTD = 32015
+
+
+def _dataset_filter(dset):
+    """Return ``(filter_name, level)`` of the first HDF5 filter of a dataset,
+    or ``(None, None)`` if the dataset is stored uncompressed."""
+    try:
+        filt_id, flags, cd_values, name = dset.id.get_create_plist().get_filter(0)
+    except Exception:
+        return None, None
+    if filt_id == 1:  # H5Z_FILTER_DEFLATE
+        return "gzip", cd_values[0] if cd_values else None
+    if filt_id == 2:  # H5Z_FILTER_LZF
+        return "lzf", None
+    if filt_id == H5Z_FILTER_ZSTD:
+        return "zstd", cd_values[0] if cd_values else None
+    return name, cd_values[0] if cd_values else None
+
+
+def _compression_spec(compression, complevel):
+    """Normalize a compression spec to ``(filter_name, level)``.
+
+    Accepts ``'gzip'``, ``'lzf'``, ``'zstd'``, or ``'name-level'`` strings such
+    as ``'zstd-9'``. ``None`` (no compression) returns ``(None, None)``.
+    """
+    if compression is None:
+        return None, None
+    if isinstance(compression, str) and "-" in compression:
+        name, _, str_level = compression.partition("-")
+        try:
+            return name.strip().lower(), int(str_level)
+        except ValueError as err:
+            raise ValueError(
+                f"Invalid compression spec {compression!r}: expected e.g. "
+                "'gzip', 'zstd' or 'zstd-9'"
+            ) from err
+    return str(compression).lower(), complevel
+
+
+def _hdf5_filter_kwargs(filter_name, level):
+    """Return the ``create_dataset`` kwargs that enable ``filter_name``."""
+    if filter_name == "gzip":
+        return {
+            "compression": "gzip",
+            "compression_opts": level if level is not None else 4,
+        }
+    if filter_name == "lzf":
+        return {"compression": "lzf"}
+    if filter_name == "zstd":
+        # hdf5plugin is a dependency of RADIS; importing it (done at the top
+        # of this module) registers the bundled external filters with h5py
+        # and vaex, both at write and read time. h5py requires the filter
+        # parameters ("cd_values") as a tuple when using a raw filter id.
+        return {
+            "compression": H5Z_FILTER_ZSTD,
+            "compression_opts": (level if level is not None else 4,),
+        }
+    raise ValueError(
+        f"Unsupported HDF5 compression filter {filter_name!r}. "
+        "Supported: 'gzip', 'lzf', 'zstd'."
+    )
+
+
+def _chunk_shape(data, chunk_size):
+    """Chunking shape targeting ~``chunk_size`` bytes per chunk (at least one
+    element per dimension, never more than the dataset itself)."""
+    itemsize = max(int(data.dtype.itemsize), 1)
+    per_dim = max(1, int(chunk_size / itemsize))
+    return tuple(min(s, per_dim) for s in data.shape)
+
+
+def _rewrite_with_compression(
+    src_fname, dst_fname, filter_name, level, column_names, group, chunk_size
+):
+    """Write ``src_fname`` to ``dst_fname``, re-creating the
+    ``<group>/columns/<col>/data`` datasets with the requested compression
+    filter. All other datasets, groups and attributes are copied verbatim."""
+    columns_prefix = f"{group}/columns/"
+    with h5py.File(src_fname, "r") as src, h5py.File(dst_fname, "w") as dst:
+        for key, value in src.attrs.items():
+            dst.attrs[key] = value
+
+        # recreate the group tree first (with their attributes)
+        groups = []
+        src.visititems(
+            lambda name, obj: (
+                groups.append(name)
+                if isinstance(obj, h5py.Group) and name != "/"
+                else None
+            )
+        )
+        for name in groups:
+            dst.create_group(name)
+            for key, value in src[name].attrs.items():
+                dst[name].attrs[key] = value
+
+        # then the datasets: compress the requested column datasets, copy the rest
+        datasets = []
+        src.visititems(
+            lambda name, obj: (
+                datasets.append(name) if isinstance(obj, h5py.Dataset) else None
+            )
+        )
+        for dname in datasets:
+            # ``visititems`` yields names relative to the file root (no
+            # leading "/"); normalize for path operations below
+            dpath = dname if dname.startswith("/") else "/" + dname
+            dset = src[dname]
+            col = (
+                dpath[len(columns_prefix) : -len("/data")]
+                if dpath.startswith(columns_prefix) and dpath.endswith("/data")
+                else None
+            )
+            if col is not None and col in column_names:
+                data = dset[()]
+                attrs = dict(dset.attrs.items())
+                new_dset = dst.create_dataset(
+                    dpath,
+                    data=data,
+                    chunks=_chunk_shape(data, chunk_size),
+                    **_hdf5_filter_kwargs(filter_name, level),
+                )
+                for key, value in attrs.items():
+                    new_dset.attrs[key] = value
+            else:
+                # copy verbatim (with its attributes); the parent group already
+                # exists in ``dst``. ``h5py.copy`` with an explicit parent
+                # group + name keeps the same relative path.
+                parent, _, basename = dpath.rpartition("/")
+                dst.copy(src[dname], dst if not parent else dst[parent], name=basename)
+
+
+def compress_hdf5_datasets(
+    fname,
+    compression="gzip",
+    complevel=4,
+    columns=None,
+    group="/table",
+    chunk_size=4 * 2**20,
+):
+    """Apply an HDF5 compression filter to the datasets of a Vaex-compatible
+    HDF5 file.
+
+    HDF5 filters cannot be added to an existing dataset and HDF5 never
+    reclaims the space of replaced datasets, so the file is rewritten to a
+    temporary file (with the column datasets re-created chunked and
+    compressed) and atomically swapped back with ``os.replace``. Reading back
+    is fully transparent: ``vaex.open`` and ``h5py`` decompress on access.
+
+    Parameters
+    ----------
+    fname: str
+        Vaex-format HDF5 file to compress
+    compression: str
+        HDF5 compression filter: ``"gzip"`` and ``"lzf"`` are built into
+        HDF5; ``"zstd"`` (the most efficient here) uses the ``hdf5plugin``
+        package, a dependency of RADIS. A suffix can set the level, e.g.
+        ``"zstd-9"`` (default level: ``complevel``).
+    complevel: int
+        compression level (gzip/zstd: 0-9)
+    columns: list of str
+        columns to compress. Default: all columns in the group.
+    group: str
+        HDF5 group holding the ``columns`` sub-group (vaex default: ``/table``)
+    chunk_size: int
+        target chunk size, in bytes, for the compressed datasets (default ~4 MB)
+
+    Notes
+    -----
+    A compressed dataset can no longer be memory-mapped: vaex reads and
+    decompresses its chunks on access. For large caches (e.g. ExoMol
+    transition files, ~1 GB per 100 cm-1), the ~2-3x size reduction largely
+    offsets the slightly larger I/O. Note that consumers of the files
+    therefore need ``hdf5plugin`` installed to open them (pulled in by RADIS).
+    """
+    filter_name, level = _compression_spec(compression, complevel)
+    if filter_name is None:
+        return
+
+    column_names = None
+    with h5py.File(fname, "r") as f:
+        try:
+            columns_group = f[f"{group}/columns"]
+        except KeyError:
+            return  # nothing to compress in this file
+        column_names = list(columns_group.keys()) if columns is None else columns
+
+        # Skip the rewrite if everything is already at the requested settings
+        for col in column_names:
+            dset = columns_group[col]["data"]
+            cur_name, cur_level = _dataset_filter(dset)
+            if cur_name != filter_name or (level is not None and cur_level != level):
+                break
+        else:
+            return
+
+    tmp_fname = fname + ".compress.tmp"
+    try:
+        _rewrite_with_compression(
+            fname, tmp_fname, filter_name, level, column_names, group, chunk_size
+        )
+        os.replace(tmp_fname, fname)
+    finally:
+        if os.path.exists(tmp_fname):
+            os.remove(tmp_fname)
 
 
 def update_pytables_to_vaex(fname, remove_initial=False, verbose=True, key="df"):
@@ -129,6 +340,7 @@ class DataFileManager(object):
         key="default",
         format="table",
         data_columns=["iso", "wav", "nu_lines"],
+        compression=None,
     ):
         """Write dataframe ``df`` to ``file``
 
@@ -145,6 +357,13 @@ class DataFileManager(object):
         data_columns : list
             only these column names will be searchable directly on disk to
             load certain lines only. See :py:func:`~radis.api.hdf5.hdf2df`
+        compression : str
+            HDF5 compression filter applied to the datasets after writing the
+            file with the ``'vaex'`` engine (e.g. ``'gzip'`` or ``'zstd-9'``;
+            ``'zstd'`` filters are provided by the ``hdf5plugin`` package, a
+            dependency of RADIS). See
+            :py:func:`~radis.api.hdf5.compress_hdf5_datasets`.
+            Default ``None`` (no compression).
         """
         # a bit brutal but simply removes the columns that raise the problem in #656 for CO2
         # Check if vaex is available before trying to access its classes
@@ -226,6 +445,10 @@ class DataFileManager(object):
                 self._temp_batch_files.append(file)
             # Write:
             df.export_hdf5(file, group=key, mode="w")
+            # Compress the datasets (rewrites to a fresh compressed file; HDF5
+            # filters cannot be added to an existing dataset)
+            if compression:
+                compress_hdf5_datasets(file, compression=compression, group=key)
         elif self.engine == "feather":
             df.to_feather(file)
         else:
@@ -245,6 +468,12 @@ class DataFileManager(object):
         elif engine == "pytables":
             with pd.HDFStore(local_file, "r") as store:
                 columns = store.select("df", start=1, stop=1).columns
+        elif engine == "feather":
+            # read the column names from the Arrow schema, without loading the data
+            import pyarrow.ipc
+
+            with pyarrow.ipc.open_file(local_file) as reader:
+                columns = reader.schema.names
         elif engine in ["h5py"]:
             raise NotImplementedError
         else:
@@ -253,7 +482,12 @@ class DataFileManager(object):
         return columns
 
     def combine_temp_batch_files(
-        self, file, key="default", sort_values=None, delete_nan_columns=True
+        self,
+        file,
+        key="default",
+        sort_values=None,
+        delete_nan_columns=True,
+        compression=None,
     ):
         """Combine all batch files in ``self._temp_batch_files`` into one.
         Removes all batch files.
@@ -280,11 +514,24 @@ class DataFileManager(object):
                 df.sort(by=sort_values).export_hdf5(file, group=key, mode="w")
             else:
                 df.export_hdf5(file, group=key, mode="w")
+
+            # Apply HDF5 compression to the combined file
+            if compression:
+                compress_hdf5_datasets(file, compression=compression, group=key)
             df.close()
+            # Windows + Vaex: memory-mapped temp files may stay locked even after
+            # df.close() (Vaex logs "could not close memmap for column ..."). Force
+            # a garbage collection to release the mmap (and the numpy buffer views
+            # still referencing it) before deleting the temp batch files.
+            df = None
+            gc.collect()
         self._close_temp_batch_files()
 
     def _close_temp_batch_files(self):
         for i in range(len(self._temp_batch_files) - 1, -1, -1):
+            # Windows: a Vaex memory-mapped temp file may still be locked.
+            # Collect garbage to release the mmap, then retry deletion.
+            gc.collect()
             os.remove(self._temp_batch_files[i])
             del self._temp_batch_files[i]
 

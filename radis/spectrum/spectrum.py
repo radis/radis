@@ -48,6 +48,7 @@ More in :ref:`The Spectrum object <label_spectrum>`.
 
 """
 
+import numbers
 from copy import deepcopy
 from os.path import basename
 from warnings import warn
@@ -928,12 +929,12 @@ class Spectrum(object):
 
     @classmethod
     def from_specutils(self, spectrum, var="radiance"):
-        r"""Convert a :py:mod:`specutils` :py:class:`~specutils.spectra.spectrum1d.Spectrum1D`
+        r"""Convert a :py:mod:`specutils` :py:class:`~specutils.spectra.spectrum.Spectrum`
         to a ``radis`` :py:class:`~radis.spectrum.spectrum.Spectrum` object.
 
         Parameters
         ----------
-        spectrum: a ``specutils`` :py:class:`specutils.spectra.spectrum1d.Spectrum1D`
+        spectrum: a ``specutils`` :py:class:`specutils.spectra.spectrum.Spectrum`
         var: str
             spectral array, default ``"radiance"``
 
@@ -945,7 +946,7 @@ class Spectrum(object):
 
             from astropy.io import fits
             from astropy import units as u
-            from specutils import Spectrum1D
+            from specutils import Spectrum
 
             f = fits.open('https://data.sdss.org/sas/dr16/sdss/spectro/redux/26/spectra/1323/spec-1323-52797-0012.fits')
             # The spectrum is in the second HDU of this file.
@@ -953,11 +954,11 @@ class Spectrum(object):
 
             lamb = 10**specdata['loglam'] * u.AA
             flux = specdata['flux'] * 10**-17 * u.Unit('erg cm-2 s-1 AA-1')
-            spec = Spectrum1D(spectral_axis=lamb, flux=flux)
+            spec = Spectrum(spectral_axis=lamb, flux=flux)
 
 
-            from radis import Spectrum
-            s = Spectrum.from_specutils(spec)
+            from radis import Spectrum as RadisSpectrum
+            s = RadisSpectrum.from_specutils(spec)
             s.plot(wunit='nm')
 
 
@@ -978,7 +979,7 @@ class Spectrum(object):
                 "   pip install specutils"
             ) from err
 
-        assert isinstance(spectrum, specutils.Spectrum1D)
+        assert isinstance(spectrum, specutils.Spectrum)
 
         if "waveunit" in spectrum.meta and spectrum.meta["waveunit"] in WAVELEN_UNITS:
             raise ValueError(
@@ -2352,8 +2353,8 @@ class Spectrum(object):
 
         if show:
             plt.show()
-
-        return line
+        else:
+            return plt, ax
 
     def _plot_plotly(
         self,
@@ -2454,13 +2455,28 @@ class Spectrum(object):
 
         import plotly.express as px
 
-        fig = px.line(x=x, y=y, template=template)
+        radiance_data = self.get("radiance_noslit")
+        df = pd.DataFrame(
+            {"Wavenumber": radiance_data[0], "Radiance_noslit": radiance_data[1]}
+        )
+
+        # Add extra plotting parameters
+        if "lw" in kwargs:
+            kwargs["line_width"] = kwargs.pop("lw")
+        if "color" in kwargs:
+            kwargs["line_color"] = kwargs.pop("color")
+
+        fig = px.line(df, x=x, y=y, template=template)
+        fig.update_traces(**kwargs)
         fig.update_layout(
             xaxis_title=xlabel,
             yaxis_title=ylabel,
             yaxis=dict(tickmode="linear", dtick=0.01),
         )
-        fig.show()
+        if show is True:
+            fig.show()
+        else:
+            return fig
 
     def plot(
         self,
@@ -2529,8 +2545,9 @@ class Spectrum(object):
             plotting on an existing figure is forbidden if labels are not the
             same. Use ``force=True`` to ignore that.
         show: bool
-            show figure. Default ``False``. Will still show the figure in
+            show figure. Default ``True``. Will still show the figure in
             interactive mode, e.g, `%matplotlib inline` in a Notebook.
+            If ``show=False``, the function returns the Matplotlib or Plotly object for customization.
         show_ruler: bool
             if `True`, add a ruler tool to the Matplotlib toolbar. Convenient
             to measure distances between peaks, etc.
@@ -2549,7 +2566,7 @@ class Spectrum(object):
         **kwargs: **dict
             kwargs forwarded as argument to plot (e.g: lineshape
             attributes: `lw=3, color='r'`)
-
+            Note: for more customizations set ``show=False`` to return the Matplotlib or Plotly object.
         Returns
         -------
         line:
@@ -4295,7 +4312,7 @@ class Spectrum(object):
 
     def to_specutils(self, var=None, wunit="default", Iunit="default"):
         r"""Convert a ``radis`` :py:class:`~radis.spectrum.spectrum.Spectrum`
-        object to ``specutils`` :py:class:`specutils.spectra.spectrum1d.Spectrum1D`
+        object to ``specutils`` :py:class:`specutils.spectra.spectrum.Spectrum`
 
         Parameters
         ----------
@@ -4354,7 +4371,7 @@ class Spectrum(object):
 
         """
         try:
-            from specutils.spectra import Spectrum1D
+            from specutils.spectra import Spectrum
         except ModuleNotFoundError as err:
             raise ModuleNotFoundError(
                 "Specutils is required to use this function."
@@ -4371,12 +4388,12 @@ class Spectrum(object):
         if wunit == "default":
             wunit = self.get_waveunit()
             if wunit in WAVELEN_UNITS:  # wavelength units in air
-                # AFAIK, specutil's Spectrum1D will only handle wavelengths as seen in vacuum
+                # AFAIK, specutil's Spectrum will only handle wavelengths as seen in vacuum
                 # so below we request wavelengths in vac :
                 wunit = "nm_vac"
         if wunit in WAVELEN_UNITS:  # wavelength units in air
             raise ValueError(
-                f"specutil's Spectrum1D will only handle wavelengths as seen in vacuum. Use one of `s.to_specutils(..., wunit={WAVELENVAC_UNITS}`)"
+                f"specutil's Spectrum will only handle wavelengths as seen in vacuum. Use one of `s.to_specutils(..., wunit={WAVELENVAC_UNITS}`)"
             )
 
         # Update waveunit stored in conditions (in particular, update if wavelengths are in vacuum or air)
@@ -4391,7 +4408,7 @@ class Spectrum(object):
         )
         # w, I are dimensioned arrays
 
-        return Spectrum1D(
+        return Spectrum(
             flux=I,
             spectral_axis=w,
             meta=meta,
@@ -4809,12 +4826,11 @@ class Spectrum(object):
         if plot:
             import matplotlib.pyplot as plt
 
-            plt_line = self.plot(
+            _, ax = self.plot(
                 lw=5,
                 color="grey",
                 show=False,  # needed when using `inline` ploting (e.g. default in Spyder)
             )
-            ax = plt_line.figure.axes[0]
             for i, y_fit in enumerate(y_fit_list):
                 g_fit = g_fit_list[i]
                 label = " ".join(
@@ -5820,8 +5836,11 @@ class Spectrum(object):
 
         if wunit is None:
             wunit = s.get_waveunit()
+        # 'nm_vac' and 'nm_air' are not Astropy units: both are plain nm.
+        # Keep `wunit` itself for s.get(), so vacuum/air wavelengths are respected.
+        wunit_astropy = "nm" if wunit in ["nm_vac", "nm_air"] else wunit
 
-        if isinstance(wrange, (int, float)):
+        if isinstance(wrange, numbers.Number):
             # Use user provided point. Only makes sense to normalize using
             # normalize_how='max', otherwise raise an error.
             w, I = s.get(
@@ -5856,8 +5875,8 @@ class Spectrum(object):
                 norm_unit = s.units[var]
             elif normalize_how == "area":
                 w, I = s.get(var, wunit=wunit, Iunit=s.units[var], copy=False)
-                norm = nantrapz(I, w)
-                norm_unit = Unit(s.units[var]) * Unit(wunit)
+                norm = np.abs(nantrapz(I, w))
+                norm_unit = Unit(s.units[var]) * Unit(wunit_astropy)
             else:
                 raise ValueError(f"Unexpected `normalize_how`: {normalize_how}")
             # Ensure we use the same unit system!
@@ -5878,7 +5897,7 @@ class Spectrum(object):
                 norm_unit = s.units[var]
             elif normalize_how == "area":
                 norm = np.abs(nantrapz(I[b], w[b]))
-                norm_unit = Unit(s.units[var]) * Unit(wunit)
+                norm_unit = Unit(s.units[var]) * Unit(wunit_astropy)
             else:
                 raise ValueError(f"Unexpected `normalize_how`: {normalize_how}")
 

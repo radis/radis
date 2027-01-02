@@ -157,6 +157,17 @@ def test_fetch_hitran(*args, **kwargs):
     assert df.wav.max() == 14477.377153
 
 
+def test_hitran_isotopologues(*args, **kwargs):
+    """Isotopologues to download are the ones HITRAN actually has, capped at 9"""
+
+    from radis.api.hitranapi import get_hitran_isotopologues
+
+    assert get_hitran_isotopologues("CO") == [1, 2, 3, 4, 5, 6]
+    assert get_hitran_isotopologues("H2O") == [1, 2, 3, 4, 5, 6, 7]
+    # CO2 has 12 isotopologues; only the first 9 are downloaded
+    assert get_hitran_isotopologues("CO2") == list(range(1, 10))
+
+
 @pytest.mark.needs_connection
 def test_calc_hitran_spectrum(verbose=True, plot=False, *args, **kwargs):
     """
@@ -165,7 +176,7 @@ def test_calc_hitran_spectrum(verbose=True, plot=False, *args, **kwargs):
 
     from radis import spectrum_test
 
-    # The main thing here is to make sure the two function calls work :
+    # The main thing here is to make sure the two function calls work:
     s = spectrum_test(databank=("hitran", "full"), name="full range", verbose=verbose)
     s2 = spectrum_test(
         databank=("hitran", "range"), name="partial range", verbose=verbose
@@ -240,10 +251,10 @@ def _run_testcases(verbose=True, *args, **kwargs):
     # test_fetch_hitran_CO_pytables(*args, **kwargs)
     # test_fetch_hitran_CO_vaex(*args, **kwargs)
     # test_fetch_hitran(*args, **kwargs)
-    # test_calc_hitran_spectrum(*args, **kwargs)
+    test_calc_hitran_spectrum(*args, **kwargs)
     # test_pytable_vs_vaex(verbose=verbose)
 
 
 if __name__ == "__main__":
-    test_fetch_hitran()
-    # print("test_query.py: ", _run_testcases(verbose=True))
+    # test_fetch_hitran()
+    print("test_query.py: ", _run_testcases(verbose=True, plot=True))

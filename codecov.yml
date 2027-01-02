@@ -1,4 +1,7 @@
 codecov:
+  # Wait for all 6 CI matrix uploads before posting the project status, so
+  # Codecov doesn't report a misleading coverage drop on partial data.
+  after_n_builds: 6
   notify:
     # Do not wait for CI to pass before sending the Codecov status/comment
     # Travis CI doesn't run on forks natively, so waiting causes Codecov to hang forever.

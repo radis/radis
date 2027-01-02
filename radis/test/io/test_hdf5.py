@@ -38,7 +38,7 @@ def test_hdf5_io_engines(*args, **kwargs):
     df0 = pd.DataFrame({"a": np.arange(10) ** 2, "b": np.arange(10) ** 3})
     metadata0 = {"some_metadata": True}
     # ... a Pandas HDFStore file
-    df0.to_hdf("test_pytables.h5", "df")
+    df0.to_hdf("test_pytables.h5", key="df")
     # ... a h5py file with same content
     with h5py.File("test_h5py.h5", "w") as f:
         # group = f.create_group("df")
@@ -79,6 +79,19 @@ def test_hdf5_io_engines(*args, **kwargs):
     # For pytables
     manager = DataFileManager(engine="pytables")
     assert list(manager.get_columns("test_pytables.h5")) == ["a", "b"]
+
+
+@pytest.mark.fast
+def test_get_columns_feather(tmp_path):
+    """Test :py:meth:`~radis.api.hdf5.DataFileManager.get_columns` with the
+    feather engine. See https://github.com/radis/radis/issues/1059"""
+    import pandas as pd
+
+    file = str(tmp_path / "test_feather.feather")
+    pd.DataFrame({"a": [1, 3], "b": [2, 4]}).to_feather(file)
+
+    manager = DataFileManager(engine="feather")
+    assert list(manager.get_columns(file)) == ["a", "b"]
 
 
 @pytest.mark.needs_connection

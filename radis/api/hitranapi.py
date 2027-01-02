@@ -5,6 +5,12 @@ Summary
 
 HITRAN database parser
 
+The quantum formats follow the supplementary material of Gordon et al.,
+`The HITRAN2020 molecular spectroscopic database (2022)
+<https://doi.org/10.1016/j.jqsrt.2021.107949>`_, with the newer HITRAN2024
+formats where they differ (Gordon et al., 2026,
+`HITRAN2024 <https://doi.org/10.1016/j.jqsrt.2026.109807>`_).
+
 
 Routine Listing
 ---------------
@@ -28,6 +34,7 @@ import warnings
 from collections import OrderedDict
 from os.path import abspath, exists, expanduser, getmtime, join, split
 
+import numpy as np
 import pandas as pd
 from numpy import int64
 
@@ -41,13 +48,13 @@ from radis.db.classes import (  # get_molecule_identifier,
     HITRAN_CLASS7,
     HITRAN_CLASS8,
     HITRAN_CLASS9,
-    HITRAN_CLASS10,
     HITRAN_GROUP1,
     HITRAN_GROUP2,
     HITRAN_GROUP3,
     HITRAN_GROUP4,
     HITRAN_GROUP5,
     HITRAN_GROUP6,
+    HITRAN_GROUP7,
     get_molecule,
 )
 from radis.misc.config import getDatabankEntries
@@ -107,6 +114,28 @@ columns_2004 = OrderedDict(
 # fmt: on
 
 
+def get_hitran_isotopologues(molecule, max_isotopologue=9):
+    """Isotopologues of ``molecule`` available in HITRAN, read from HAPI's
+    isotopologue table.
+
+    Isotopologues above ``max_isotopologue`` (ex: 10-12 for CO2) are left out:
+    they have negligible abundance and were never downloaded.
+
+    Examples
+    --------
+    ::
+
+        get_hitran_isotopologues("CO")
+        >>> [1, 2, 3, 4, 5, 6]
+    """
+    from hapi import ISO
+
+    from radis.db.classes import get_molecule_identifier
+
+    mol_id = get_molecule_identifier(molecule)
+    return [iso for (m, iso) in sorted(ISO) if m == mol_id and iso <= max_isotopologue]
+
+
 PARAMETER_GROUPS_HITRAN = {
     "par_line": "PARLIST_DOTPAR",
     "id": "PARLIST_ID",
@@ -117,33 +146,12 @@ PARAMETER_GROUPS_HITRAN = {
 }
 
 
-def cast_to_int64_with_missing_values(dg, keys, dataframe_type="pandas"):
-    """replace missing values of int64 columns with -1"""
-    for c in keys:
-        if dataframe_type == "pandas":
-            dtype = dg.dtypes[c]
-        elif dataframe_type == "vaex":
-            dtype = dg.data_type(c)
-
-        if dtype != int64:
-            # replace empty strings by -1, e.g. HCN
-            # Warning: -1 may be a valid non-equilibirum quantum number for some
-            # molecules, e.g. H2O, see https://github.com/radis/radis/issues/280#issuecomment-896120510
-            if dataframe_type == "pandas":
-                dg[c] = dg[c].replace(r"^\s+$", -1, regex=True)
-                dg[c] = dg[c].fillna(-1).astype(int64)  # replace nans with -1
-            elif dataframe_type == "vaex":
-                dg[c] = dg[c].str.replace(
-                    r"^\s+$", "-1", regex=True
-                )  # replace empty strings by -1
-            else:
-                raise NotImplementedError(dataframe_type)
-
-
 def cast_all_to_int64(df, keys):
-    """converts string to int64"""
+    """Convert integer strings to int64. Edited with AI assistance."""
     for key in keys:
-        df[key] = df[key].apply(lambda x: int(x) if (x.strip()).isdigit() else x)
+        df[key] = df[key].apply(
+            lambda x: int(x) if x.strip().lstrip("-").isdigit() else x
+        )
 
 
 def extract_columns(df, extracted_values, columns):
@@ -168,7 +176,6 @@ def hit2df(
     output="pandas",
     parse_quanta=True,
     cache_directory_path=None,
-    fast_parsing=True,
 ):
     """Convert a HITRAN/HITEMP [1]_ file to a Pandas dataframe
 
@@ -199,9 +206,6 @@ def hit2df(
     parse_quanta: bool
         if ``True``, parse local & global quanta (required to identify lines
         for non-LTE calculations ; but sometimes lines are not labelled.)
-    fast_parsing: bool
-        if ``True``, uses vectorized parsing instead of regex for global quanta.
-        Default ``True``.
     output : str
         output format of data as pandas Dataformat or vaex Dataformat
     cache_directory_path : str or None, optional
@@ -224,6 +228,8 @@ def hit2df(
     -----
 
     Performances: see CDSD-HITEMP parser
+    Quantum formats are described in :mod:`radis.api.hitranapi`.
+    Edited with AI assistance.
 
 
     See Also
@@ -231,13 +237,6 @@ def hit2df(
 
     :func:`~radis.api.cdsdapi.cdsd2df`
     """
-    if not fast_parsing:
-        warnings.warn(
-            "`fast_parsing=False` will be deprecated in future versions. "
-            "Please use fast_parsing=True for better performance and compatibility.",
-            FutureWarning,
-        )
-
     if engine == "pytables" and output == "vaex":
         raise ValueError(
             "Incompatible options: engine='pytables' cannot be used with output='vaex'. "
@@ -307,7 +306,6 @@ def hit2df(
         molecule=mol,
         dataframe_type=output,
         parse_quanta=parse_quanta,
-        fast_parsing=fast_parsing,
     )
     # cached file mode but cached file doesn't exist yet (else we had returned)
     if cache:
@@ -355,7 +353,6 @@ def post_process_hitran_data(
     parse_quanta=True,
     add_HITRAN_uncertainty_code=False,
     dataframe_type="pandas",
-    fast_parsing=True,
 ):
     """Parsing non-equilibrium parameters in HITRAN/HITEMP [1]_ file to and return final Pandas Dataframe
 
@@ -381,9 +378,6 @@ def post_process_hitran_data(
         if ``True``, a column which contains HITRAN uncertainty code is converted to integer and not dropped.
     dataframe_type: str
         pandas or vaex
-    fast_parsing: bool
-        if ``True``, uses vectorized parsing instead of regex for global quanta.
-        Default ``True``.
 
     Returns
     -------
@@ -402,6 +396,8 @@ def post_process_hitran_data(
     -----
 
     Performances: see CDSD-HITEMP parser
+    Quantum formats are described in :mod:`radis.api.hitranapi`.
+    Edited with AI assistance.
 
 
     See Also
@@ -440,7 +436,6 @@ def post_process_hitran_data(
                 molecule,
                 verbose=verbose,
                 dataframe_type=dataframe_type,
-                fast_parsing=fast_parsing,
             )
         except ValueError as err:
             # Empty strings (unlabelled lines) have been reported for HITEMP2010-H2O.
@@ -460,7 +455,6 @@ def post_process_hitran_data(
                 molecule,
                 verbose=verbose,
                 dataframe_type=dataframe_type,
-                fast_parsing=fast_parsing,
             )
         except ValueError as err:
             # Empty strings (unlabelled lines) have been reported for HITEMP2010-H2O.
@@ -490,78 +484,6 @@ def post_process_hitran_data(
 
 
 # %% Hitran global quanta classes
-def _parse_HITRAN_class1_fast_parsing(df, verbose=True, dataframe_type="pandas"):
-    r"""Diatomic molecules: CO, HF, HCl, HBr, HI, N2, NO+
-
-
-    Parameters
-    ----------
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
-    dataframe_type : str
-        pandas or vaex
-
-    Returns
-    -------
-        pandas Dataframe or Vaex Dataframe
-
-    Notes
-    -----
-    Uses fixed-width slicing based on HITRAN columns for speed.
-
-    HITRAN syntax [1]_ :
-
-    >>>       v
-    >>>  13x I2
-
-    References
-    ----------
-
-    .. [1] `Table 3 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
-
-    """
-    # Define slice positions for upper and lower vib states
-    _GLOBU_SLICES = {
-        "vu": (13, 15),
-    }
-    _GLOBL_SLICES = {
-        "vl": (13, 15),
-    }
-
-    if dataframe_type == "vaex":
-        # Ensure string type
-        df["globu"] = df["globu"].astype(str)
-        df["globl"] = df["globl"].astype(str)
-
-        # Slice and convert in-place
-        for name, (i0, i1) in _GLOBU_SLICES.items():
-            df[name] = df["globu"].str.slice(i0, i1).str.strip().astype("int64")
-        for name, (i0, i1) in _GLOBL_SLICES.items():
-            df[name] = df["globl"].str.slice(i0, i1).str.strip().astype("int64")
-
-        # Drop originals
-        df.drop(["globu", "globl"], inplace=True)
-        return df
-
-    else:
-        # pandas path: cast to str first
-        for name, (i0, i1) in _GLOBU_SLICES.items():
-            series = (
-                df["globu"].astype(str).str.slice(i0, i1).str.strip().replace("", "0")
-            )
-            df[name] = series.astype("int64")
-        for name, (i0, i1) in _GLOBL_SLICES.items():
-            series = (
-                df["globl"].astype(str).str.slice(i0, i1).str.strip().replace("", "0")
-            )
-            df[name] = series.astype("int64")
-
-        # Drop originals
-        df.drop(columns=["globu", "globl"], inplace=True)
-        return df
-
-
 def _parse_HITRAN_class1(df, verbose=True, dataframe_type="pandas"):
     r"""Diatomic molecules: CO, HF, HCl, HBr, HI, N2, NO+
 
@@ -579,6 +501,9 @@ def _parse_HITRAN_class1(df, verbose=True, dataframe_type="pandas"):
 
     Notes
     -----
+    HITRAN2020 format (Gordon et al., 2022), with HITRAN2024 updates; see
+    :mod:`radis.api.hitranapi`. Edited with AI assistance.
+
     HITRAN syntax [1]_ :
 
     >>>       v
@@ -593,117 +518,36 @@ def _parse_HITRAN_class1(df, verbose=True, dataframe_type="pandas"):
     """
 
     if dataframe_type == "vaex":
-        # 1. Parse
-
-        extracted_values = df["globu"].str.extract_regex(
-            pattern=r"[ ]{13}(?P<vu>[\d ]{2})"
-        )
-
-        extract_columns(df, extracted_values, ["vu"])
-
-        extracted_values = df["globl"].str.extract_regex(
-            pattern=r"[ ]{13}(?P<vl>[\d ]{2})"
-        )
-
-        extract_columns(df, extracted_values, ["vl"])
-
-        # # 2. Convert to numeric
-        # cast_to_int64_with_missing_values(
-        #     df, ["vu", "vl"], dataframe_type=dataframe_type
-        # )
-
-        # 3. Clean
+        df = _parse_HITRAN_global_fields(df, [("v", 13, 15, True)], dataframe_type)
         df.drop("globu", inplace=True)
         df.drop("globl", inplace=True)
 
         return df
     elif dataframe_type == "pandas":
-        # 1. Parse
-        dgu = (
-            df["globu"].astype(str).str.extract(r"[ ]{13}(?P<vu>[\d ]{2})", expand=True)
-        )
-        dgl = (
-            df["globl"].astype(str).str.extract(r"[ ]{13}(?P<vl>[\d ]{2})", expand=True)
-        )
-
-        # 2. Convert to numeric
-        cast_to_int64_with_missing_values(dgu, ["vu"], dataframe_type=dataframe_type)
-        cast_to_int64_with_missing_values(dgl, ["vl"], dataframe_type=dataframe_type)
+        # 1. Parse. I2 vibrational levels at [13:15) of globu/globl, anchored
+        # by 13 leading spaces (the positional regexes below cover the whole
+        # 15-character record, so offset 0 is the only possible match). Cells
+        # outside that layout become -1, exactly like the regexes they
+        # replace. Written by AI.
+        b_gu = _quanta_to_S1_matrix(df["globu"])
+        b_gl = _quanta_to_S1_matrix(df["globl"])
+        vu = _quanta_int_array(b_gu, 13, 15)
+        vu[~_quanta_all_spaces(b_gu, 0, 13)] = -1
+        vl = _quanta_int_array(b_gl, 13, 15)
+        vl[~_quanta_all_spaces(b_gl, 0, 13)] = -1
+        df["vu"] = pd.Series(vu, dtype="int64", index=df.index)
+        df["vl"] = pd.Series(vl, dtype="int64", index=df.index)
 
         # 3. Clean
         del df["globu"]
         del df["globl"]
 
-        return pd.concat([df, dgu, dgl], axis=1)
+        return df
     else:
         raise NotImplementedError(dataframe_type)
 
 
-def _parse_HITRAN_class2(df, verbose=True):
-    r"""Diatomic molecules with different electronic levels: O2
-
-
-    Parameters
-    ----------
-
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
-
-
-    Notes
-    -----
-
-    HITRAN syntax [1]_ :
-
-    >>>      X   v
-    >>>  12x A1 I2
-
-    References
-    ----------
-
-    .. [1] `Table 3 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
-    """
-    if verbose > 2:
-        print(
-            f"parse_global_quanta not implemented for molecules of HITRAN class 2 ({HITRAN_CLASS2}). Non-LTE calculations will not be possible."
-        )
-    return df
-
-
-def _parse_HITRAN_class3(df, verbose=True):
-    r"""Diatomic molecules with doublet-Pi electronic state: NO, OH, ClO
-
-
-    Parameters
-    ----------
-
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
-
-
-    Notes
-    -------
-
-    HITRAN syntax [1]_:
-
-    >>>      X i     v1
-    >>>  7x A1 A3 2x I2
-
-    References
-    ----------
-
-    .. [1] `Table 3 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
-    """
-    if verbose > 2:
-        print(
-            "parse_global_quanta not implemented for molecules of HITRAN class 3 ({HITRAN_CLASS3}). Non-LTE calculations will not be possible."
-        )
-    return df
-
-
-def _parse_HITRAN_class4(df, verbose=True, dataframe_type="pandas"):
+def _parse_HITRAN_class2b(df, verbose=True, dataframe_type="pandas"):
     r"""Parse linear triatomic class in HITRAN [1]_: N2O, OCS, HCN
 
     Parameters
@@ -720,6 +564,8 @@ def _parse_HITRAN_class4(df, verbose=True, dataframe_type="pandas"):
 
     Notes
     -----
+    HITRAN2020 format (Gordon et al., 2022), with HITRAN2024 updates; see
+    :mod:`radis.api.hitranapi`. Edited with AI assistance.
 
     HITRAN syntax:
 
@@ -735,63 +581,54 @@ def _parse_HITRAN_class4(df, verbose=True, dataframe_type="pandas"):
 
     """
     if dataframe_type == "pandas":
-        # 1. Parse
-        dgu = (
-            df["globu"]
-            .astype(str)
-            .str.extract(
-                r"[ ]{7}(?P<v1u>[\d ]{2})(?P<v2u>[\d ]{2})(?P<l2u>[\d ]{2})(?P<v3u>[\d ]{2})",
-                expand=True,
-            )
-        )
-        dgl = (
-            df["globl"]
-            .astype(str)
-            .str.extract(
-                r"[ ]{7}(?P<v1l>[\d ]{2})(?P<v2l>[\d ]{2})(?P<l2l>[\d ]{2})(?P<v3l>[\d ]{2})",
-                expand=True,
-            )
-        )
-
-        # 2. Convert to numeric
-        cast_to_int64_with_missing_values(dgu, ["v1u", "v2u", "l2u", "v3u"])
-        cast_to_int64_with_missing_values(dgl, ["v1l", "v2l", "l2l", "v3l"])
+        # 1. Parse. Four I2 vibrational fields at [7:15) of globu/globl,
+        # anchored by 7 leading spaces and each restricted to digits, minus
+        # and spaces (the positional regexes). Cells outside that layout
+        # become -1, exactly like the regexes they replace. Written by AI.
+        b_gu = _quanta_to_S1_matrix(df["globu"])
+        b_gl = _quanta_to_S1_matrix(df["globl"])
+        for source_b, suffix in ((b_gu, "u"), (b_gl, "l")):
+            # regex: [ ]{7}([-\d ]{2}){4} covers the whole 15-character
+            # record: any group failing its character class voids the whole
+            # match (all -1).
+            m = _quanta_all_spaces(source_b, 0, 7)
+            for i0, i1 in ((7, 9), (9, 11), (11, 13), (13, 15)):
+                m &= _quanta_int_chars_mask(source_b, i0, i1, b"0123456789 -")
+            for name, i0, i1 in (
+                ("v1", 7, 9),
+                ("v2", 9, 11),
+                ("l2", 11, 13),
+                ("v3", 13, 15),
+            ):
+                vals = _quanta_int_array(source_b, i0, i1, b"0123456789 -")
+                vals[~m] = -1
+                df[name + suffix] = pd.Series(vals, dtype="int64", index=df.index)
 
         # 3. Clean
         del df["globu"]
         del df["globl"]
 
-        return pd.concat([df, dgu, dgl], axis=1)
+        return df
     elif dataframe_type == "vaex":
-        # 1. Parse
-        extracted_values = df["globu"].str.extract_regex(
-            pattern=r"[ ]{7}(?P<v1u>[\d ]{2})(?P<v2u>[\d ]{2})(?P<l2u>[\d ]{2})(?P<v3u>[\d ]{2})"
+        df = _parse_HITRAN_global_fields(
+            df,
+            [
+                ("v1", 7, 9, True),
+                ("v2", 9, 11, True),
+                ("l2", 11, 13, True),
+                ("v3", 13, 15, True),
+            ],
+            dataframe_type,
         )
-
-        extract_columns(df, extracted_values, ["v1u", "v2u", "l2u", "v3u"])
-
-        extracted_values = df["globl"].str.extract_regex(
-            pattern=r"[ ]{7}(?P<v1l>[\d ]{2})(?P<v2l>[\d ]{2})(?P<l2l>[\d ]{2})(?P<v3l>[\d ]{2})"
-        )
-
-        extract_columns(df, extracted_values, ["v1l", "v2l", "l2l", "v3l"])
-
-        # # 2. Convert to numeric
-        # cast_to_int64_with_missing_values(
-        #     df,
-        #     ["v1u", "v2u", "l2u", "v3u", "v1l", "v2l", "l2l", "v3l"],
-        #     dataframe_type=dataframe_type,
-        # )
-
-        # 3. Clean
         df.drop("globu", inplace=True)
+        df.drop("globl", inplace=True)
 
         return df
     else:
         raise NotImplementedError(dataframe_type)
 
 
-def _parse_HITRAN_class5(df, verbose=True, dataframe_type="pandas"):
+def _parse_HITRAN_class2a(df, verbose=True, dataframe_type="pandas"):
     r"""Parse linear triatomic with large Fermi resonance in HITRAN [1]_: CO2
 
     Parameters
@@ -808,6 +645,8 @@ def _parse_HITRAN_class5(df, verbose=True, dataframe_type="pandas"):
 
     Notes
     -----
+    HITRAN2020 format (Gordon et al., 2022), with HITRAN2024 updates; see
+    :mod:`radis.api.hitranapi`. Edited with AI assistance.
 
     HITRAN syntax:
 
@@ -824,33 +663,44 @@ def _parse_HITRAN_class5(df, verbose=True, dataframe_type="pandas"):
     """
 
     if dataframe_type == "pandas":
-        # 1. Parse
-        dgu = (
-            df["globu"]
-            .astype(str)
-            .str.extract(
-                r"[ ]{6}(?P<v1u>[\d ]{2})(?P<v2u>[\d ]{2})(?P<l2u>[\d ]{2})(?P<v3u>[\d ]{2})(?P<ru>\d)",
-                expand=True,
-            )
-        )
-        dgl = (
-            df["globl"]
-            .astype(str)
-            .str.extract(
-                r"[ ]{6}(?P<v1l>[\d ]{2})(?P<v2l>[\d ]{2})(?P<l2l>[\d ]{2})(?P<v3l>[\d ]{2})(?P<rl>\d)",
-                expand=True,
-            )
-        )
-
-        # 2. Convert to numeric
-        cast_to_int64_with_missing_values(dgu, ["v1u", "v2u", "l2u", "v3u", "ru"])
-        cast_to_int64_with_missing_values(dgl, ["v1l", "v2l", "l2l", "v3l", "rl"])
+        # 1. Parse. Four I2 vibrational fields at [6:14) of globu/globl plus a
+        # single I1 field at 14, anchored by 6 leading spaces; the I2 fields
+        # allow digits, minus and spaces, the I1 field digits and spaces (the
+        # positional regexes). Cells outside that layout become -1, exactly
+        # like the regexes they replace. Written by AI.
+        b_gu = _quanta_to_S1_matrix(df["globu"])
+        b_gl = _quanta_to_S1_matrix(df["globl"])
+        for source_b, suffix in ((b_gu, "u"), (b_gl, "l")):
+            # regex: [ ]{6}([-\d ]{2})([-\d ]{2})([-\d ]{2})([-\d ]{2})[\d ]
+            # covers the whole 15-character record: any group failing its
+            # character class voids the whole match (all -1).
+            m = _quanta_all_spaces(source_b, 0, 6)
+            for i0, i1, dchars in (
+                (6, 8, b"0123456789 -"),
+                (8, 10, b"0123456789 -"),
+                (10, 12, b"0123456789 -"),
+                (12, 14, b"0123456789 -"),
+                (14, 15, b"0123456789 "),
+            ):
+                m &= _quanta_int_chars_mask(source_b, i0, i1, dchars)
+            for name, i0, i1 in (
+                ("v1", 6, 8),
+                ("v2", 8, 10),
+                ("l2", 10, 12),
+                ("v3", 12, 14),
+            ):
+                vals = _quanta_int_array(source_b, i0, i1, b"0123456789 -")
+                vals[~m] = -1
+                df[name + suffix] = pd.Series(vals, dtype="int64", index=df.index)
+            vals = _quanta_int_array(source_b, 14, 15, b"0123456789 ")
+            vals[~m] = -1
+            df["r" + suffix] = pd.Series(vals, dtype="int64", index=df.index)
 
         # 3. Clean
         del df["globu"]
         del df["globl"]
 
-        return pd.concat([df, dgu, dgl], axis=1)
+        return df
     elif dataframe_type == "vaex":
         # Define slices for extracting values from globu and globl
         _GLOBU_SLICES = {
@@ -874,13 +724,9 @@ def _parse_HITRAN_class5(df, verbose=True, dataframe_type="pandas"):
         for name, (i0, i1) in _GLOBL_SLICES.items():
             df[name] = df["globl"].str.slice(i0, i1).str.strip()
 
-        # Replace spaces with empty strings for numeric columns
-        for col in ["v1u", "v2u", "l2u", "v3u", "v1l", "v2l", "l2l", "v3l"]:
-            df[col] = df[col].str.replace(" ", "")
-
         numeric_cols = list(_GLOBU_SLICES.keys()) + list(_GLOBL_SLICES.keys())
         for col in numeric_cols:
-            df[col] = df[col].astype("int64")
+            df[col] = df[col].str.replace(r"^\s*$", "-1", regex=True).astype("int64")
 
         # 3. Clean
         df.drop("globu", inplace=True)
@@ -889,7 +735,7 @@ def _parse_HITRAN_class5(df, verbose=True, dataframe_type="pandas"):
         return df
 
 
-def _parse_HITRAN_class6_fast_parsing(df, verbose=True, dataframe_type="pandas"):
+def _parse_HITRAN_class3(df, verbose=True, dataframe_type="pandas"):
     r"""Parse non-linear triatomic in HITRAN [1]_: H2O, O3, SO2, NO2, HOCl, H2S, HO2, HOBr
 
     Parameters
@@ -905,75 +751,8 @@ def _parse_HITRAN_class6_fast_parsing(df, verbose=True, dataframe_type="pandas")
         pandas Dataframe or Vaex Dataframe
     Notes
     -----
-
-    This function is a fast parsing version that does not use regular expressions.
-    This makes it faster but less flexible. Currently, it behaves the same as the
-    equivalent regex version.
-
-    Added in PR #826.
-
-    HITRAN syntax:
-
-    >>>     v1 v2 v3
-    >>>  9x I2 I2 I2
-
-    Note: I2 in regexp: [\d ]{2}
-
-    References
-    ----------
-
-    .. [1] `Table 3 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
-    """
-    _GLOBU_SLICES = {
-        "v1u": (9, 11),
-        "v2u": (11, 13),
-        "v3u": (13, 15),
-    }
-
-    _GLOBL_SLICES = {
-        "v1l": (9, 11),
-        "v2l": (11, 13),
-        "v3l": (13, 15),
-    }
-    if dataframe_type == "vaex":
-        # Vaex string slicing and assignment
-        for name, (i0, i1) in _GLOBU_SLICES.items():
-            df[name] = df["globu"].str.slice(i0, i1).str.strip().astype("int64")
-        for name, (i0, i1) in _GLOBL_SLICES.items():
-            df[name] = df["globl"].str.slice(i0, i1).str.strip().astype("int64")
-        df.drop("globu", inplace=True)
-        df.drop("globl", inplace=True)
-        return df
-    elif dataframe_type == "pandas":
-        for name, (i0, i1) in _GLOBU_SLICES.items():
-            series = df["globu"].str.slice(i0, i1).str.strip().replace("", "0")
-            df[name] = series.astype("int64")
-        for name, (i0, i1) in _GLOBL_SLICES.items():
-            series = df["globl"].str.slice(i0, i1).str.strip().replace("", "0")
-            df[name] = series.astype("int64")
-        df.drop(columns=["globu", "globl"], inplace=True)
-        return df
-    else:
-        raise NotImplementedError(dataframe_type)
-
-
-def _parse_HITRAN_class6(df, verbose=True, dataframe_type="pandas"):
-    r"""Parse non-linear triatomic in HITRAN [1]_: H2O, O3, SO2, NO2, HOCl, H2S, HO2, HOBr
-
-    Parameters
-    ----------
-
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
-    dataframe_type : str
-        pandas or vaex
-
-    Returns
-    -------
-        pandas Dataframe or Vaex Dataframe
-    Notes
-    -----
+    HITRAN2020 format (Gordon et al., 2022), with HITRAN2024 updates; see
+    :mod:`radis.api.hitranapi`. Edited with AI assistance.
 
     HITRAN syntax:
 
@@ -989,67 +768,40 @@ def _parse_HITRAN_class6(df, verbose=True, dataframe_type="pandas"):
 
     """
     if dataframe_type == "pandas":
-        # 1. Parse
-        dgu = (
-            df["globu"]
-            .astype(str)
-            .str.extract(
-                #        '[ ]{9}(?P<v1u>[\d ]{2})(?P<v2u>[\d ]{2})(?P<v3u>[\d ]{2})',
-                r"[ ]{9}(?P<v1u>[\-\d ]{2})(?P<v2u>[\-\d ]{2})(?P<v3u>[\-\d ]{2})",
-                expand=True,
-            )
-        )
-        dgl = (
-            df["globl"]
-            .astype(str)
-            .str.extract(
-                #        '[ ]{9}(?P<v1l>[\d ]{2})(?P<v2l>[\d ]{2})(?P<v3l>[\d ]{2})',
-                r"[ ]{9}(?P<v1l>[\-\d ]{2})(?P<v2l>[\-\d ]{2})(?P<v3l>[\-\d ]{2})",
-                expand=True,
-            )
-        )
-        # ... note @EP: in HITRAN H2O files, for iso=2, vibrational levels are
-        # ... somehow negative. The regex above is adapted to catch negation signs with \-
-
-        # 2. Convert to numeric
-        cast_to_int64_with_missing_values(
-            dgu,
-            [
-                "v1u",
-                "v2u",
-                "v3u",
-            ],
-        )
-        cast_to_int64_with_missing_values(dgl, ["v1l", "v2l", "v3l"])
+        # 1. Parse. Three I2 vibrational fields at [9:15) of globu/globl,
+        # anchored by 9 leading spaces and each restricted to digits, minus
+        # and spaces (the positional regex; negative levels occur for some
+        # isotopologues). Cells outside that layout become -1, exactly like
+        # the regexes they replace. Written by AI.
+        b_gu = _quanta_to_S1_matrix(df["globu"])
+        b_gl = _quanta_to_S1_matrix(df["globl"])
+        for source_b, suffix in ((b_gu, "u"), (b_gl, "l")):
+            # regex: [ ]{9}([-\d ]{2}){3} covers the whole 15-character
+            # record (negative levels occur for some isotopologues): any
+            # group failing its character class voids the whole match (-1).
+            m = _quanta_all_spaces(source_b, 0, 9)
+            for i0, i1 in ((9, 11), (11, 13), (13, 15)):
+                m &= _quanta_int_chars_mask(source_b, i0, i1, b"0123456789 -")
+            for name, i0, i1 in (
+                ("v1", 9, 11),
+                ("v2", 11, 13),
+                ("v3", 13, 15),
+            ):
+                vals = _quanta_int_array(source_b, i0, i1, b"0123456789 -")
+                vals[~m] = -1
+                df[name + suffix] = pd.Series(vals, dtype="int64", index=df.index)
 
         # 3. Clean
         del df["globu"]
         del df["globl"]
 
-        return pd.concat([df, dgu, dgl], axis=1)
+        return df
     elif dataframe_type == "vaex":
-        # 1. Parse
-
-        # ... note @EP: in HITRAN H2O files, for iso=2, vibrational levels are
-        # ... somehow negative. The regex below is adapted to catch negation signs with \-
-        extracted_values = df["globu"].str.extract_regex(
-            pattern=r"[ ]{9}(?P<v1u>[\-\d ]{2})(?P<v2u>[\-\d ]{2})(?P<v3u>[\-\d ]{2})"
+        df = _parse_HITRAN_global_fields(
+            df,
+            [("v1", 9, 11, True), ("v2", 11, 13, True), ("v3", 13, 15, True)],
+            dataframe_type,
         )
-
-        extract_columns(df, extracted_values, ["v1u", "v2u", "v3u"])
-
-        extracted_values = df["globl"].str.extract_regex(
-            pattern=r"[ ]{9}(?P<v1l>[\-\d ]{2})(?P<v2l>[\-\d ]{2})(?P<v3l>[\-\d ]{2})"
-        )
-
-        extract_columns(df, extracted_values, ["v1l", "v2l", "v3l"])
-
-        # # 2. Convert to numeric
-        # cast_to_int64_with_missing_values(
-        #     df, ["v1l", "v2l", "v3l", "v1u", "v2u", "v3u"]
-        # )
-
-        # 3. Clean
         df.drop("globu", inplace=True)
         df.drop("globl", inplace=True)
 
@@ -1058,217 +810,263 @@ def _parse_HITRAN_class6(df, verbose=True, dataframe_type="pandas"):
         raise NotImplementedError(dataframe_type)
 
 
-def _parse_HITRAN_class7(df, verbose=True):
-    r"""Parse linear tetratomic in HITRAN [1]_: C2H2
+# %% Vectorized fixed-width quanta parsing -----------------------------------
+#
+# Local/global quanta fields are 15-character fixed-width records. The pandas
+# `.str`-based parsing below allocates a new Python string per cell per
+# operation (slice, strip, extract), which dominates peak memory in HITEMP
+# parsing (hundreds of MB per 500k-row chunk). These helpers slice the
+# records directly as bytes. Written by AI.
 
-    Parameters
-    ----------
 
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
+def _quanta_to_S1_matrix(series, width=15):
+    """Convert an object Series of fixed-width strings to an (n, width) S1
+    byte matrix for vectorized fixed-width slicing.
 
-    Notes
-    -----
-
-    HITRAN syntax:
-
-    >>>
-
-    References
-    ----------
-
-    .. [1] `Table 3 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
+    Missing entries are encoded as NUL bytes: they fail every character-class
+    and all-spaces check below, which reproduces pandas' behavior of turning
+    a missing value into an all-missing extraction row.
     """
-    if verbose > 2:
-        print(
-            "parse_global_quanta not implemented for molecules of HITRAN class 7 ({HITRAN_CLASS7}). Non-LTE calculations will not be possible."
-        )
+    return (
+        np.ascontiguousarray(np.asarray(series.values, dtype=f"S{width}"))
+        .view("S1")
+        .reshape(-1, width)
+    )
+
+
+def _quanta_field_bytes(b2d, i0, i1):
+    """Field [i0:i1) of each record as a contiguous S{k} bytes array.
+    Equivalent to ``.str.slice(i0, i1)`` on the source column.
+    """
+    return np.ascontiguousarray(b2d[:, i0:i1]).view(f"S{i1 - i0}").reshape(-1)
+
+
+def _quanta_str_series(b2d, i0, i1):
+    """Fixed-width field as an object Series of str, whitespace-stripped.
+    Equivalent to ``.str.slice(i0, i1).str.strip()``. Rows whose source value
+    was missing are NaN (the S15 encoding pads them with NUL bytes, which are
+    detected row-wide; real fixed-width records never contain NUL).
+    """
+    values = pd.Series(
+        np.char.strip(_quanta_field_bytes(b2d, i0, i1)).astype(f"U{i1 - i0}")
+    )
+    return values.where(~np.any(b2d == b"\x00", axis=1))
+
+
+def _quanta_str_series_raw(b2d, i0, i1):
+    """Fixed-width field as an object Series of str, not stripped (used for
+    fields whose pandas ``.{n}`` capture keeps the raw characters). Rows whose
+    source value was missing are NaN, like the capture of a missing value.
+    """
+    values = pd.Series(_quanta_field_bytes(b2d, i0, i1).astype(f"U{i1 - i0}"))
+    return values.where(~np.any(b2d == b"\x00", axis=1))
+
+
+def _quanta_int_chars_mask(b2d, i0, i1, digit_chars=b"0123456789 "):
+    """True where every character of field [i0:i1) belongs to digit_chars
+    (defaults to the HITRAN I2/I3 integer syntax: digits or spaces).
+    """
+    # 256-entry byte lookup (faster than np.isin on tiny string classes)
+    lookup = np.zeros(256, dtype=bool)
+    lookup[np.frombuffer(digit_chars, dtype=np.uint8)] = True
+    return lookup[b2d[:, i0:i1].view(np.uint8)].all(axis=1)
+
+
+def _quanta_int_array(b2d, i0, i1, digit_chars=b"0123456789 "):
+    """Parse a fixed-width integer field into an int64 array. Whitespace-only
+    cells and cells with characters outside digit_chars give -1, the same -1
+    mapping the old blank/NaN capture-to-numeric conversion produced.
+    """
+    chars = _quanta_int_chars_mask(b2d, i0, i1, digit_chars)
+    stripped = np.char.strip(_quanta_field_bytes(b2d, i0, i1))
+    out = np.full(len(stripped), -1, dtype=np.int64)
+    ok = chars & (stripped != b"")
+    out[ok] = stripped[ok].astype(np.int64)
+    return out
+
+
+def _quanta_numeric_array(b2d, i0, i1, dtype="int64"):
+    """Parse a fixed-width numeric field like pandas
+    ``.str.slice().str.strip().replace("", "-1").fillna("-1").astype(dtype)``:
+    whitespace-only cells become -1, everything else is parsed with numpy
+    (raising on garbage, exactly like ``astype``).
+    """
+    stripped = np.char.strip(_quanta_field_bytes(b2d, i0, i1))
+    dt = np.dtype(dtype)
+    out = np.full(len(stripped), -1, dtype=dt)
+    ok = stripped != b""
+    out[ok] = stripped[ok].astype(dt)
+    return out
+
+
+def _quanta_all_spaces(b2d, i0, i1):
+    """True where field [i0:i1) is all spaces (the fixed-width empty marker)."""
+    return np.all(b2d[:, i0:i1] == b" ", axis=1)
+
+
+def _parse_HITRAN_global_fields(df, fields, dataframe_type):
+    """Parse fixed-width global fields, retaining the original state labels.
+
+    Each field is (name, start, end, numeric). Ammonia's single-character
+    assignments are strings because HITRAN also uses special characters for
+    partially assigned states. Edited with AI assistance.
+
+    The pandas path slices the records as raw bytes (numpy vectorized)
+    instead of going through per-cell Python string operations.
+    """
+    if dataframe_type not in ("pandas", "vaex"):
+        raise NotImplementedError(dataframe_type)
+    parsed = {}
+    if dataframe_type == "pandas":
+        for source, suffix in (("globu", "u"), ("globl", "l")):
+            b = _quanta_to_S1_matrix(df[source])
+            for name, start, end, numeric in fields:
+                if numeric:
+                    values = pd.Series(
+                        _quanta_numeric_array(b, start, end), dtype="int64"
+                    )
+                else:
+                    values = _quanta_str_series(b, start, end)
+                parsed[name + suffix] = values
+    else:
+        for source, suffix in (("globu", "u"), ("globl", "l")):
+            for name, start, end, numeric in fields:
+                values = df[source].str.slice(start, end).str.strip()
+                if numeric:
+                    values = values.str.replace(r"^\s*$", "-1", regex=True).astype(
+                        "int64"
+                    )
+                parsed[name + suffix] = values
+    for name, values in parsed.items():
+        df[name] = values
     return df
 
 
-def _parse_HITRAN_class8(df, verbose=True):
-    r"""Pyramidal tetratomic in HITRAN [1]_: NH3, PH3
+def _parse_HITRAN_class1b(df, dataframe_type="pandas"):
+    """Parse HITRAN2024 class 1b, updating HITRAN2020. Edited with AI assistance."""
+    return _parse_HITRAN_global_fields(
+        df,
+        [
+            ("electronic_state", 6, 8, False),
+            ("omega", 8, 11, False),
+            ("v", 13, 15, True),
+        ],
+        dataframe_type,
+    )
 
 
-    Parameters
-    ----------
-
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
-
-
-    Notes
-    -----
-
-    HITRAN syntax:
-
-    >>>
-
-    References
-    ----------
-
-    .. [1] `Table 3 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
-    """
-    if verbose > 2:
-        print(
-            "parse_global_quanta not implemented for molecules of HITRAN class 8 ({HITRAN_CLASS8}). Non-LTE calculations will not be possible."
-        )
-    return df
+def _parse_HITRAN_class4(df, mol, dataframe_type="pandas"):
+    """Parse HITRAN2024 class 4, updating HITRAN2020. Edited with AI assistance."""
+    if mol == "NH3":
+        fields = [
+            ("v1", 1, 2, False),
+            ("v2", 2, 3, False),
+            ("v3", 3, 4, False),
+            ("v4", 4, 5, False),
+            ("l3", 6, 7, False),
+            ("l4", 7, 8, False),
+            ("l", 9, 10, False),
+            ("vib_symmetry", 11, 15, False),
+        ]
+    else:
+        fields = [
+            ("v1", 5, 7, True),
+            ("v2", 7, 9, True),
+            ("v3", 9, 11, True),
+            ("v4", 11, 13, True),
+            ("vib_symmetry", 13, 15, False),
+        ]
+    return _parse_HITRAN_global_fields(df, fields, dataframe_type)
 
 
-def _parse_HITRAN_class9(df, verbose=True):
-    r"""Non-linear tetratomic in HITRAN [1]_: H2CO, H2O2, COF2
+def _parse_HITRAN_class5(df, mol, dataframe_type="pandas"):
+    """Parse HITRAN2024 class 5, updating HITRAN2020. Edited with AI assistance."""
+    if mol == "C2H2":
+        fields = [
+            ("v1", 1, 2, True),
+            ("v2", 2, 3, True),
+            ("v3", 3, 4, True),
+            ("v4", 4, 6, True),
+            ("v5", 6, 8, True),
+            ("l4", 8, 10, True),
+            ("l5", 10, 12, True),
+            ("vib_parity", 12, 13, False),
+            ("vib_symmetry", 14, 15, False),
+        ]
+    elif mol == "C4H2":
+        fields = [(f"v{i}", i, i + 1, True) for i in range(1, 10)]
+        fields += [("vib_parity", 11, 12, False), ("vib_symmetry", 13, 15, False)]
+    elif mol == "HC3N":
+        fields = [(f"v{i}", i + 1, i + 2, True) for i in range(1, 8)]
+        fields += [("l5", 9, 11, True), ("l6", 11, 13, True), ("l7", 13, 15, True)]
+    elif mol == "C2N2":
+        fields = [(f"v{i}", 2 * (i - 1), 2 * i, True) for i in range(1, 6)]
+        fields += [
+            ("l", 10, 12, True),
+            ("vib_parity", 12, 13, False),
+            ("r", 13, 14, True),
+            ("vib_symmetry", 14, 15, False),
+        ]
+    else:
+        raise ValueError(f"Unknown HITRAN class 5 molecule {mol}")
+    return _parse_HITRAN_global_fields(df, fields, dataframe_type)
 
 
-    Parameters
-    ----------
-
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
-
-
-    Notes
-    -----
-
-    HITRAN syntax:
-
-    >>>
-
-    References
-    ----------
-
-    .. [1] `Table 3 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
-    """
-    if verbose > 2:
-        print(
-            "parse_global_quanta not implemented for molecules of HITRAN class 9 ({HITRAN_CLASS9}). Non-LTE calculations will not be possible."
-        )
-    return df
+def _parse_HITRAN_class6(df, mol, dataframe_type="pandas"):
+    """Parse HITRAN2024 class 6, updating HITRAN2020. Edited with AI assistance."""
+    fields = [("v1", 3, 5, True), ("v2", 5, 7, True), ("v3", 7, 9, True)]
+    if mol == "H2O2":
+        fields += [("n", 9, 10, True), ("tau", 10, 11, True)]
+    else:
+        fields += [("v4", 9, 11, True)]
+    fields += [("v5", 11, 13, True), ("v6", 13, 15, True)]
+    return _parse_HITRAN_global_fields(df, fields, dataframe_type)
 
 
-def _parse_HITRAN_class10(df, verbose=True):
-    r"""Pentatomic or greater polyatomic in HITRAN [1]_
+def _parse_HITRAN_class7(df, mol, dataframe_type="pandas"):
+    """Parse HITRAN2024 class 7, updating HITRAN2020. Edited with AI assistance."""
+    if mol == "H3+":
+        fields = [
+            ("v1", 5, 7, True),
+            ("v2", 7, 9, True),
+            ("l2", 9, 11, True),
+            ("total_symmetry", 12, 15, False),
+        ]
+    else:
+        fields = [
+            ("v1", 0, 2, True),
+            ("v2", 2, 4, True),
+            ("v3", 4, 6, True),
+            ("l3", 6, 8, True),
+            ("v4", 8, 10, True),
+            ("l4", 10, 12, True),
+            ("vib_symmetry", 12, 15, False),
+        ]
+    return _parse_HITRAN_global_fields(df, fields, dataframe_type)
 
 
-    Parameters
-    ----------
+def _parse_HITRAN_class8(df, dataframe_type="pandas"):
+    """Parse HITRAN2024 class 8, updating HITRAN2020. Edited with AI assistance."""
+    return _parse_HITRAN_global_fields(
+        df,
+        [
+            ("v1", 3, 5, True),
+            ("v2", 5, 7, True),
+            ("v3", 7, 9, True),
+            ("v4", 9, 11, True),
+            ("multiplicity", 11, 13, False),
+            ("vib_symmetry", 13, 15, False),
+        ],
+        dataframe_type,
+    )
 
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
 
-
-    Notes
-    -----
-
-    HITRAN syntax:
-
-    >>>
-
-    References
-    ----------
-
-    .. [1] `Table 3 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
-    """
-    if verbose > 2:
-        print(
-            "parse_global_quanta not implemented for molecules of HITRAN class 10. Non-LTE calculations will not be possible."
-        )
-    return df
+def _parse_HITRAN_class9(df, dataframe_type="pandas"):
+    """Parse HITRAN2024 class 9, updating HITRAN2020. Edited with AI assistance."""
+    return _parse_HITRAN_global_fields(df, [("vib_band", 0, 15, False)], dataframe_type)
 
 
 # %% HITRAN Local quanta
-
-
-def _parse_HITRAN_group1_fast_parsing(df, verbose=True, dataframe_type="pandas"):
-    r"""Parse asymmetric rotors (:py:attr:`~radis.db.classes.HITRAN_GROUP1` ):
-    H2O, O3, SO2, NO2, HNO3, H2CO, HOCl, H2O2, COF2, H2S, HO2, HCOOH, ClONO2, HOBr, C2H4
-
-    Parameters
-    ----------
-
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
-    dataframe_type : str
-        pandas or vaex
-
-    Returns
-    -------
-        pandas Dataframe or Vaex Dataframe
-
-
-    Notes
-    -----
-
-    This function is a fast parsing version that does not use regular expressions.
-    This makes it faster but less flexible. Currently, it behaves the same as the
-    equivalent regex version.
-
-    Added in PR #826.
-
-    HITRAN syntax: [1]_
-
-    References
-    ----------
-
-    .. [1] `Table 4 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
-
-    """
-    _LOCU_SLICES = {
-        "ju": (0, 3),
-        "Kau": (3, 6),
-        "Kcu": (6, 9),
-        "Fu": (9, 14),
-        "symu": (14, 15),
-    }
-    _LOCL_SLICES = {
-        "jl": (0, 3),
-        "Kal": (3, 6),
-        "Kcl": (6, 9),
-        "Fl": (9, 14),
-        "syml": (14, 15),
-    }
-    if dataframe_type == "vaex":
-        # Use vaex string slicing and assignment
-        for name, (i0, i1) in _LOCU_SLICES.items():
-
-            if name in ("ju", "Kau", "Kcu"):
-                df[name] = df["locu"].str.slice(i0, i1).str.strip().astype("int64")
-            else:
-                df[name] = df["locu"].str.slice(i0, i1).str.strip()
-        for name, (i0, i1) in _LOCL_SLICES.items():
-            # series = df["locl"].str.slice(i0, i1).str.strip().str.replace("", "0")
-            if name in ("jl", "Kal", "Kcl"):
-                df[name] = df["locl"].str.slice(i0, i1).str.strip().astype("int64")
-            else:
-                df[name] = df["locu"].str.slice(i0, i1).str.strip()
-        df.drop("locu", inplace=True)
-        df.drop("locl", inplace=True)
-        return df
-    elif dataframe_type == "pandas":
-        # str.slice + astype in one go
-        for name, (i0, i1) in _LOCU_SLICES.items():
-            series = df["locu"].str.slice(i0, i1).str.strip().replace("", "0")
-            if name in ("ju", "Kau", "Kcu"):
-                df[name] = series.astype("int64")
-            else:
-                df[name] = series
-
-        for name, (i0, i1) in _LOCL_SLICES.items():
-            series = df["locl"].str.slice(i0, i1).str.strip().replace("", "0")
-            if name in ("jl", "Kal", "Kcl"):
-                df[name] = series.astype("int64")
-            else:
-                df[name] = series
-
-        df.drop(columns=["locu", "locl"], inplace=True)
-        return df
-    else:
-        raise NotImplementedError(dataframe_type)
 
 
 def _parse_HITRAN_group1(df, verbose=True, dataframe_type="pandas"):
@@ -1290,6 +1088,8 @@ def _parse_HITRAN_group1(df, verbose=True, dataframe_type="pandas"):
 
     Notes
     -----
+    HITRAN2020 format (Gordon et al., 2022), with HITRAN2024 updates; see
+    :mod:`radis.api.hitranapi`. Edited with AI assistance.
 
     HITRAN syntax: [1]_
 
@@ -1303,38 +1103,17 @@ def _parse_HITRAN_group1(df, verbose=True, dataframe_type="pandas"):
     """
 
     if dataframe_type == "vaex":
-        # 1. Parse
-
-        # Ref [1] : locu
-        # --------------
-        # J'  | Ka' | Kc' | F'  | Sym'
-        # I3  | I3  | I3  | A5  | A1
-
-        extracted_values = df["locu"].str.extract_regex(
-            pattern=r"(?P<ju>[\d ]{3})(?P<Kau>[\-\d ]{3})(?P<Kcu>[\-\d ]{3})(?P<Fu>.{5})(?P<symu>.)"
+        df = _parse_HITRAN_local_states(
+            df,
+            [
+                ("j", 0, 3, "int64"),
+                ("Ka", 3, 6, "int64"),
+                ("Kc", 6, 9, "int64"),
+                ("F", 9, 14, "str"),
+                ("sym", 14, 15, "str"),
+            ],
+            dataframe_type,
         )
-
-        extract_columns(df, extracted_values, ["ju", "Kau", "Kcu", "Fu", "symu"])
-
-        # Ref [1] : locl
-        # --------------
-        # J'' | Ka''| Kc''| F'' | Sym''
-        # I3  | I3  | I3  | A5  | A1
-
-        extracted_values = df["locl"].str.extract_regex(
-            pattern=r"(?P<jl>[\d ]{3})(?P<Kal>[\-\d ]{3})(?P<Kcl>[\-\d ]{3})(?P<Fl>.{5})(?P<syml>.)"
-        )
-
-        extract_columns(df, extracted_values, ["jl", "Kal", "Kcl", "Fl", "syml"])
-
-        # ... note @EP: in HITRAN H2O files, for iso=2, the Kau, Kcu can somehow
-        # ... be negative. The regex above is adapted to catch negation signs with \-
-        # # 2. Convert to numeric
-        # cast_to_int64_with_missing_values(
-        #     df, ["ju", "Kau", "Kcu", "Fu", "symu", "jl", "Kal", "Kcl", "Fl", "syml"]
-        # )
-
-        # 3. Clean
         df.drop("locu", inplace=True)
         df.drop("locl", inplace=True)
 
@@ -1346,116 +1125,51 @@ def _parse_HITRAN_group1(df, verbose=True, dataframe_type="pandas"):
         # --------------
         # J'  | Ka' | Kc' | F'  | Sym'
         # I3  | I3  | I3  | A5  | A1
+        #
+        # Fixed-width byte slicing equivalent of the positional regex
+        #   (?P<j>[\d ]{3})(?P<Ka>[\-\d ]{3})(?P<Kc>[\-\d ]{3})(?P<F>.{5})(?P<sym>.)
+        # The records are exactly 15 characters, so the regex can only match
+        # from position 0; a field failing its character class voids the whole
+        # match: numerics become -1, strings NaN. Missing records (padded with
+        # NUL bytes) fail every class and are voided too. Written by AI.
+        b_locu = _quanta_to_S1_matrix(df["locu"])
+        b_locl = _quanta_to_S1_matrix(df["locl"])
 
-        dgu = (
-            df["locu"]
-            .astype(str)
-            .str.extract(
-                r"(?P<ju>[\d ]{3})(?P<Kau>[\-\d ]{3})(?P<Kcu>[\-\d ]{3})(?P<Fu>.{5})(?P<symu>.)",
-                expand=True,
-            )
-        )
-        # Ref [1] : locl
-        # --------------
-        # J'' | Ka''| Kc''| F'' | Sym''
-        # I3  | I3  | I3  | A5  | A1
-        dgl = (
-            df["locl"]
-            .astype(str)
-            .str.extract(
-                r"(?P<jl>[\d ]{3})(?P<Kal>[\-\d ]{3})(?P<Kcl>[\-\d ]{3})(?P<Fl>.{5})(?P<syml>.)",
-                expand=True,
-            )
-        )
         # ... note @EP: in HITRAN H2O files, for iso=2, the Kau, Kcu can somehow
-        # ... be negative. The regex above is adapted to catch negation signs with \-
-        # 2. Convert to numeric
-        cast_to_int64_with_missing_values(dgu, ["ju", "Kau", "Kcu"])
-        cast_to_int64_with_missing_values(dgl, ["jl", "Kal", "Kcl"])
+        # ... be negative, so '-' is part of their character classes.
+        dgu = {}
+        dgl = {}
+        for suffix, b in (("u", b_locu), ("l", b_locl)):
+            # A NUL anywhere (only possible for a missing/short record in the
+            # S15 encoding) voids the row, mirroring the regex failing on a
+            # record that is not exactly 15 characters long.
+            m = (
+                _quanta_int_chars_mask(b, 0, 3)
+                & _quanta_int_chars_mask(b, 3, 6, b"-0123456789 ")
+                & _quanta_int_chars_mask(b, 6, 9, b"-0123456789 ")
+                & ~np.any(b.view(np.uint8) == 0, axis=1)
+            )
+            cols = dgu if suffix == "u" else dgl
+            vals = _quanta_int_array(b, 0, 3)
+            vals[~m] = -1
+            cols["j" + suffix] = pd.Series(vals, dtype="int64")
+            for name, i0, i1 in (("Ka", 3, 6), ("Kc", 6, 9)):
+                vals = _quanta_int_array(b, i0, i1, b"-0123456789 ")
+                vals[~m] = -1
+                cols[name + suffix] = pd.Series(vals, dtype="int64")
+            cols["F" + suffix] = _quanta_str_series_raw(b, 9, 14).where(m)
+            cols["sym" + suffix] = _quanta_str_series_raw(b, 14, 15).where(m)
+        dgu = pd.DataFrame(dgu)
+        dgl = pd.DataFrame(dgl)
+
+        # 2. Convert to numeric: blank assignments are already -1 from
+        # _quanta_int_array.
 
         # 3. Clean
         del df["locu"]
         del df["locl"]
 
         return pd.concat([df, dgu, dgl], axis=1)
-    else:
-        raise NotImplementedError(dataframe_type)
-
-
-def _parse_HITRAN_group2_fast_parsing(df, verbose=True, dataframe_type="pandas"):
-    r"""Parse diatomic and linear molecules (:py:attr:`~radis.db.classes.HITRAN_GROUP2` ):
-    CO2, N2O, CO, HF, HCl, HBr, HI, OCS, N2, HCN, C2H2, NO+
-
-    Parameters
-    ----------
-
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
-    dataframe_type : str
-        pandas or vaex
-
-    Returns
-    -------
-        pandas Dataframe or Vaex Dataframe
-
-
-    Notes
-    -----
-
-    This function is a fast parsing version that does not use regular expressions.
-    This makes it faster but less flexible. Currently, it behaves the same as the
-    equivalent regex version.
-
-    Added in PR #836.
-
-    HITRAN syntax: [1]
-
-
-    References
-    ----------
-
-    .. [1] `Table 4 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
-    """
-    # Define slicing positions
-    _LOCU_SLICES = {
-        "Fu": (10, 15),
-    }
-    _LOCL_SLICES = {
-        "branch": (5, 6),
-        "jl": (6, 9),
-        "syml": (9, 10),
-        "Fl": (10, 15),
-    }
-
-    if dataframe_type == "vaex":
-        # Use vaex string slicing and assignment
-        for name, (i0, i1) in _LOCU_SLICES.items():
-            df[name] = df["locu"].str.slice(i0, i1).str.strip()
-        for name, (i0, i1) in _LOCL_SLICES.items():
-            series = df["locl"].str.slice(i0, i1).str.strip()
-            if name == "jl":
-                df[name] = series.astype("int64")
-            else:
-                df[name] = series
-        df.drop("locu", inplace=True)
-        df.drop("locl", inplace=True)
-        return df
-    elif dataframe_type == "pandas":
-        # pandas: str.slice + replace + astype
-        for name, (i0, i1) in _LOCU_SLICES.items():
-            series = df["locu"].str.slice(i0, i1).str.strip().replace("", "0")
-            df[name] = series
-
-        for name, (i0, i1) in _LOCL_SLICES.items():
-            series = df["locl"].str.slice(i0, i1).str.strip().replace("", "0")
-            if name == "jl":
-                df[name] = series.astype("int64")
-            else:
-                df[name] = series
-
-        df.drop(columns=["locu", "locl"], inplace=True)
-        return df
     else:
         raise NotImplementedError(dataframe_type)
 
@@ -1479,6 +1193,8 @@ def _parse_HITRAN_group2(df, verbose=True, dataframe_type="pandas"):
 
     Notes
     -----
+    HITRAN2020 format (Gordon et al., 2022), with HITRAN2024 updates; see
+    :mod:`radis.api.hitranapi`. Edited with AI assistance.
 
     HITRAN syntax: [1]
 
@@ -1498,34 +1214,36 @@ def _parse_HITRAN_group2(df, verbose=True, dataframe_type="pandas"):
     #     | F'  |
     # 10X | A5  |
     if dataframe_type == "pandas":
-        dgu = df["locu"].astype(str).str.extract(r"[ ]{10}(?P<Fu>.{5})", expand=True)
+        # Fixed-width local fields (locu: magnetic + 9 spaces + Fu;
+        # locl: 5 spaces + branch + jl + syml + Fl). Cells outside the
+        # matched layouts become missing (-1 / NaN), exactly like the
+        # positional regexes they replace. Written by AI.
+        b_locu = _quanta_to_S1_matrix(df["locu"])
+        b_locl = _quanta_to_S1_matrix(df["locl"])
 
-        # Ref [1] : locl
-        # --------------
-        #     | Br  | J'' | Sym''| F'' |
-        # 5X  | A1  | I3  | A1   | A5  |
-        dgl = (
-            df["locl"]
-            .astype(str)
-            .str.extract(
-                r"[ ]{5}(?P<branch>[\S]{1})(?P<jl>[\d ]{3})(?P<syml>.)(?P<Fl>.{5})",
-                expand=True,
-            )
-        )
+        # locu: (?P<magnetic>.)[ ]{9}(?P<Fu>.{5})
+        m_u = _quanta_all_spaces(b_locu, 1, 10)
+        df["magnetic"] = _quanta_str_series_raw(b_locu, 0, 1).where(m_u)
+        df["Fu"] = _quanta_str_series_raw(b_locu, 10, 15).where(m_u)
 
-        # 2. Convert to numeric
-
-        # dgl['jl'] = dgl.jl.apply(pd.to_numeric)
-        cast_to_int64_with_missing_values(dgl, ["jl"], dataframe_type=dataframe_type)
+        # locl: [ ]{5}(?P<branch>[\S ])(?P<jl>[\d ]{3})(?P<syml>.)(?P<Fl>.{5})
+        m_l = _quanta_all_spaces(b_locl, 0, 5) & _quanta_int_chars_mask(b_locl, 6, 9)
+        df["branch"] = _quanta_str_series(b_locl, 5, 6).where(m_l)
+        jl = _quanta_int_array(b_locl, 6, 9)
+        jl[~m_l] = -1
+        df["jl"] = pd.Series(jl, dtype="int64")
+        df["syml"] = _quanta_str_series_raw(b_locl, 9, 10).where(m_l)
+        df["Fl"] = _quanta_str_series_raw(b_locl, 10, 15).where(m_l)
 
         # 3. Clean
         del df["locu"]
         del df["locl"]
 
-        return pd.concat([df, dgu, dgl], axis=1)
+        return df
     elif dataframe_type == "vaex":
         # 1.Parse
         _LOCU_SLICES = {
+            "magnetic": (0, 1),
             "Fu": (10, 15),
         }
 
@@ -1542,8 +1260,7 @@ def _parse_HITRAN_group2(df, verbose=True, dataframe_type="pandas"):
         for name, (i0, i1) in _LOCL_SLICES.items():
             df[name] = df["locl"].str.slice(i0, i1).str.strip()
 
-        df["jl"] = df["jl"].str.replace(" ", "")  # remove spaces first
-        df["jl"] = df["jl"].astype("int64")
+        df["jl"] = df["jl"].str.replace(r"^\s*$", "-1", regex=True).astype("int64")
 
         # 3. Clean
         df.drop("locu", inplace=True)
@@ -1563,136 +1280,171 @@ def _parse_HITRAN_group2(df, verbose=True, dataframe_type="pandas"):
 #               'Fl',     ('a5',   str,   'lower state total angular momentum including nuclear spin', ''         )),(
 
 
-def _parse_HITRAN_group3(df, verbose=True):
-    r"""Parse Spherical rotors (:py:attr:`~radis.db.classes.HITRAN_GROUP3` ) :
-    SF6, CH4
+def _parse_HITRAN_local_fields(df, fields, dataframe_type):
+    """Parse fixed-width local fields. Edited with AI assistance.
 
-    Parameters
-    ----------
-
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
-
-
-    Notes
-    -----
-
-    HITRAN syntax [1]_:
-
-
-    References
-    ----------
-
-    .. [1] `Table 4 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
-
+    The pandas path slices the records as raw bytes (numpy vectorized)
+    instead of going through per-cell Python string operations.
     """
-    if verbose > 2:
-        print(
-            f"parse_local_quanta not implemented for molecules of HITRAN group 3 ({HITRAN_GROUP3}). Non-LTE calculations will not be possible."
-        )
+    if dataframe_type not in ("pandas", "vaex"):
+        raise NotImplementedError(dataframe_type)
+    parsed = {}
+    if dataframe_type == "pandas":
+        mats = {}
+        for source, name, start, end, dtype in fields:
+            if source not in mats:
+                mats[source] = _quanta_to_S1_matrix(df[source])
+            b = mats[source]
+            if dtype == "str":
+                values = _quanta_str_series(b, start, end)
+            else:
+                values = pd.Series(
+                    _quanta_numeric_array(b, start, end, dtype=dtype), dtype=dtype
+                )
+            parsed[name] = values
+    else:
+        for source, name, start, end, dtype in fields:
+            values = df[source].str.slice(start, end).str.strip()
+            if dtype != "str":
+                values = values.str.replace(r"^\s*$", "-1", regex=True).astype(dtype)
+            parsed[name] = values
+    for name, values in parsed.items():
+        df[name] = values
     return df
 
 
-def _parse_HITRAN_group4(df, verbose=True):
-    r"""Parse symmetric rotors (:py:attr:`~radis.db.classes.HITRAN_GROUP4` ):
-    CH3D, CH3Cl, C2H6, NH3, PH3, CH3OH
-
-    Parameters
-    ----------
-
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
-
-
-    Notes
-    -----
-
-    HITRAN syntax [1]_:
+def _parse_HITRAN_local_states(df, fields, dataframe_type):
+    """Parse both local states. Edited with AI assistance."""
+    return _parse_HITRAN_local_fields(
+        df,
+        [
+            (source, name + suffix, start, end, dtype)
+            for source, suffix in (("locu", "u"), ("locl", "l"))
+            for name, start, end, dtype in fields
+        ],
+        dataframe_type,
+    )
 
 
-    References
-    ----------
-
-    .. [1] `Table 4 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
-
-    """
-    if verbose > 2:
-        print(
-            f"parse_local_quanta not implemented for molecules of HITRAN group 4 ({HITRAN_GROUP4}). Non-LTE calculations will not be possible."
-        )
-    return df
-
-
-def _parse_HITRAN_group5(df, verbose=True):
-    r"""Parse Triplet-Sigma ground electronic states (:py:attr:`~radis.db.classes.HITRAN_GROUP5` ) :
-    O2
-
-    Parameters
-    ----------
-
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
+def _parse_HITRAN_group2b(df, dataframe_type="pandas"):
+    """Parse HITRAN2024 group 2b, updating HITRAN2020. Edited with AI assistance."""
+    fields = [(f"l{i}", 2 * (i - 6), 2 * (i - 5), "str") for i in range(6, 10)]
+    df = _parse_HITRAN_local_states(df, fields, dataframe_type)
+    return _parse_HITRAN_local_fields(
+        df,
+        [
+            ("locl", "branch", 9, 10, "str"),
+            ("locl", "jl", 10, 13, "int64"),
+            ("locl", "syml", 13, 14, "str"),
+        ],
+        dataframe_type,
+    )
 
 
-    Notes
-    -----
-
-    HITRAN syntax [1]_:
-
-
-    References
-    ----------
-
-    .. [1] `Table 4 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
-
-    """
-    if verbose > 2:
-        print(
-            "parse_local_quanta not implemented for molecules of HITRAN group 5 ({HITRAN_GROUP5}). Non-LTE calculations will not be possible."
-        )
-    return df
+def _parse_HITRAN_group3(df, dataframe_type="pandas"):
+    """Parse HITRAN2024 group 3, updating HITRAN2020. Edited with AI assistance."""
+    return _parse_HITRAN_local_states(
+        df,
+        [
+            ("j", 2, 5, "int64"),
+            ("rot_symmetry", 5, 7, "str"),
+            ("alpha", 7, 10, "int64"),
+            ("F", 10, 15, "str"),
+        ],
+        dataframe_type,
+    )
 
 
-def _parse_HITRAN_group6(df, verbose=True):
-    r"""Parse Doublet-Pi ground electronic states (:py:attr:`~radis.db.classes.HITRAN_GROUP6` ) :
-    NO, OH, ClO
+def _parse_HITRAN_group4(df, mol, dataframe_type="pandas"):
+    """Parse HITRAN2024 group 4, updating HITRAN2020. Edited with AI assistance."""
+    if mol == "NH3":
+        fields = [
+            ("j", 0, 2, "int64"),
+            ("K", 2, 5, "int64"),
+            ("rot_l", 5, 7, "int64"),
+            ("rot_symmetry", 8, 11, "str"),
+            ("total_symmetry", 11, 14, "str"),
+        ]
+    elif mol == "C2H6":
+        fields = [
+            ("j", 0, 3, "int64"),
+            ("K", 3, 6, "int64"),
+            ("rot_l", 6, 8, "int64"),
+            ("sym", 8, 11, "str"),
+            ("F", 11, 15, "str"),
+        ]
+    else:
+        fields = [
+            ("j", 0, 3, "int64"),
+            ("K", 3, 6, "int64"),
+            ("rot_l", 6, 8, "int64"),
+            ("rot_symmetry", 8, 10, "str"),
+            ("sym", 10, 11, "str"),
+            ("F", 11, 15, "str"),
+        ]
+    return _parse_HITRAN_local_states(df, fields, dataframe_type)
 
-    Parameters
-    ----------
 
-    df: pandas Dataframe
-        lines read from a HITRAN-like database
+def _parse_HITRAN_group5(df, mol, dataframe_type="pandas"):
+    """Parse HITRAN2024 group 5, updating HITRAN2020. Edited with AI assistance."""
+    if mol == "H3+":
+        fields = [
+            ("j", 0, 3, "int64"),
+            ("sym", 3, 5, "str"),
+            ("G", 5, 8, "int64"),
+            ("U", 8, 10, "str"),
+            ("K", 10, 13, "str"),
+        ]
+    else:
+        fields = [
+            ("j", 0, 3, "int64"),
+            ("K", 3, 6, "int64"),
+            ("rot_symmetry", 8, 11, "str"),
+            ("total_symmetry", 11, 14, "str"),
+        ]
+    return _parse_HITRAN_local_states(df, fields, dataframe_type)
 
 
-    Notes
-    -----
+def _parse_HITRAN_group6(df, dataframe_type="pandas"):
+    """Parse HITRAN2024 group 6, updating HITRAN2020. Edited with AI assistance."""
+    return _parse_HITRAN_local_fields(
+        df,
+        [
+            ("locu", "Fu", 10, 15, "str"),
+            ("locl", "branch_N", 1, 2, "str"),
+            ("locl", "Nl", 2, 5, "int64"),
+            ("locl", "branch_J", 5, 6, "str"),
+            ("locl", "jl", 6, 9, "int64"),
+            ("locl", "Fl", 9, 14, "str"),
+            ("locl", "transition_type", 14, 15, "str"),
+        ],
+        dataframe_type,
+    )
 
-    HITRAN syntax [1]_:
 
-
-    References
-    ----------
-
-    .. [1] `Table 4 of Rothman et al. HITRAN 2004 <https://www.cfa.harvard.edu/hitran/Download/HITRAN04paper.pdf>`__
-
-
-    """
-    if verbose > 2:
-        print(
-            "parse_local_quanta not implemented for molecules of HITRAN group 6 ({HITRAN_GROUP6}). Non-LTE calculations will not be possible."
-        )
-    return df
+def _parse_HITRAN_group7(df, mol, dataframe_type="pandas"):
+    """Parse HITRAN2024 group 7, updating HITRAN2020. Edited with AI assistance."""
+    if mol == "OH":
+        fields = [
+            ("locl", "branch_NJ", 1, 3, "str"),
+            ("locl", "jl", 3, 8, "float64"),
+            ("locl", "symmetry_pair", 8, 10, "str"),
+        ]
+    else:
+        fields = [
+            ("locu", "magnetic", 0, 1, "str"),
+            ("locl", "branch_NJ", 2, 4, "str"),
+            ("locl", "jl", 4, 9, "float64"),
+            ("locl", "syml", 9, 10, "str"),
+        ]
+    fields += [("locu", "Fu", 10, 15, "str"), ("locl", "Fl", 10, 15, "str")]
+    return _parse_HITRAN_local_fields(df, fields, dataframe_type)
 
 
 # %% Reading function
 
 
-def parse_local_quanta(
-    df, mol, verbose=True, dataframe_type="pandas", fast_parsing=True
-):
+def parse_local_quanta(df, mol, verbose=True, dataframe_type="pandas"):
     r"""
     Parameters
     ----------
@@ -1701,44 +1453,44 @@ def parse_local_quanta(
 
     mol: str
         molecule name
+
+    Notes
+    -----
+    Uses the HITRAN2024 Table S2 local-state formats. Newly supported groups
+    retain ``locu`` and ``locl``; blank numeric assignments are -1. Local
+    angular momenta are named ``rot_l`` to distinguish them from global
+    vibrational angular momenta. Open-shell branches are kept as separate
+    strings rather than interpreted as closed-shell P/Q/R branches. String
+    labels are removed by pandas post-processing when ``drop_non_numeric`` is
+    true; parsing these fields does not itself enable non-LTE calculations.
+    These formats update HITRAN2020 (Gordon et al., 2022); see
+    :mod:`radis.api.hitranapi`. Edited with AI assistance.
     """
 
     if mol in HITRAN_GROUP1:
-        if fast_parsing:
-            df = _parse_HITRAN_group1_fast_parsing(
-                df, verbose=verbose, dataframe_type=dataframe_type
-            )
-        else:
-            df = _parse_HITRAN_group1(
-                df, verbose=verbose, dataframe_type=dataframe_type
-            )
+        df = _parse_HITRAN_group1(df, verbose=verbose, dataframe_type=dataframe_type)
 
+    elif mol == "C4H2":
+        df = _parse_HITRAN_group2b(df, dataframe_type=dataframe_type)
     elif mol in HITRAN_GROUP2:
-        if fast_parsing:
-            df = _parse_HITRAN_group2_fast_parsing(
-                df, verbose=verbose, dataframe_type=dataframe_type
-            )
-        else:
-            df = _parse_HITRAN_group2(
-                df, verbose=verbose, dataframe_type=dataframe_type
-            )
+        df = _parse_HITRAN_group2(df, verbose=verbose, dataframe_type=dataframe_type)
     elif mol in HITRAN_GROUP3:
-        df = _parse_HITRAN_group3(df, verbose=verbose)
+        df = _parse_HITRAN_group3(df, dataframe_type=dataframe_type)
     elif mol in HITRAN_GROUP4:
-        df = _parse_HITRAN_group4(df, verbose=verbose)
+        df = _parse_HITRAN_group4(df, mol, dataframe_type=dataframe_type)
     elif mol in HITRAN_GROUP5:
-        df = _parse_HITRAN_group5(df, verbose=verbose)
+        df = _parse_HITRAN_group5(df, mol, dataframe_type=dataframe_type)
     elif mol in HITRAN_GROUP6:
-        df = _parse_HITRAN_group6(df, verbose=verbose)
+        df = _parse_HITRAN_group6(df, dataframe_type=dataframe_type)
+    elif mol in HITRAN_GROUP7:
+        df = _parse_HITRAN_group7(df, mol, dataframe_type=dataframe_type)
     else:
         raise ValueError(f"Unknown group for molecule {mol}. Cant parse local quanta")
 
     return df
 
 
-def parse_global_quanta(
-    df, mol, verbose=True, dataframe_type="pandas", fast_parsing=True
-):
+def parse_global_quanta(df, mol, verbose=True, dataframe_type="pandas"):
     r"""
 
     Parameters
@@ -1748,41 +1500,48 @@ def parse_global_quanta(
 
     mol: str
         molecule name
+
+    Notes
+    -----
+    Uses the nine-class global-state formats in Table S1 of the HITRAN2024
+    supplementary material. Previously unsupported formats retain ``globu``
+    and ``globl`` alongside the parsed columns. In those formats, blank
+    numeric assignments are represented by -1; NH3 assignments are strings
+    to preserve partial labels. String-valued fields are dropped when
+    ``post_process_hitran_data`` is called with ``drop_non_numeric=True``.
+    These formats update HITRAN2020 (Gordon et al., 2022); see
+    :mod:`radis.api.hitranapi`. Edited with AI assistance.
     """
     if mol in HITRAN_CLASS1:
-        if fast_parsing:
-            df = _parse_HITRAN_class1_fast_parsing(
-                df, verbose=verbose, dataframe_type=dataframe_type
-            )
+        if mol in ("O2", "NO", "OH", "ClO", "SO", "S2"):
+            df = _parse_HITRAN_class1b(df, dataframe_type=dataframe_type)
         else:
             df = _parse_HITRAN_class1(
                 df, verbose=verbose, dataframe_type=dataframe_type
             )
     elif mol in HITRAN_CLASS2:
-        df = _parse_HITRAN_class2(df, verbose=verbose)
-    elif mol in HITRAN_CLASS3:
-        df = _parse_HITRAN_class3(df, verbose=verbose)
-    elif mol in HITRAN_CLASS4:
-        df = _parse_HITRAN_class4(df, verbose=verbose, dataframe_type=dataframe_type)
-    elif mol in HITRAN_CLASS5:
-        df = _parse_HITRAN_class5(df, verbose=verbose, dataframe_type=dataframe_type)
-    elif mol in HITRAN_CLASS6:
-        if fast_parsing:
-            df = _parse_HITRAN_class6_fast_parsing(
+        if mol == "CO2":
+            df = _parse_HITRAN_class2a(
                 df, verbose=verbose, dataframe_type=dataframe_type
             )
         else:
-            df = _parse_HITRAN_class6(
+            df = _parse_HITRAN_class2b(
                 df, verbose=verbose, dataframe_type=dataframe_type
             )
+    elif mol in HITRAN_CLASS3:
+        df = _parse_HITRAN_class3(df, verbose=verbose, dataframe_type=dataframe_type)
+    elif mol in HITRAN_CLASS4:
+        df = _parse_HITRAN_class4(df, mol, dataframe_type=dataframe_type)
+    elif mol in HITRAN_CLASS5:
+        df = _parse_HITRAN_class5(df, mol, dataframe_type=dataframe_type)
+    elif mol in HITRAN_CLASS6:
+        df = _parse_HITRAN_class6(df, mol, dataframe_type=dataframe_type)
     elif mol in HITRAN_CLASS7:
-        df = _parse_HITRAN_class7(df, verbose=verbose)
+        df = _parse_HITRAN_class7(df, mol, dataframe_type=dataframe_type)
     elif mol in HITRAN_CLASS8:
-        df = _parse_HITRAN_class8(df, verbose=verbose)
+        df = _parse_HITRAN_class8(df, dataframe_type=dataframe_type)
     elif mol in HITRAN_CLASS9:
-        df = _parse_HITRAN_class9(df, verbose=verbose)
-    elif mol in HITRAN_CLASS10:
-        df = _parse_HITRAN_class10(df, verbose=verbose)
+        df = _parse_HITRAN_class9(df, dataframe_type=dataframe_type)
     else:
         raise ValueError(f"Unknown class for molecule {mol}. Cant parse global quanta")
 
@@ -1817,6 +1576,13 @@ class HITRANDatabaseManager(DatabaseManager):
             verbose=verbose,
             parallel=parallel,
         )
+        if self.engine not in ["vaex", "pytables"]:
+            # see https://github.com/radis/radis/issues/1061
+            raise NotImplementedError(
+                f"HITRAN databases support the 'vaex' and 'pytables' memory-mapping engines, got '{self.engine}'. "
+                + "Set radis.config['MEMORY_MAPPING_ENGINE'] to 'vaex' or 'pytables' (or 'auto'), "
+                + "or use `engine='vaex'` / `engine='pytables'` in fetch_hitran()"
+            )
         self.downloadable = True
         self.base_url = None
         self.Nlines = None
@@ -1866,19 +1632,15 @@ class HITRANDatabaseManager(DatabaseManager):
         wmax = 1e10
 
         def download_all_hitran_isotopes(molecule, directory, extra_params):
-            """Blindly try to download all isotopes 1 - 9 for the given molecule
+            """Download all isotopologues of the given molecule, one request each.
 
             .. warning::
-                this won't be able to download higher isotopes (ex : isotope 10-11-12 for CO2)
-                Neglected for the moment, they're irrelevant for most calculations anyway
-            .. Isotope Missing:
-                When an isotope is missing for a particular molecule then a key error `(molecule_id, isotope_id)
-                is raised.
-
+                this won't download higher isotopologues (ex : isotopologue
+                10-11-12 for CO2). Neglected for the moment, they're irrelevant
+                for most calculations anyway
             """
             directory = abspath(expanduser(directory))
             max_fetch_retries = 3
-            retry_delay = 1
             # create temp folder :
             from radis.misc.basics import make_folders
 
@@ -1902,90 +1664,87 @@ class HITRANDatabaseManager(DatabaseManager):
             data_file_list = []
             header_file_list = []
             uncertainty_params = ["ierr", "iref"] if add_HITRAN_uncertainty_code else []
+            if extra_params == "all":
+                fetch_kwargs = dict(
+                    ParameterGroups=[*PARAMETER_GROUPS_HITRAN],
+                    Parameters=uncertainty_params,
+                )
+            elif extra_params is None:
+                fetch_kwargs = dict(Parameters=uncertainty_params)
+            else:
+                raise ValueError("extra_params can only be 'all' or None ")
+
+            def is_complete(data_file):
+                """A complete HITRAN response ends on a record boundary, in both
+                the fixed-width ``.par`` and the comma-separated formats."""
+                with open(data_file, "rb") as f:
+                    f.seek(-1, os.SEEK_END)
+                    return f.read(1) == b"\n"
 
             for iso in tqdm(
-                range(1, 10), desc="Downloading isotopes", disable=not self.verbose
+                get_hitran_isotopologues(molecule),
+                desc="Downloading isotopologues",
+                disable=not self.verbose,
             ):
                 file = f"{molecule}_{iso}"
-                if exists(join(directory, file + ".data")):
-                    if cache == "regen":
-                        # remove without printing message
-                        os.remove(join(directory, file + ".data"))
-                    else:
+                data_file = join(directory, file + ".data")
+                if exists(data_file):
+                    if cache != "regen":  # else remove without printing message
                         from radis.misc.printer import printr
 
-                        printr(
-                            f"File already exist: {join(directory, file + '.data')}. Deleting it.`"
+                        printr(f"File already exist: {data_file}. Deleting it.`")
+                    os.remove(data_file)
+
+                retry_delay = 1
+                truncated = False
+                for attempt in range(max_fetch_retries):
+                    # Suppress HAPI's verbose output (65536 bytes written...)
+                    old_stdout = sys.stdout
+                    sys.stdout = io.StringIO()
+                    try:
+                        fetch(
+                            file,
+                            get_molecule_identifier(molecule),
+                            iso,
+                            wmin,
+                            wmax,
+                            **fetch_kwargs,
                         )
-                        os.remove(join(directory, file + ".data"))
-                try:
-                    for attempt in range(max_fetch_retries):
-                        # Suppress HAPI's verbose output (65536 bytes written...)
-                        old_stdout = sys.stdout
-                        sys.stdout = io.StringIO()
-                        try:
-                            if extra_params == "all":
-                                fetch(
-                                    file,
-                                    get_molecule_identifier(molecule),
-                                    iso,
-                                    wmin,
-                                    wmax,
-                                    ParameterGroups=[*PARAMETER_GROUPS_HITRAN],
-                                    Parameters=uncertainty_params,
-                                )
-                            elif extra_params is None:
-                                fetch(
-                                    file,
-                                    get_molecule_identifier(molecule),
-                                    iso,
-                                    wmin,
-                                    wmax,
-                                    Parameters=uncertainty_params,
-                                )
-                            else:
-                                raise ValueError(
-                                    "extra_params can only be 'all' or None "
-                                )
-                        finally:
-                            sys.stdout = old_stdout
+                    finally:
+                        sys.stdout = old_stdout
 
-                        ### We test if the download went well ###
-                        df = pd.DataFrame(LOCAL_TABLE_CACHE[file]["data"])
-                        if len(df["molec_id"]) != 0:
-                            break  # everything worked well
-                        else:
-                            warning_msg = (
-                                "HITRAN fetch failed. The database looks empty. "
-                                f"Waiting {retry_delay} seconds and trying again (attempt {attempt + 1}/{max_fetch_retries})."
-                            )
-                        if attempt == max_fetch_retries - 1:
-                            warning_msg += "\nLAST ATTEMPT"
-                        warnings.warn(warning_msg, UserWarning, stacklevel=2)
-                        time.sleep(retry_delay)
-                        retry_delay *= 2  # exponential
-                except (
-                    KeyError
-                ) as err:  # check for missing isotopes. If the isotope is missing, skip to next up to isotope 9
-                    list_pattern = ["(", ",", ")"]
-                    import re
-
-                    if (
-                        set(list_pattern).issubset(set(str(err)))
-                        and len(re.findall(r"\d", str(err))) >= 2
-                        and get_molecule_identifier(molecule)
-                        == int(
-                            re.findall(r"[\w']+", str(err))[0]
-                        )  # The regex are cryptic
-                    ):
-                        # Isotope not defined, go to next isotope
-                        continue
+                    ### We test if the download went well ###
+                    df = pd.DataFrame(LOCAL_TABLE_CACHE[file]["data"])
+                    truncated = False
+                    if len(df["molec_id"]) == 0:
+                        reason = "The database looks empty."
+                    elif not is_complete(data_file):
+                        # HAPI doesn't check that the transfer completed: a
+                        # truncated file still parses, silently giving an
+                        # incomplete line list
+                        truncated = True
+                        reason = "The response was cut short."
                     else:
-                        raise KeyError(f"Error: {str(err)}")
-                else:
-                    isotope_list.append(iso)
-                    data_file_list.append(file + ".data")
-                    header_file_list.append(file + ".header")
+                        break  # everything worked well
+                    warning_msg = (
+                        f"HITRAN fetch failed. {reason} "
+                        f"Waiting {retry_delay} seconds and trying again (attempt {attempt + 1}/{max_fetch_retries})."
+                    )
+                    if attempt == max_fetch_retries - 1:
+                        warning_msg += "\nLAST ATTEMPT"
+                    warnings.warn(warning_msg, UserWarning, stacklevel=2)
+                    time.sleep(retry_delay)
+                    retry_delay *= 2  # exponential
+
+                if truncated:  # never return a partial line list silently
+                    raise ConnectionError(
+                        f"Download of {file} from HITRAN was truncated every time "
+                        f"({max_fetch_retries} attempts). The line list would be incomplete."
+                    )
+
+                isotope_list.append(iso)
+                data_file_list.append(file + ".data")
+                header_file_list.append(file + ".header")
             return isotope_list, data_file_list, header_file_list
 
         molecule = self.molecule

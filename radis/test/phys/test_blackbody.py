@@ -142,6 +142,23 @@ def test_planck_nm(verbose=True, plot=False, *args, **kwargs):
     # during conversion Iunit_per_nm to Iunit_per_cm
 
 
+def test_planck_nm_cm_consistent(*args, **kwargs):
+    """``planck`` (per nm) and ``planck_wn`` (per cm-1) give the same radiance
+
+    Converting the spectral radiance per nm to per cm-1 at the same point must
+    give the same value. Both functions must use the same physical constants.
+    """
+    T = 1500
+    wavenum = np.array([500.0, 2000.0, 8000.0, 20000.0])  # cm-1
+    wavelength = 1e7 / wavenum  # nm
+
+    I_nm = planck(wavelength, T, unit="mW/sr/cm2/nm")
+    I_cm = planck_wn(wavenum, T, unit="mW/sr/cm2/cm-1")
+
+    # I_cm = I_nm * |d(lambda)/d(nu)| = I_nm * lambda**2 / 1e7
+    assert np.allclose(I_nm * wavelength**2 / 1e7, I_cm, rtol=1e-9, atol=0)
+
+
 def test_planck_cm(verbose=True, plot=False, *args, **kwargs):
     """Validate Planck calculation with wavenumber
 

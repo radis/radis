@@ -72,11 +72,13 @@ hc_k = h * c / k_b * 100  #
 
 # %% HITRAN (CGS) units
 
-k_b_CGS = 1.380648813e-16
+# Derived from the SI values above, so that both sets always agree.
+
+k_b_CGS = k_b * 1e7
 """float: Boltzmann constant (erg / K)"""
 
-c_CGS = 2.99792458e10
+c_CGS = c * 1e2
 """float: Light velocity (cm / s)"""
 
-h_CGS = 6.626196e-27
+h_CGS = h * 1e7
 """float: Planck constant (erg * s)"""

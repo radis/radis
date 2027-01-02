@@ -29,6 +29,25 @@ import pandas as pd
 
 from radis.api.hdf5 import vaexsafe_colname
 
+# Allowed difference (cm-1) between the .trans wavenumber column and the
+# states-file energy difference before warning. Both are written to 1e-6 cm-1.
+NU_LINES_TOLERANCE = 1e-4
+
+# Cache metadata marking .trans caches whose nu_lines come from the states file
+# (E_upper - E_lower). Caches without it may hold the .trans wavenumbers.
+NU_LINES_SOURCE_METADATA = {"nu_lines_source": "states"}
+
+
+def cache_has_states_nu_lines(mgr, cache_file):
+    """True if the .trans cache ``cache_file`` was written with line positions
+    from the states file (see :py:data:`NU_LINES_SOURCE_METADATA`).
+
+    Engines without cache metadata (e.g. feather) are always trusted."""
+    if mgr.engine not in ("pytables", "vaex"):
+        return True
+    metadata = mgr.read_metadata(cache_file)
+    return all(metadata.get(k) == v for k, v in NU_LINES_SOURCE_METADATA.items())
+
 
 def exact_molname_exomol_to_simple_molname(exact_exomol_molecule_name):
     """convert the exact molname (used in ExoMol) to the simple molname.
@@ -283,10 +302,18 @@ def read_trans(transf, engine="vaex"):
         import vaex
 
         try:  # bz2 compression
+            # Use the single-space delimiter with ``skipinitialspace=True``
+            # rather than the regex ``sep=r"\s+"``: ExoMol transition files are
+            # whitespace-separated without headers, and the C parser handles
+            # the single-space delimiter ~25% faster (decompression is the
+            # bottleneck), for identical columns and values.
+            #
+            # Written by AI (ported from PR #1075)
             dat = vaex.from_csv(
                 transf,
                 compression="bz2",
-                sep=r"\s+",
+                sep=" ",
+                skipinitialspace=True,
                 names=("i_upper", "i_lower", "A", "nu_lines"),
                 convert=False,  #  file is created by MdbMol
             )
@@ -294,7 +321,8 @@ def read_trans(transf, engine="vaex"):
             try:
                 dat = vaex.read_csv(
                     transf,
-                    sep=r"\s+",
+                    sep=" ",
+                    skipinitialspace=True,
                     names=("i_upper", "i_lower", "A", "nu_lines"),
                     convert=False,  #  file is created by MdbMol
                 )
@@ -304,16 +332,22 @@ def read_trans(transf, engine="vaex"):
                 ) from err
     elif engine == "csv":
         try:  # bz2 compression
+            # Written by AI (ported from PR #1075): same single-space delimiter
+            # + ``skipinitialspace=True`` as the vaex branch above
             dat = pd.read_csv(
                 transf,
                 compression="bz2",
-                sep=r"\s+",
+                sep=" ",
+                skipinitialspace=True,
                 names=("i_upper", "i_lower", "A", "nu_lines"),
             )
         except Exception:
             try:
                 dat = pd.read_csv(
-                    transf, sep=r"\s+", names=("i_upper", "i_lower", "A", "nu_lines")
+                    transf,
+                    sep=" ",
+                    skipinitialspace=True,
+                    names=("i_upper", "i_lower", "A", "nu_lines"),
                 )
             except Exception as err:
                 raise Exception(
@@ -528,6 +562,7 @@ def pickup_gE(states, trans, dic_def, skip_optional_data=True, engine="vaex"):
     trans = map_add(trans, "J", "jlower", "i_lower")
     trans = map_add(trans, "J", "jupper", "i_upper")
     trans = map_add(trans, "E", "elower", "i_lower")
+    trans = map_add(trans, "E", "eupper", "i_upper")
 
     def has_nan(column):
         try:  # Vaex
@@ -535,9 +570,29 @@ def pickup_gE(states, trans, dic_def, skip_optional_data=True, engine="vaex"):
         except AttributeError:  # Pandas
             return column.hasnans
 
-    if not "nu_lines" in trans or has_nan(trans["nu_lines"]):
-        trans = map_add(trans, "E", "eupper", "i_upper")
-        trans["nu_lines"] = trans["eupper"] - trans["elower"]
+    # Line positions always come from the states file, which holds the
+    # recommended (e.g. MARVEL-corrected) energies. The optional wavenumber
+    # column of the .trans file can be stale: for 24Mg-1H__XAB it was computed
+    # from the calculated energies and is off by up to 27 cm-1.
+    # E_upper is only needed here: it is not kept, since it can be recovered
+    # as nu_lines + elower (RADIS does so in BaseFactory._add_Eu).
+    nu_states = trans["eupper"] - trans["elower"]
+    if "nu_lines" in trans and not has_nan(trans["nu_lines"]):
+        dnu_max = float(abs(trans["nu_lines"] - nu_states).max())
+        if dnu_max > NU_LINES_TOLERANCE:
+            warnings.warn(
+                f"Wavenumbers in the .trans file differ from the states-file "
+                f"energy differences by up to {dnu_max:.3g} cm-1. Using the "
+                "states-file values (E_upper - E_lower)."
+            )
+    trans["nu_lines"] = nu_states
+    if engine == "vaex":
+        # nu_lines is a virtual column computed from eupper: make it a real
+        # column before dropping eupper
+        trans.materialize("nu_lines", inplace=True)
+        trans.drop("eupper", inplace=True)
+    else:
+        trans = trans.drop(columns="eupper")
 
     ### Step 2. Extra quantum numbers (e/f parity, vib and rot numbers)
     # -----------------------------------------------------------------
@@ -546,6 +601,88 @@ def pickup_gE(states, trans, dic_def, skip_optional_data=True, engine="vaex"):
             trans = map_add(trans, q, f"{q}_l", "i_lower")
             trans = map_add(trans, q, f"{q}_u", "i_upper")
 
+    return trans
+
+
+# HDF5 compression filter applied when writing the ExoMol transition cache to
+# disk (see :py:func:`radis.api.hdf5.compress_hdf5_datasets`). ``zstd`` with
+# level 9 compresses the transition caches ~25% more than ``gzip`` (e.g.
+# ~307 MB vs ~400 MB for a 1.1 GB CoYuTe segment), at the price of requiring
+# ``hdf5plugin`` — a dependency of RADIS — in every environment that reads
+# the cache files (RADIS, Vaex, ExoJAX).
+EXOMOL_CACHE_COMPRESSION = "zstd-9"
+
+
+def compact_trans_cache_columns(trans):
+    """Drop columns that are not needed once the cache file is written, and
+    downcast the small-integer columns (engine-agnostic: works for pandas and
+    Vaex DataFrames).
+
+    Removed columns
+    ---------------
+    - ``i_upper`` / ``i_lower``: only used during the states lookup in
+      :py:func:`~radis.api.exomolapi.pickup_gE`;
+    - ``eupper``: strictly equal to ``nu_lines + elower``, and never used by
+      RADIS calculations. It is only created by :py:func:`pickup_gE` when
+      ``nu_lines`` contains NaNs.
+
+    Downcast columns
+    ----------------
+    ``gup`` is an integer degeneracy: ``int64`` is a waste, ``int32`` is more
+    than enough. ``jlower`` and ``jupper`` contain rotational quantum numbers
+    which may be half-integers for doublet electronic states (e.g. OH X2Pi,
+    S=1/2), so they must not be cast to integers: ``float32`` represents
+    half-integral J exactly (up to 2**24) at the same 4-bytes-per-column cost
+    as ``int32``.
+
+    Kept as float64
+    ---------------
+    ``nu_lines``, ``Sij0``, ``elower``, ``A``. ``Sij0`` in particular can span
+    many orders of magnitude (down to ~1e-69 for the weakest lines): casting
+    it to float32 would silently underflow a large fraction of the lines to 0.
+
+    Parameters
+    ----------
+    trans: pandas.DataFrame or vaex DataFrame
+        transition DataFrame (as built by :py:func:`read_trans` +
+        :py:func:`pickup_gE` + linestrength computation)
+
+    Returns
+    -------
+    trans: pruned and downcast DataFrame
+    """
+    columns = (
+        list(trans.columns)
+        if isinstance(trans, pd.DataFrame)
+        else list(trans.column_names)
+    )
+    drop = [c for c in ("i_upper", "i_lower", "eupper") if c in columns]
+    # ``gup`` is an integer degeneracy. ``jlower``/``jupper`` hold J, which may
+    # be half-integer (doublet molecules, e.g. OH X2Pi): ``float32`` keeps the
+    # same 4-bytes-per-column cost as ``int32`` without truncating J.
+    cast_dtype = {"gup": "int32", "jlower": "float32", "jupper": "float32"}
+    cast = [c for c in cast_dtype if c in columns]
+
+    if isinstance(trans, pd.DataFrame):
+        if drop:
+            trans = trans.drop(columns=drop)
+        for col in cast:
+            trans[col] = trans[col].astype(cast_dtype[col])
+    else:
+        # Vaex DataFrames are immutable. Materialize the (small) arrays up
+        # front, drop the int64 originals, then add the downcast arrays as plain
+        # columns: assigning a numpy array creates a physical column with no
+        # reference to the dropped one, so no ``__``-suffixed copies appear.
+        final_columns = [c for c in trans.column_names if c not in cast] + list(cast)
+        cast_data = {col: trans[col].values.astype(cast_dtype[col]) for col in cast}
+        if drop:
+            trans = trans.drop(drop)
+        trans = trans.drop(cast)
+        for col in cast:
+            trans[col] = cast_data[col]
+        leftover = [c for c in trans.column_names if c not in final_columns]
+        if leftover:
+            trans = trans.drop(leftover)
     return trans
 
 
@@ -665,9 +802,10 @@ def make_j2b(
 
     Args:
         bdat: exomol .broad data given by exomolapi.read_broad
-        alpha_ref_default: default value
-        n_Texp_default: default value
-        jlower_max: maximum number of jlower
+        alpha_ref_default: default value, used for jlower missing inside the table or if no broadening file is given.
+        n_Texp_default: default value, used for jlower missing inside the table or if no broadening file is given.
+        jlower_max: maximum number of jlower; jlower above the table's largest
+            jlower get the values of that largest jlower
         engine: "pytables" (default) for NumPy/Pandas processing, "vaex" for Vaex processing.
     Returns:
         j2alpha_ref[jlower] provides alpha_ref for jlower
@@ -719,15 +857,24 @@ def make_j2b(
         j2alpha_ref[jlower_arr] = alpha_ref_arr
         j2n_Texp[jlower_arr] = n_Texp_arr
 
-    # Raise a minor warning if default values are used for high J values
-    if Nblower > (np.max(jlower_arr) + 1):
+    # J'' beyond the table: carry the values of the largest tabulated J''
+    # (as PyExoCross does, Zhang, Tennyson & Yurchenko 2024, Sect. 3.4.1)
+    # instead of jumping to the .def defaults
+    jlower_arr_max = int(np.nanmax(jlower_arr))
+    if Nblower > jlower_arr_max + 1:
         import warnings
 
         from radis.misc.warning import AccuracyWarning
 
+        imax = int(np.nanargmax(np.asarray(jlower_arr, dtype=float)))
+        j2alpha_ref = np.array(j2alpha_ref, dtype=float)
+        j2n_Texp = np.array(j2n_Texp, dtype=float)
+        j2alpha_ref[jlower_arr_max + 1 :] = np.asarray(alpha_ref_arr)[imax]
+        j2n_Texp[jlower_arr_max + 1 :] = np.asarray(n_Texp_arr)[imax]
+
         warnings.warn(
             AccuracyWarning(
-                f"The default broadening parameter (alpha = {alpha_ref_default} cm^-1 and n = {n_Texp_default}) are used for J'' > {np.max(jlower_arr)} up to J'' = {Nblower}"
+                f"The broadening parameters of J'' = {jlower_arr_max} (alpha = {j2alpha_ref[jlower_arr_max]} cm^-1 and n = {j2n_Texp[jlower_arr_max]}) are used for J'' > {jlower_arr_max} up to J'' = {int(Nblower) - 1}"
             )
         )
 
@@ -794,6 +941,146 @@ def make_jj2b(bdat, j2alpha_ref_def, j2n_Texp_def, jupper_max=None, output="pyta
     return jj2alpha_ref, jj2n_Texp
 
 
+def broadening_from_recipes(
+    bdat, jlower, jupper, alpha_ref_default=0.07, n_Texp_default=0.5
+):
+    """Lorentzian HWHM (alpha_ref) and temperature exponent (n_Texp) of each line
+    from the recipes of an ExoMol .broad file (ExoMol 2024 release, Table 13).
+
+    Recipes are layered as in PyExoCross: a0 (J''), then a1 (J'', J') and m0 (|m|,
+    with m = -J'' for P, J'' for Q and J'' + 1 for R branch lines) wherever their
+    tables have an entry. The ExoMol 2024 specification tabulates m0 against |m|,
+    but older files (e.g. most ``__air.broad`` files, such as 27Al-1H__air.broad)
+    tabulate the signed m, with different P and R branch values: if the table has
+    a negative m, lines are looked up by signed m. J'' beyond the a0 table get the
+    values of its largest J''; without a0 or a1, m beyond the m0 table get the
+    values of its largest (or, for signed tables, smallest) m. m1 (|m|, K'') needs
+    K'', which is not loaded, and is skipped.
+
+    Args:
+        bdat: .broad data given by exomolapi.read_broad (pandas)
+        jlower, jupper: J'' and J' of each line
+        alpha_ref_default, n_Texp_default: values for lines no recipe covers
+    Returns:
+        alpha_ref, n_Texp: arrays, one value per line
+    """
+    import warnings
+
+    from radis.misc.warning import AccuracyWarning
+
+    jlower = np.asarray(jlower, dtype=float)
+    jupper = np.asarray(jupper, dtype=float)
+    jl = jlower.astype(int)
+    ju = jupper.astype(int)
+    codes = bdat["code"].astype(str).str.strip().str.lower()
+    alpha_ref = np.full(len(jl), alpha_ref_default, dtype=float)
+    n_Texp = np.full(len(jl), n_Texp_default, dtype=float)
+    if len(jl) == 0:
+        return alpha_ref, n_Texp
+    used = []
+
+    if (codes == "a0").any():
+        a0 = bdat[codes == "a0"]
+        j2alpha_ref, j2n_Texp = make_j2b(
+            a0, alpha_ref_default, n_Texp_default, jlower_max=jl.max()
+        )
+        alpha_ref, n_Texp = j2alpha_ref[jl], j2n_Texp[jl]
+        used.append("a0")
+
+    if (codes == "a1").any():
+        a1 = bdat[codes == "a1"]
+        N = int(max(jl.max(), a1["jlower"].max())) + 1
+        j2alpha_ref_def = np.full(N, alpha_ref_default, dtype=float)
+        j2n_Texp_def = np.full(N, n_Texp_default, dtype=float)
+        if "a0" in used:
+            k = min(N, len(j2alpha_ref))
+            j2alpha_ref_def[:k], j2n_Texp_def[:k] = j2alpha_ref[:k], j2n_Texp[:k]
+            j2alpha_ref_def[k:], j2n_Texp_def[k:] = j2alpha_ref[-1], j2n_Texp[-1]
+        jj2alpha_ref, jj2n_Texp = make_jj2b(
+            a1, j2alpha_ref_def, j2n_Texp_def, jupper_max=ju.max()
+        )
+        alpha_ref, n_Texp = jj2alpha_ref[jl, ju], jj2n_Texp[jl, ju]
+        used.append("a1")
+
+    if (codes == "m0").any():
+        m0 = bdat[codes == "m0"]
+        # m is half-integer for half-integer J (e.g. OH, NO), where the signed
+        # tables have different values for m = -0.5 and +0.5: work with the
+        # original J and use the integer 2m as the lookup index on both sides.
+        dj = np.rint(jupper - jlower).astype(int)
+        pqr = np.isin(dj, (-1, 0, 1))  # other lines have no m
+        m_table = np.rint(2 * np.asarray(m0["jlower"], dtype=float)).astype(int)
+        # ExoMol 2024 tabulates |m|; older files (most air ones) the signed m
+        signed = (m_table < 0).any()
+        m = np.where(dj == -1, -jlower, np.where(dj == 1, jlower + 1, jlower))
+        m = np.rint(2 * m).astype(int)  # 2m
+        if not signed:
+            m = np.abs(m)
+        if not used:
+            m = np.clip(m, m_table.min() if signed else None, m_table.max())
+        m = np.where(pqr, m, m_table[0])  # any table entry: not used (found False)
+        mmin = int(min(m.min(), m_table.min()))
+        M = int(max(m.max(), m_table.max())) - mmin + 1
+        m2alpha_ref = np.full(M, np.nan)
+        m2n_Texp = np.full(M, np.nan)
+        m2alpha_ref[m_table - mmin] = np.asarray(m0["alpha_ref"], dtype=float)
+        m2n_Texp[m_table - mmin] = np.asarray(m0["n_Texp"], dtype=float)
+        idx = m - mmin
+        found = pqr & np.isfinite(m2alpha_ref[idx]) & np.isfinite(m2n_Texp[idx])
+        alpha_ref = np.where(found, m2alpha_ref[idx], alpha_ref)
+        n_Texp = np.where(found, m2n_Texp[idx], n_Texp)
+        if not used and not found.all():
+            warnings.warn(
+                AccuracyWarning(
+                    f"{(~found).sum()} lines are not covered by the m0 broadening "
+                    f"table; the default parameters (alpha = {alpha_ref_default} "
+                    f"cm^-1 and n = {n_Texp_default}) are used for them"
+                )
+            )
+        used.append("m0")
+
+    if (codes == "m1").any():
+        warnings.warn(
+            AccuracyWarning(
+                "The m1 broadening recipe (|m|, K'') is skipped: RADIS does not load "
+                "K''. " + ("Using " + ", ".join(used) + " instead." if used else "")
+            )
+        )
+    others = sorted(set(codes) - {"a0", "a1", "m0", "m1"})
+    if others:
+        warnings.warn(
+            f"The broadening file contains broadening codes {others} that are NOT "
+            "implemented yet; they are ignored."
+        )
+    if not used:
+        warnings.warn(
+            "No usable broadening recipe in the broadening file: the default "
+            f"parameters (alpha = {alpha_ref_default} cm^-1 and n = {n_Texp_default}) "
+            "are used."
+        )
+    return alpha_ref, n_Texp
+
+
+def _map_m0_parameter(values, mapping, default):
+    """Map ExoMol m0 broadening values and replace missing entries.
+
+    ``values.map(mapping).values`` may already be a fully materialized,
+    read-only buffer (e.g. a PyArrow array for the Vaex engine, or a Pandas
+    array under Copy-on-Write). We only take a copy when there are actually
+    missing entries to patch, and only if the buffer isn't already
+    writable, to avoid doubling memory usage for the (common) case where
+    every `m` value is found in the broadening file.
+    """
+    mapped = np.asarray(values.map(mapping).values, dtype=float)
+    missing = ~np.isfinite(mapped)
+    missing_count = int(missing.sum())
+    if missing_count:
+        if not mapped.flags.writeable:
+            mapped = mapped.copy()
+        mapped[missing] = default
+    return mapped, missing_count
+
+
 def make_j2b_m0(bdat, alpha_ref_default=0.07, n_Texp_default=0.5, jlower_max=None):
     """compute j2b (code m0, map from |m| to alpha_ref)
 
@@ -828,7 +1115,6 @@ def make_j2b_m0(bdat, alpha_ref_default=0.07, n_Texp_default=0.5, jlower_max=Non
 
     # Raise a minor warning if default values are used for high J values
     if Nblower > (np.max(jlower_arr) + 1):
-        import warnings
 
         from radis.misc.warning import AccuracyWarning
 
@@ -1165,13 +1451,19 @@ class MdbExomol(DatabaseManager):
     logsij0 (np array): log line strength at T=Tref
     A (np array): Einstein A coefficient
     elower (np array): the lower state energy (cm-1)
-    gpp (np array): statistical weight
+    gup (np array): statistical weight (upper-state degeneracy)
     jlower (np array): J_lower
     jupper (np array): J_upper
     n_Tref (np array): temperature exponent
     alpha_ref (np array): alpha_ref (gamma0)
     n_Tref_def: default temperature exponent in .def file, used for jlower not given in .broad
     alpha_ref_def: default alpha_ref (gamma0) in .def file, used for jlower not given in .broad
+
+    Columns stored in the cache file: ``nu_lines``, ``Sij0``, ``A``, ``elower``,
+    ``gup``, ``jlower``, ``jupper``. ``eupper = nu_lines + elower``, ``i_upper``
+    and ``i_lower`` are not kept to save disk space (see
+    :py:func:`~radis.api.exomolapi.compact_trans_cache_columns`): recompute
+    ``eupper`` on the fly if needed.
 
     References
     ----------
@@ -1523,6 +1815,18 @@ class MdbExomol(DatabaseManager):
                     )
                 os.remove(mgr.cache_file(trans_file))
 
+            if mgr.cache_file(trans_file).exists() and cache != "force":
+                # Caches written before nu_lines was always taken from the states
+                # file lack the metadata flag and may hold the .trans
+                # wavenumbers: regenerate.
+                if not cache_has_states_nu_lines(mgr, mgr.cache_file(trans_file)):
+                    self._printer.info(
+                        f"Cache {mgr.cache_file(trans_file).name} predates line positions "
+                        "from the states file. Regenerating it.",
+                        indent=2,
+                    )
+                    os.remove(mgr.cache_file(trans_file))
+
             if not mgr.cache_file(trans_file).exists():
                 if cache == "force":
                     raise ValueError(
@@ -1565,7 +1869,23 @@ class MdbExomol(DatabaseManager):
 
                 trans["Sij0"] = self.Sij0
 
-                mgr.write(mgr.cache_file(trans_file), trans)
+                # Compact the cache: drop columns that are not needed once
+                # written (i_upper/i_lower, only used during pickup_gE;
+                # eupper = nu_lines + elower) and downcast what is safe
+                # (gup -> int32; jlower/jupper -> float32 so half-integer J
+                # is kept; Sij0 stays float64: float32 would underflow weak
+                # lines).
+                trans = compact_trans_cache_columns(trans)
+
+                mgr.write(
+                    mgr.cache_file(trans_file),
+                    trans,
+                    compression=EXOMOL_CACHE_COMPRESSION,
+                )
+                if mgr.engine in ("pytables", "vaex"):
+                    mgr.add_metadata(
+                        mgr.cache_file(trans_file), NU_LINES_SOURCE_METADATA
+                    )
 
     def set_broadening_coef(
         self,
@@ -1607,131 +1927,18 @@ class MdbExomol(DatabaseManager):
             if self.verbose > 1:
                 print(f"The file `{os.path.basename(file)}` is used.")
 
-            codelv = check_code_level(bdat, output=output)
+            if output == "vaex":
+                bdat = bdat.to_pandas_df()
             if self.verbose:
-                print("Broadening code level:", codelv)
+                print("Broadening codes:", sorted(set(bdat["code"].astype(str))))
 
-            if codelv == "a0":
-                j2alpha_ref, j2n_Texp = make_j2b(
-                    bdat,
-                    alpha_ref_default=self.alpha_ref_def,
-                    n_Texp_default=self.n_Texp_def,
-                    jlower_max=df["jlower"].max(),
-                    output=output,
-                )
-                self.alpha_ref = j2alpha_ref[df["jlower"].values.astype(int)]
-                self.n_Texp = j2n_Texp[df["jlower"].values.astype(int)]
-            elif codelv == "a1":
-                j2alpha_ref, j2n_Texp = make_j2b(
-                    bdat,
-                    alpha_ref_default=self.alpha_ref_def,
-                    n_Texp_default=self.n_Texp_def,
-                    jlower_max=df["jlower"].max(),
-                    output=output,
-                )
-                jj2alpha_ref, jj2n_Texp = make_jj2b(
-                    bdat,
-                    j2alpha_ref_def=j2alpha_ref,
-                    j2n_Texp_def=j2n_Texp,
-                    jupper_max=df["jupper"].max(),
-                    output=output,
-                )
-                self.alpha_ref = (
-                    np.array(
-                        jj2alpha_ref[
-                            df["jlower"].values.astype(int),
-                            df["jupper"].values.astype(int),
-                        ]
-                    )
-                    if self.engine != "vaex"
-                    else jj2alpha_ref[
-                        df["jlower"].values.astype(int), df["jupper"].values.astype(int)
-                    ]
-                )
-                self.n_Texp = (
-                    np.array(
-                        jj2n_Texp[
-                            df["jlower"].values.astype(int),
-                            df["jupper"].values.astype(int),
-                        ]
-                    )
-                    if self.engine != "vaex"
-                    else jj2n_Texp[
-                        df["jlower"].values.astype(int), df["jupper"].values.astype(int)
-                    ]
-                )
-            elif codelv == "m0":
-
-                # label P, Q, and R the transitions
-                df["PQR"] = df["jupper"] - df["jlower"]  # P:+1, Q:0, R:-1
-
-                if output == "vaex":
-                    df["m"] = df.func.where(
-                        df["PQR"] == -1,
-                        -df["jlower"],
-                        df.func.where(
-                            df["PQR"] == 0,
-                            df["jlower"],
-                            df.func.where(df["PQR"] == 1, df["jlower"] + 1, 0),
-                        ),
-                    )
-                    # np.nan causes the error in vaex when using map,
-                    # 0 is regarded as the exeption value because m must not be zero
-                else:
-                    df["m"] = np.where(
-                        df["PQR"] == -1,
-                        -df["jlower"],
-                        np.where(
-                            df["PQR"] == 0,
-                            df["jlower"],
-                            np.where(df["PQR"] == 1, df["jlower"] + 1, np.nan),
-                        ),
-                    )
-
-                    # Check for values outside -1, 0, 1 and raise a warning
-                    invalid_pqr = df[~df["PQR"].isin([-1, 0, 1])]
-                    # Not working for Vaex
-                    if not invalid_pqr.empty:
-                        warnings.warn(
-                            f"Found {len(invalid_pqr)} values in 'PQR' outside of -1, 0, 1: {invalid_pqr['PQR'].unique()}"
-                        )
-                alpha_ref_dict = dict(zip(bdat["jlower"], bdat["alpha_ref"]))
-                self.alpha_ref = (
-                    np.array(df["m"].map(alpha_ref_dict).values)
-                    if self.engine != "vaex"
-                    else df["m"].map(alpha_ref_dict).values
-                )
-
-                n_Texp_dict = dict(zip(bdat["jlower"], bdat["n_Texp"]))
-                self.n_Texp = (
-                    np.array(df["m"].map(n_Texp_dict).values)
-                    if self.engine != "vaex"
-                    else df["m"].map(n_Texp_dict).values
-                )
-                ## for pandas but returns DataFrame
-                # bdat.set_index("jlower", inplace=True)
-                # self.alpha_ref = df["m"].map(bdat["alpha_ref"])
-                # self.n_Texp = df["m"].map(bdat["n_Texp"])
-                ## fill values outside of m range (but this gives DataFrame instead of np.array)
-                # self.alpha_ref = self.alpha_ref.fillna(self.alpha_ref_def)
-                # self.n_Texp = self.n_Texp.fillna(self.n_Texp_def)
-
-            else:
-                warnings.warn(
-                    f"The broadening file contains this broadening code: {codelv}."
-                    + " This broadening code is NOT implemented yet.\n"
-                    + "Using default parameters instead."
-                )
-                if output != "vaex":
-                    self.alpha_ref = self.alpha_ref_def * np.ones(len(df))
-                    self.n_Texp = self.n_Texp_def * np.ones(len(df))
-                else:
-                    self.alpha_ref = vaex.from_arrays(
-                        alpha_ref=[alpha_ref_def] * np.ones(len(df))
-                    )
-                    self.n_Texp = vaex.from_arrays(
-                        n_Texp=[n_Texp_def] * np.ones(len(df))
-                    )
+            self.alpha_ref, self.n_Texp = broadening_from_recipes(
+                bdat,
+                np.asarray(df["jlower"].values),
+                np.asarray(df["jupper"].values),
+                alpha_ref_default=self.alpha_ref_def,
+                n_Texp_default=self.n_Texp_def,
+            )
         else:
             if not os.path.exists(file):
                 warnings.warn(
@@ -1758,9 +1965,10 @@ class MdbExomol(DatabaseManager):
                 self.add_column(df, "selbrd", self.alpha_ref)
                 self.add_column(df, "selbrd_Tdpair", self.n_Texp)
             else:
-                raise NotImplementedError(
-                    "Please post on https://github.com/radis/radis to ask for this feature."
-                )
+                # other broadening partners (H2, He, CO2, ...): same column names
+                # as HITRAN's gamma_<diluent> / n_<diluent>
+                self.add_column(df, "gamma_" + species.lower(), self.alpha_ref)
+                self.add_column(df, "n_" + species.lower(), self.n_Texp)
 
     def QT_interp(self, T):
         """interpolated partition function
@@ -2115,7 +2323,11 @@ if __name__ == "__main__":
             # Load them: #temperature dependent criterion
             jdict = mdb.load(
                 local_files,
-                columns=[k for k in self.__slots__ if k not in ["logsij0"]],
+                columns=[
+                    k
+                    for k in self.__slots__
+                    if k not in ["logsij0", "eupper", "gupper"]
+                ],
                 lower_bound=([("nu_lines", wavenum_min)] if wavenum_min else [])
                 + ([("Sij0", mdb.crit)] if not np.isneginf(mdb.crit) else []),
                 upper_bound=([("nu_lines", wavenum_max)] if wavenum_max else []),
@@ -2125,6 +2337,11 @@ if __name__ == "__main__":
             # set attributes, accessible as e.g:  mdb.nu_lines
             for k in jdict.keys():
                 setattr(self, k, jdict[k])
+
+            # eupper and gupper are not stored in the cache:
+            # eupper = nu_lines + elower, and the degeneracy is cached as "gup"
+            self.eupper = self.nu_lines + self.elower
+            self.gupper = self.gup
 
     nus = np.linspace(1e7 / 1.630e4, 1e7 / 1.6305e4)
 
