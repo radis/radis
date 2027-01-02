@@ -76,6 +76,7 @@ for Developers:
 
 """
 
+import re
 from typing import Union
 from warnings import warn
 
@@ -104,6 +105,23 @@ from radis.phys.units import convert_universal
 from radis.phys.units_astropy import convert_and_strip_units
 from radis.spectrum.equations import calc_radiance
 from radis.spectrum.spectrum import Spectrum
+
+
+def _count_atoms(species):
+    """Count the number of atoms in a chemical formula string.
+
+    Examples
+    --------
+    ``"H2"`` -> 2, ``"OH"`` -> 2, ``"CO2"`` -> 3, ``"H2O"`` -> 3, ``"CH4"`` -> 5.
+
+    Returns 0 for ``None`` or an empty string.
+    """
+    if not species:
+        return 0
+    return sum(
+        int(n) if n else 1 for _, n in re.findall(r"([A-Z][a-z]?)(\d*)", species)
+    )
+
 
 # %% Main functions
 
@@ -189,6 +207,17 @@ class SpectrumFactory(BandFactory):
          typically scale as :math:`~truncation ^2` ). The default ``50`` was
          chosen to maintain a good accuracy, and still exhibit the sub-Lorentzian
          behavior of most lines far (few hundreds :math:`cm^{-1}`) from the line center.
+    lineshape: str or dict
+        Shape of the lines. A name such as ``"voigt_schreier2019"``, or a dictionary with some of these details:
+
+        - ``"profile"``: ``"voigt_schreier2019"`` (default) or ``"voigt_whiting1968"``.
+          Same as the ``broadening_method`` parameter below, which still works. Give only one of them.
+        - ``"truncation"``: distance (:math:`cm^{-1}`) at which lines are cut, or ``None`` not to cut them.
+          Same as the ``truncation`` parameter above, which still works. Give only one of them.
+
+        Example::
+
+            lineshape={"profile": "voigt_whiting1968", "truncation": 100}
     neighbour_lines: float (:math:`cm^{-1}`)
         The calculated spectral range is increased (by ``neighbour_lines`` cm-1
         on each side) to take into account overlaps from out-of-range lines.
@@ -257,38 +286,57 @@ class SpectrumFactory(BandFactory):
 
         Range: 0 <= zero_padding <= len(w), or zero_padding = -1
         Default: -1
-    broadening_method: ``"voigt_poly"``, ``"convolve"``, ``"fft"``
+    broadening_method: ``"voigt_schreier2019"``, ``"voigt_whiting1968"``, ``"convolve"``, ``"fft"``
         Available methods:
 
-        - ``"voigt_poly"``: polynomial approximation of a Voigt profile.
-            This is the fastest method in most cases (default).
+        - ``"voigt_schreier2019"``: accurate Voigt profile (default), see
+            :py:func:`~radis.lbl.broadening.voigt_schreier2019`.
+        - ``"voigt_whiting1968"``: approximation of a Voigt profile by Whiting (default until
+            RADIS 0.17.1). The far wings are up to 37 % too high if the Lorentzian width is much
+            smaller than the Gaussian width. See :py:func:`~radis.lbl.broadening.voigt_lineshape`.
+            It was named ``"voigt_poly"``: this name is deprecated, it still works with a warning.
         - ``"convolve"``: independent calculation of Doppler (Gaussian) and
             collisional broadening (Lorentzian), then convolution in real
             space. This is slower but is an exact definition of a Voigt and
             can be used as a reference for comparison with other methods.
         - ``"fft"``: fast Fourier transform convolution.
-            Only available with ``optimization="simple"`` or ``optimization="min-RMS"``.
+            Only available with ``optimization="LDM-linear"`` or ``optimization="LDM-min-RMS"``.
             Because LDM convolves all lines at once,
             this method is often faster than real-space convolutions on large arrays
-            (``"voigt_poly"``, ``"convolve"``).
+            (``"voigt_schreier2019"``, ``"convolve"``).
 
         This SpectrumFactory parameter can be manually adjusted a posteriori with::
 
             sf = SpectrumFactory(...)
-            sf.params.broadening_method = 'voigt_poly'
+            sf.params.broadening_method = 'fft'
 
-        By default, ``optimization="simple"`` and ``broadening_method="voigt_poly"``.
-    optimization : ``"simple"``, ``"min-RMS"``, ``None``
-        If either ``"simple"`` or ``"min-RMS"`` LDM optimization for lineshape calculation is used:
+        By default, ``optimization="ladder"`` and ``broadening_method="voigt_schreier2019"``. The ladder only works with
+        ``"voigt_schreier2019"``: if another method is chosen, ``optimization`` becomes ``"LDM-linear"``.
+    optimization : ``"ladder"``, ``"LDM-linear"``, ``"LDM-min-RMS"``, ``None``
+        How line shapes are computed and added:
 
-        - ``"min-RMS"`` : weights optimized by analytical minimization of the RMS-error (See: [Spectral-Synthesis-Algorithm]_)
-        - ``"simple"`` : weights equal to their relative position in the grid
+        - ``"ladder"`` : line centers are computed on a fine grid and line wings on coarser grids. Lines are computed
+          one by one if there are few of them, or with shared kernels if there are many. It is fast in both cases. The
+          relative error is usually below 1e-3 (it reached 4e-3 in tests with very different line widths). It requires
+          ``broadening_method="voigt_schreier2019"``. See :py:func:`~radis.lbl.ladder.sum_lines`.
+        - ``"LDM-linear"`` : lines are projected on a database of line shapes (LDM), with weights equal to their
+          relative position in the grid. See [Spectral-Synthesis-Algorithm]_
+        - ``"LDM-min-RMS"`` : same, with weights optimized by analytical minimization of the RMS-error.
+          See [Spectral-Synthesis-Algorithm]_
+        - ``None`` : no lineshape interpolation is performed and the lineshape of all lines is calculated.
 
-        If ``None``, no lineshape interpolation is performed and the lineshape of all lines is calculated.
+        Default ``"ladder"`` if ``broadening_method="voigt_schreier2019"`` (the default), and ``"LDM-linear"`` with the other
+        broadening methods. Calculations on GPU always use ``"LDM-linear"``.
 
-        Refer to [Spectral-Synthesis-Algorithm]_ for more explanation on the LDM method for lineshape interpolation.
+        .. note::
+            Results of ``"ladder"`` differ from the other methods near line centers, because it keeps the exact position
+            of lines, and the others split each line between two grid points (2 % with 7 points per full width). They
+            also differ far from lines, because lines go smoothly to zero over the last 20 % of ``truncation`` instead
+            of a sharp cut. Use a ``wstep`` smaller than half of the line width: the ladder gives the exact value at
+            each point, so narrow lines between two points would be missed.
 
-        By default, ``optimization="simple"`` and ``broadening_method="voigt_poly"``.
+        ``"LDM-linear"`` and ``"LDM-min-RMS"`` were named ``"simple"`` and ``"min-RMS"``. These names are deprecated:
+        they still work, with a warning.
     warnings: bool, or one of ``['warn', 'error', 'ignore']``, dict
         If one of ``['warn', 'error', 'ignore']``, set the default behaviour
         for all warnings. Can also be a dictionary to set specific warnings only.
@@ -440,10 +488,10 @@ class SpectrumFactory(BandFactory):
         pseudo_continuum_threshold=0,
         self_absorption=True,
         chunksize=None,
-        optimization="simple",
+        optimization=Default("ladder"),
         folding_thresh=1e-6,
         zero_padding=-1,
-        broadening_method="voigt_poly",
+        broadening_method=Default("voigt_schreier2019"),
         cutoff=0,
         parsum_mode="full summation",
         verbose=True,
@@ -458,6 +506,7 @@ class SpectrumFactory(BandFactory):
         potential_lowering=None,
         pfsource="default",
         parallel=True,
+        lineshape=None,
         **kwargs,
     ):
 
@@ -646,6 +695,9 @@ class SpectrumFactory(BandFactory):
         # Time Based variables
         self.verbose = verbose
 
+        truncation, broadening_method = _read_lineshape(
+            lineshape, truncation, broadening_method
+        )
         if truncation == 0:
             raise ValueError(
                 "Lineshape truncation must be > 0. If you want no truncation (compute lineshape on the full spectral range), use `truncation=None`. \nNote (advanced) : no truncation is not physically more accurate. Most molecules exhibit a sub-lorentzian behavior far from the line centers. A truncation at around 40-50 cm-1 is a good choice"
@@ -660,20 +712,34 @@ class SpectrumFactory(BandFactory):
         self.misc.export_lines = export_lines
         self.misc.export_populations = export_populations
 
+        self.params.broadening_method = broadening_method
+        broadening_method = self.params.broadening_method  # old names are replaced
+        if isinstance(optimization, Default):
+            # the ladder only works with this method: use the LDM with other methods
+            optimization = (
+                optimization.value
+                if broadening_method == "voigt_schreier2019"
+                else "LDM-linear"
+            )
+        elif optimization == "ladder" and broadening_method != "voigt_schreier2019":
+            raise NotImplementedError(
+                "`optimization='ladder'` requires `broadening_method='voigt_schreier2019'`"
+            )
+
         if broadening_method == "fft":
             if isinstance(truncation, Default):
                 truncation = None
             elif truncation is not None and broadening_method == "fft":
                 raise NotImplementedError(
-                    "Lines cannot be truncated with `broadening_method='fft'`. Use `broadening_method='voigt_poly'`"
+                    "Lines cannot be truncated with `broadening_method='fft'`. Use `broadening_method='voigt_schreier2019'`"
                 )
         elif (
-            broadening_method == "voigt_poly"
+            broadening_method in ("voigt_schreier2019", "voigt_whiting1968")
             and truncation is None
-            and optimization is not None
+            and optimization not in (None, "ladder")
         ):
             raise NotImplementedError(
-                "Currently `broadening_method='voigt_poly'` doesn't support computation of lineshape on the full spectral range, use `broadening_method='fft'` instead or use a truncation value > 0"
+                f"Currently `broadening_method='{broadening_method}'` doesn't support computation of lineshape on the full spectral range, use `broadening_method='fft'` instead or use a truncation value > 0"
             )
 
         if isinstance(truncation, Default):
@@ -693,7 +759,6 @@ class SpectrumFactory(BandFactory):
         # (databank should be reloaded). We store and check later to ensure it is not changed afterwards
         self._neighbour_lines = neighbour_lines
 
-        self.params.broadening_method = broadening_method
         self.params.optimization = optimization
         self.params.folding_thresh = folding_thresh
         self.misc.zero_padding = zero_padding
@@ -970,7 +1035,7 @@ class SpectrumFactory(BandFactory):
                 "spectral_points": len(self.wavenumber),
             }
         )
-        if self.params.optimization != None:
+        if self.params.optimization in ("LDM-linear", "LDM-min-RMS"):
             conditions.update(
                 {
                     "NwL": self.NwL,
@@ -1083,6 +1148,11 @@ class SpectrumFactory(BandFactory):
         .. warning::
             The `backend` parameter is deprecated. Only the Vulkan backend is supported.
 
+        Notes
+        -----
+        The GPU code always uses the LDM. If ``optimization="ladder"`` (the default), it is set to ``"LDM-linear"``,
+        also for the next calculations of this SpectrumFactory on CPU.
+
         Returns
         -------
         s : Spectrum
@@ -1111,6 +1181,10 @@ class SpectrumFactory(BandFactory):
         # --------------------------------------------------------------------
 
         # Check inputs
+        if self.params.optimization == "ladder":
+            # the GPU code always uses the LDM, with linear weights
+            self.params.optimization = "LDM-linear"
+
         if self.input.isatom:
             raise NotImplementedError(
                 "eq_spectrum_gpu hasn't been implemented for atomic spectra"
@@ -1639,7 +1713,26 @@ class SpectrumFactory(BandFactory):
             # all vibrational temperatures are equal :
             s2 = sf.non_eq_spectrum(Tvib=(2000, 2000, 2000), Trot=600, path_length=1, pressure=1)
 
+        ExoMol multi-state diatomic molecules. For an ExoMol database, the
+        rovibrational energy levels (needed to build the 3-temperature
+        Tvib/Trot/Telec populations) are read from the ExoMol ``.states``
+        file, so the databank must be fetched with ``load_energies=True`` ::
 
+            from radis import SpectrumFactory
+            sf = SpectrumFactory(
+                wavenum_min=89300,
+                wavenum_max=90900,
+                molecule="H2",
+                isotope=1,
+                wstep=0.01,
+            )
+            sf.fetch_databank("exomol", "default", load_energies=True)
+            s = sf.non_eq_spectrum(
+                Tvib=2000, Trot=1000, Telec=10000, path_length=1, pressure=1
+            )
+
+        Only multi-state *diatomic* ExoMol molecules (OH, H2, CH, ...) are
+        supported; polyatomic ExoMol datasets raise ``NotImplementedError``.
 
         .. minigallery:: radis.lbl.SpectrumFactory.non_eq_spectrum
             :add-heading:
@@ -1678,6 +1771,21 @@ class SpectrumFactory(BandFactory):
             self.input.Telec = Telec
             singleTvibmode = True  # to trigger calc_populations_noneq below
         else:
+            # 3-temperature (electronic) non-equilibrium spectra are only
+            # supported for ExoMol multi-state *diatomic* molecules (OH, H2,
+            # CH, ...). Polyatomic ExoMol datasets are not supported.
+            if (
+                Telec is not None
+                and self.params.dbformat == "exomol-radisdb"
+                and _count_atoms(self.input.species) > 2
+            ):
+                raise NotImplementedError(
+                    f"3-temperature (electronic) non-equilibrium spectra are "
+                    "only supported for ExoMol multi-state *diatomic* molecules "
+                    f"(e.g. OH, H2, CH). {self.input.species} is a polyatomic "
+                    "molecule, which is not (yet) supported. Use an equilibrium "
+                    "spectrum (eq_spectrum) or a HITRAN/HITEMP database instead."
+                )
             if isinstance(Tvib, tuple):
                 Tvib = tuple([convert_and_strip_units(T, u.K) for T in Tvib])
             elif not is_float(Tvib):
@@ -1727,13 +1835,11 @@ class SpectrumFactory(BandFactory):
         # Warn about electronic spectra accuracy for molecules
         if not self.input.isatom and Telec is not None:
             self.warn(
-                "Non-equilibrium electronic spectra for molecules is work in "
-                "progress in RADIS. Validation against Specair for OH(A-X) shows "
-                "~20%% discrepancy in integrated radiance - likely due to. "
-                "differences between the two databases. "
-                "See the 'plot_compare_OH_AX_radis_specair' example and "
-                "radis.test.validation.test_validation_vs_specair_OH_AX "
-                "for current validation status.",
+                "Non-equilibrium electronic (3-temperature) spectra are "
+                "supported for ExoMol multi-state diatomic molecules "
+                "(e.g. OH A-X, H2 B-X), validated against PyExoCross. "
+                "See radis.test.validation.exomol_noneq_diatomics "
+                "for the current validation status.",
                 "ElectronicSpectraWarning",
             )
 
@@ -1895,7 +2001,7 @@ class SpectrumFactory(BandFactory):
                 "spectral_points": len(self.wavenumber),
             }
         )
-        if self.params.optimization != None:
+        if self.params.optimization in ("LDM-linear", "LDM-min-RMS"):
             conditions.update(
                 {
                     "NwL": self.NwL,
@@ -2137,10 +2243,10 @@ class SpectrumFactory(BandFactory):
         optimization = self.params.optimization
         broadening_method = self.params.broadening_method
 
-        if optimization in ("simple", "min-RMS"):
+        if optimization in ("LDM-linear", "LDM-min-RMS"):
             NwL = self.NwL
             NwG = self.NwG
-            if broadening_method == "voigt_poly":
+            if broadening_method in ("voigt_schreier2019", "voigt_whiting1968"):
                 estimated_time = (
                     2.096e-07 * n_lines
                     + 7.185e-09
@@ -2165,8 +2271,10 @@ class SpectrumFactory(BandFactory):
                 )
             else:
                 raise NotImplementedError("broadening_method not implemented")
+        elif optimization == "ladder":
+            estimated_time = factor * (2e-7 * n_lines + 1e-7 * spectral_points)
         elif optimization is None:
-            if broadening_method == "voigt_poly":
+            if broadening_method in ("voigt_schreier2019", "voigt_whiting1968"):
                 estimated_time = 6.6487e-08 * n_lines * truncation / wstep
             elif broadening_method == "convolve":  # Not benchmarked
                 estimated_time = (
@@ -2628,6 +2736,42 @@ def _generate_wavenumber_range(wavenum_min, wavenum_max, wstep, neighbour_lines)
     assert len(wavenumber_calc) == len(wavenumber) + 2 * len(w_out_of_range_left)
 
     return wavenumber, wavenumber_calc, woutrange
+
+
+def _read_lineshape(lineshape, truncation, broadening_method):
+    """Read the ``lineshape`` parameter of :py:class:`~radis.lbl.factory.SpectrumFactory`
+
+    Returns the truncation and the broadening method: those of ``lineshape`` if they are given
+    there, else the values of the two other parameters.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    if not isinstance(lineshape, dict):
+        lineshape = {} if lineshape is None else {"profile": lineshape}
+    unknown = set(lineshape) - {"profile", "truncation"}
+    if unknown:
+        raise ValueError(
+            f"Unknown keys in `lineshape`: {unknown}. Use 'profile' or 'truncation'"
+        )
+    profiles = ("voigt_schreier2019", "voigt_whiting1968")
+    if lineshape.get("profile", profiles[0]) not in profiles:
+        raise NotImplementedError(
+            f"Line profile {lineshape['profile']!r} is not available. Use one of {profiles}"
+        )
+
+    def read(key, name, value):
+        if key not in lineshape:
+            return value
+        if not isinstance(value, Default) and value != lineshape[key]:
+            raise ValueError(
+                f"Two different values: `{name}={value!r}` and `lineshape={lineshape}`"
+            )
+        return lineshape[key]
+
+    broadening_method = read("profile", "broadening_method", broadening_method)
+    if isinstance(broadening_method, Default):
+        broadening_method = broadening_method.value
+    return read("truncation", "truncation", truncation), broadening_method
 
 
 def _generate_broadening_range(wstep, truncation):

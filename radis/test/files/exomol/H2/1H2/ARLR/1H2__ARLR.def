@@ -1,0 +1,48 @@
+EXOMOL.def                                                                      # ID
+(1H)2                                                                           # IsoFormula
+1H2                                                                             # Iso-slug
+ARLR                                                                            # Isotopologue dataset name
+20230905                                                                        # Version number with format YYYYMMDD
+InChI=1S/H2/h1H                                                                 # In-ChI of molecule
+UFHFLCQGNIYNRP-UHFFFAOYSA-N                                                     # In-ChI key of molecule
+2                                                                               # Number of atoms
+1                                                                               # Isotope number 1
+H                                                                               # Element symbol 1
+2.01565006 3.34706568e-27                                                       # Isotopologue mass (Da) and (kg)
+D_infh(EM)                                                                      # Symmetry group
+4                                                                               # Number of irreducible representations
+Sigma_g+                                                                        # Irreducible representation label 1
+1                                                                               # Nuclear spin degeneracy 1
+Sigma_u+                                                                        # Irreducible representation label 2
+1                                                                               # Nuclear spin degeneracy 2
+Sigma_g-                                                                        # Irreducible representation label 3
+1                                                                               # Nuclear spin degeneracy 3
+Sigma_g-                                                                        # Irreducible representation label 4
+3                                                                               # Nuclear spin degeneracy 4
+10000.00                                                                        # Maximum temperature of linelist
+0                                                                               # No. of pressure broadeners available
+0                                                                               # Cooling function availability (1=yes, 0=no)
+0                                                                               # Specific heat availability (1=yes, 0=no)
+0                                                                               # Photo-absorption continuum cross-sections availability (1=yes, 0=no)
+2051                                                                            # No. of states in .states file
+0                                                                               # Hyperfine resolved dataset (1=yes, 0=no)
+0                                                                               # Uncertainty availability (1=yes, 0=no)
+0                                                                               # Lifetime availability (1=yes, 0=no)
+0                                                                               # Lande g-factor availability (1=yes, 0=no)
+dcs                                                                             # Quantum case label
+0                                                                               # No. of quantum number types
+2                                                                               # No. of quanta defined
+ElecState                                                                       # Quantum label 1
+A12 %12s                                                                        # Format quantum label 1
+Electronic state                                                                # Description quantum label 1
+v                                                                               # Quantum label 2
+I3 %3d                                                                          # Format quantum label 2
+Vibrational quantum number                                                      # Description quantum label 2
+32915                                                                           # Total number of transitions
+1                                                                               # No. of transition files
+118376.590000                                                                   # Maximum wavenumber (in cm-1)
+NA                                                                              # Higher energy with complete set of transitions (in cm-1)
+10000.00                                                                        # Maximum temperature of partition function
+1.00                                                                            # Step size of temperature
+None                                                                            # Default value of Lorentzian half-width for all lines (in cm-1/bar)
+None                                                                            # Default value of temperature exponent for all lines

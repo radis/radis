@@ -12,7 +12,7 @@ non-equilibrium conditions. Compare with Specair reference data.
     Electronic spectra computation in RADIS is a work in progress.
     RADIS currently shows ~10-20% discrepancy in integrated radiance
     compared to Specair, likely due to database differences.
-    See :py:mod:`radis.test.validation.test_validation_vs_specair_OH_AX`
+    See :py:mod:`radis.test.validation.exomol_noneq_diatomics.test_validation_vs_specair_OH_AX`
     for the full validation test suite.
 
 """
@@ -79,7 +79,10 @@ sf.fetch_databank("exomol", "MoLLIST-OH", load_energies=True)
 
 s_specair_eq = _load_specair_csv(
     getValidationCase(
-        join("test_validation_vs_specair_OH_AX_data", "radiance_spectrum.csv")
+        join(
+            "exomol_noneq_diatomics/test_validation_vs_specair_OH_AX_data",
+            "radiance_spectrum.csv",
+        )
     )
 )
 
@@ -117,7 +120,7 @@ ax2.set_title(f"Self-consistency: eq vs noneq at 400 K (ratio={ratio2:.4f})")
 s_specair_c2 = _load_specair_csv(
     getValidationCase(
         join(
-            "test_validation_vs_specair_OH_AX_data",
+            "exomol_noneq_diatomics/test_validation_vs_specair_OH_AX_data",
             "radiance_spectrum_Tgas300_Trot500_Tvib2000_Telec10000.csv",
         )
     )
@@ -146,7 +149,7 @@ ax4.set_title(f"Non-eq Trot=500 Tvib=2000 Telec=10000 (ratio={ratio3:.2f})")
 s_specair_c3 = _load_specair_csv(
     getValidationCase(
         join(
-            "test_validation_vs_specair_OH_AX_data",
+            "exomol_noneq_diatomics/test_validation_vs_specair_OH_AX_data",
             "radiance_spectrum_Tgas300_Trot2000_Tvib500_Telec15000.csv",
         )
     )

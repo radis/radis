@@ -8,15 +8,56 @@ Three tests:
 - Test 3: RADIS non-eq vs Specair non-eq (integrated radiance regression)
 """
 
+import os
+import tempfile
 from os.path import join
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from radis import Spectrum, SpectrumFactory, plot_diff
+from radis import Spectrum, SpectrumFactory
 from radis.misc.printer import printm
 from radis.test.utils import getValidationCase
+from radis.test.validation.exomol_noneq_diatomics.plot_3pane import plot_3pane
+
+# Data folder for this test (relative to radis/test/validation/)
+DATA = "exomol_noneq_diatomics/test_validation_vs_specair_OH_AX_data"
+
+# Optional three-pane comparison plots (plot=True) are saved here.
+PLOT_DIR = os.path.join(tempfile.gettempdir(), "radis_noneq_validation_plots")
+OH_TITLE = r"OH A$^2\Sigma^+$ $-$ X$^2\Pi$, 1 bar, 0.1% OH in air"
+RAD_YLABEL = r"$L$ (mW cm$^{-2}$ sr$^{-1}$ cm$^{-1}$)"
+
+
+def _get_radiance(s, wunit="nm", Iunit="mW/cm2/sr/cm-1"):
+    """Get the radiance of a spectrum: `radiance` if a slit was applied,
+    else `radiance_noslit`."""
+    for var in ("radiance", "radiance_noslit"):
+        try:
+            return s.get(var, wunit=wunit, Iunit=Iunit)
+        except KeyError:
+            continue
+    raise KeyError(f"{s}: no radiance variable found")
+
+
+def _save_3pane(s_radis, s_ref, title, fname, radis_label="RADIS", ref_label="Specair"):
+    """Optional three-pane comparison plot of two radiance spectra (nm grid)."""
+    w1, I1 = _get_radiance(s_radis)
+    w2, I2 = _get_radiance(s_ref)
+    path = plot_3pane(
+        w1,
+        I1,
+        w2,
+        I2,
+        f"{OH_TITLE}, {title}",
+        RAD_YLABEL,
+        os.path.join(PLOT_DIR, fname),
+        radis_label=radis_label,
+        ref_label=ref_label,
+    )
+    print(f"3-pane plot saved: {path}")
+    return path
 
 
 def _integrate_radiance(s, wunit="nm", Iunit="mW/cm2/sr/cm-1"):
@@ -80,18 +121,11 @@ def test_OH_AX_eq_vs_specair(verbose=True, plot=False):
     Regression test against known RADIS/Specair integrated radiance ratio.
     """
     s_specair = _load_Specair_csv(
-        getValidationCase(
-            join(
-                "test_validation_vs_specair_OH_AX_data",
-                "radiance_spectrum.csv",
-            )
-        )
+        getValidationCase(join(DATA, "radiance_spectrum.csv"))
     )
 
     sf = _setup_OH_factory()
-    s_radis = sf.non_eq_spectrum(
-        Ttrans=400, Trot=400, Tvib=400, Telec=10000, name="RADIS"
-    )
+    s_radis = sf.non_eq_spectrum(Trot=400, Tvib=400, Telec=10000, name="RADIS")
     s_radis.apply_slit(0.1)
 
     ratio = _integrate_radiance(s_radis) / _integrate_radiance(s_specair)
@@ -102,13 +136,8 @@ def test_OH_AX_eq_vs_specair(verbose=True, plot=False):
         )
 
     if plot:
-        plot_diff(
-            s_radis,
-            s_specair,
-            "radiance",
-            wunit="nm",
-            Iunit="mW/cm2/sr/cm-1",
-            method="diff",
+        _save_3pane(
+            s_radis, s_specair, "equilibrium (400 K)", "oh_ax_eq_vs_specair_3pane.png"
         )
 
     assert np.isclose(
@@ -120,13 +149,13 @@ def test_OH_AX_eq_vs_specair(verbose=True, plot=False):
 def test_OH_AX_eq_vs_noneq_self_consistency(verbose=True, plot=False):
     """Test 2: RADIS eq_spectrum vs non_eq_spectrum at same temperature.
 
-    At thermal equilibrium (Tvib=Trot=Ttrans=400K, no Telec), both code
-    paths should produce identical spectra within numerical error.
+    At thermal equilibrium (Tvib=Trot=400K, no Telec), both code paths
+    should produce identical spectra within numerical error.
     """
     sf = _setup_OH_factory()
 
     s_eq = sf.eq_spectrum(Tgas=400, name="RADIS-eq")
-    s_noneq = sf.non_eq_spectrum(Tvib=400, Trot=400, Ttrans=400, name="RADIS-noneq")
+    s_noneq = sf.non_eq_spectrum(Tvib=400, Trot=400, name="RADIS-noneq")
 
     I_eq = s_eq.get_integral("radiance_noslit")
     I_noneq = s_noneq.get_integral("radiance_noslit")
@@ -138,7 +167,14 @@ def test_OH_AX_eq_vs_noneq_self_consistency(verbose=True, plot=False):
         )
 
     if plot:
-        plot_diff(s_eq, s_noneq, "radiance_noslit")
+        _save_3pane(
+            s_eq,
+            s_noneq,
+            "self-consistency, eq vs non-eq (400 K)",
+            "oh_ax_eq_vs_noneq_3pane.png",
+            radis_label="RADIS eq",
+            ref_label="RADIS non-eq",
+        )
 
     assert np.isclose(
         ratio, 1.0, rtol=3e-3
@@ -161,10 +197,7 @@ def test_OH_AX_noneq_vs_specair(verbose=True, plot=False):
     # Case 2
     s_Specair_c2 = _load_Specair_csv(
         getValidationCase(
-            join(
-                "test_validation_vs_specair_OH_AX_data",
-                "radiance_spectrum_Tgas300_Trot500_Tvib2000_Telec10000.csv",
-            )
+            join(DATA, "radiance_spectrum_Tgas300_Trot500_Tvib2000_Telec10000.csv")
         )
     )
     s_radis_c2 = sf.non_eq_spectrum(
@@ -177,10 +210,7 @@ def test_OH_AX_noneq_vs_specair(verbose=True, plot=False):
     # Case 3
     s_Specair_c3 = _load_Specair_csv(
         getValidationCase(
-            join(
-                "test_validation_vs_specair_OH_AX_data",
-                "radiance_spectrum_Tgas300_Trot2000_Tvib500_Telec15000.csv",
-            )
+            join(DATA, "radiance_spectrum_Tgas300_Trot2000_Tvib500_Telec15000.csv")
         )
     )
     s_radis_c3 = sf.non_eq_spectrum(
@@ -199,21 +229,17 @@ def test_OH_AX_noneq_vs_specair(verbose=True, plot=False):
         )
 
     if plot:
-        plot_diff(
+        _save_3pane(
             s_radis_c2,
             s_Specair_c2,
-            "radiance",
-            wunit="nm",
-            Iunit="mW/cm2/sr/cm-1",
-            method="diff",
+            "non-eq Case 2 (Tgas=300, Trot=500, Tvib=2000, Telec=10000)",
+            "oh_ax_noneq_case2_vs_specair_3pane.png",
         )
-        plot_diff(
+        _save_3pane(
             s_radis_c3,
             s_Specair_c3,
-            "radiance",
-            wunit="nm",
-            Iunit="mW/cm2/sr/cm-1",
-            method="diff",
+            "non-eq Case 3 (Tgas=300, Trot=2000, Tvib=500, Telec=15000)",
+            "oh_ax_noneq_case3_vs_specair_3pane.png",
         )
 
     assert np.isclose(

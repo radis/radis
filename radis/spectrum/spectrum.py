@@ -4041,7 +4041,7 @@ class Spectrum(object):
                    NwG                  3
                    NwL                  5
                    Tref                 296 K
-                   broadening_method    voigt_poly
+                   broadening_method    voigt_schreier2019
                    cutoff               1e-27 cm-1/(#.cm-2)
                    dbformat             hitran
                    dbpath               C:\Users\erwan\.radisdb\hitran\CO.hdf5
@@ -4051,7 +4051,7 @@ class Spectrum(object):
                    include_neighbouring_lines  True
                    memory_mapping_engine  auto
                    neighbour_lines      0 cm-1
-                   optimization         simple
+                   optimization         LDM-linear
                    parsum_mode          full summation
                    profiler             {'spectrum_calculation': {'check_line_databank': ...
                    pseudo_continuum_threshold  0

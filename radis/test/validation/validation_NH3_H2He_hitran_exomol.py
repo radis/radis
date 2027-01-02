@@ -16,7 +16,7 @@ line lists with different broadening parameters, so they should agree only rough
 Settings shared by all engines: Voigt profile, line-wing cut-off 25 cm-1 (Gharib-Nezhad
 et al. 2024, RASTI 3, 44, recommended value for P <= 200 bar), no pressure shift (ExoMol
 has none; HAPI is run with LineShift=False and the RADIS HITRAN shifts are set to 0),
-same wavenumber grid. RADIS uses its default LDM optimization ('simple'; pass
+same wavenumber grid. RADIS uses its default LDM optimization ('LDM-linear'; pass
 ``--optimization none`` for line by line, which took > 1 h and ~25 GB of memory per condition for CoYuTe on a laptop).
 Cross sections are per 14NH3 molecule (the HITRAN abundance is
 divided out of the HITRAN results and RADIS's ExoMol abundance scaling is removed).
@@ -109,7 +109,7 @@ def hapi_xsec(nu, T, P, data_dir):
 
 
 # %% RADIS
-def radis_xsec(nu, T, P, databank, data_dir, cutoff, optimization="simple"):
+def radis_xsec(nu, T, P, databank, data_dir, cutoff, optimization="LDM-linear"):
     import radis
     from radis import SpectrumFactory
 
@@ -326,8 +326,8 @@ def main():
     p.add_argument("--threads", type=int, default=os.cpu_count())
     p.add_argument(
         "--optimization",
-        default="simple",
-        help="RADIS optimization: 'simple' (LDM, default), 'min-RMS' or 'none' (line by line)",
+        default="LDM-linear",
+        help="RADIS optimization: 'LDM-linear' (default), 'LDM-min-RMS' or 'none' (line by line)",
     )
     p.add_argument("--out", default="validation_NH3_H2He_hitran_exomol.png")
     args = p.parse_args()
