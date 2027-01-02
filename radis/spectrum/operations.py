@@ -961,8 +961,8 @@ def concat_spectra(s1, s2, var=None):
     wunit1 = s1.get_waveunit()
 
     # Get the value, on the same wunit)
-    w1, I1 = s1.get(var=var, copy=False)  # @dev: faster to just get the stored value.
-    # it's copied in hstack() below anyway).
+    w1, I1 = s1.get(var=var, Iunit=Iunit1, wunit=wunit1, copy=False)
+    # @dev: no copy needed, it's copied in hstack() below anyway.
     w2, I2 = s2.get(var=var, Iunit=Iunit1, wunit=wunit1)
 
     if not (w1.max() < w2.min() or w2.max() > w1.min()):
