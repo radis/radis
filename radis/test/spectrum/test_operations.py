@@ -5,6 +5,8 @@ Created on Sun Aug  5 14:26:44 2018
 @author: erwan
 """
 
+import operator
+
 import astropy.units as u
 import numpy as np
 import pytest
@@ -13,6 +15,7 @@ from scipy.integrate import trapezoid
 from radis.los import MergeSlabs, SerialSlabs
 from radis.spectrum.compare import get_diff, plot_diff
 from radis.spectrum.operations import add_constant, crop, multiply, offset, sub_baseline
+from radis.spectrum.spectrum import Spectrum
 from radis.test.utils import getTestFile
 from radis.tools.database import load_spec
 
@@ -369,6 +372,76 @@ def test_dimensioned_operations(*args, **kwargs):
         "mW / (cm2 nm sr)",
     ]  # output in python 3.8
     # check units have been simplified
+
+
+def _make_spectrum():
+    return Spectrum.from_array(
+        np.array([2000.0, 2001.0, 2002.0]),
+        np.array([1.0, 2.0, 4.0]),
+        "radiance_noslit",
+        wunit="cm-1",
+        Iunit="mW/cm2/sr/cm-1",
+    )
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    "number",
+    [
+        np.float16(3),
+        np.float32(0.1),
+        np.float64(3),
+        np.longdouble(3),
+        np.int8(3),
+        np.int64(3),
+        np.uint8(3),  # -np.uint8(3) is 253
+    ],
+    ids=lambda x: type(x).__name__,
+)
+def test_operations_numpy_numbers(number, *args, **kwargs):
+    """NumPy numbers must give the same result as Python numbers"""
+
+    I0 = np.array([1.0, 2.0, 4.0])
+    x = number.item() if isinstance(number, np.integer) else float(number)
+
+    def check(s, expected):
+        I = s.get("radiance_noslit", wunit="cm-1", Iunit="mW/cm2/sr/cm-1")[1]
+        assert np.allclose(I, expected, rtol=1e-14, atol=0)
+
+    s = _make_spectrum()
+    check(s * number, I0 * x)
+    check(number * s, I0 * x)
+    check(s / number, I0 / x)
+    check(s + number, I0 + x)
+    check(number + s, I0 + x)
+    check(s - number, I0 - x)
+    check(s, I0)  # not modified
+
+    # In-place
+    for operation, expected in [
+        (operator.imul, I0 * x),
+        (operator.itruediv, I0 / x),
+        (operator.iadd, I0 + x),
+        (operator.isub, I0 - x),
+    ]:
+        s = _make_spectrum()
+        assert operation(s, number) is s
+        check(s, expected)
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    "operation",
+    [operator.mul, operator.imul, operator.truediv, operator.itruediv],
+)
+@pytest.mark.parametrize(
+    "other", [np.ones(3), 2j, "2"], ids=["array", "complex", "str"]
+)
+def test_operations_not_implemented(operation, other, *args, **kwargs):
+    """Unsupported types must raise the intended error message"""
+
+    with pytest.raises(NotImplementedError, match="not implemented for a Spectrum and"):
+        operation(_make_spectrum(), other)
 
 
 @pytest.mark.fast
