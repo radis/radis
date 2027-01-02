@@ -130,6 +130,42 @@ def test_crop_zero_boundary():
 
 
 @pytest.mark.fast
+@pytest.mark.parametrize(
+    "stored_unit, crop_unit, scale",
+    [
+        ("cm-1", "nm", 1),
+        ("cm-1", "nm_vac", 1),
+        ("cm-1", "um", 0.001),
+        ("nm", "cm-1", 1),
+        ("nm_vac", "cm-1", 1),
+    ],
+)
+@pytest.mark.parametrize(
+    "bound, limit, expected, transmission",
+    [
+        ("wmin", 3200, [3000, 3100], [0.1, 0.2]),
+        ("wmax", 3100, [3300], [0.4]),
+    ],
+)
+def test_crop_one_sided_reciprocal_units(
+    stored_unit, crop_unit, scale, bound, limit, expected, transmission
+):
+    from radis.spectrum.spectrum import Spectrum
+
+    s = Spectrum.from_array(
+        np.array([3000, 3100, 3200, 3300], dtype=float),
+        np.array([0.1, 0.2, 0.3, 0.4]),
+        "transmittance_noslit",
+        wunit=stored_unit,
+        Iunit="",
+    )
+    cropped = s.crop(wunit=crop_unit, inplace=False, **{bound: limit * scale})
+    w, values = cropped.get("transmittance_noslit")
+    np.testing.assert_array_equal(w, expected)
+    np.testing.assert_array_equal(values, transmission)
+
+
+@pytest.mark.fast
 def test_cut_recombine(verbose=True, *args, **kwargs):
     """
     Use :func:`~radis.spectrum.operations.crop` and :func:`~radis.los.slabs.MergeSlabs`
