@@ -554,6 +554,8 @@ Additional strategies (deactivated by default):
   (see arguments of :py:meth:`~radis.lbl.factory.SpectrumFactory.eq_spectrum`)
 
 
+.. _label_lbl_lineshape_optimizations:
+
 Lineshape optimizations
 -----------------------
 
@@ -575,7 +577,14 @@ to calculate the lineshapes efficiently.
   database becomes the performance bottleneck.
   Parameters: :py:attr:`~radis.lbl.loader.Parameters.ldm_res_L`,
   :py:attr:`~radis.lbl.loader.Parameters.ldm_res_G`.
-  (this is the default strategy implemented in RADIS). Learn more in [Spectral-Synthesis-Algorithm]_
+  Use ``optimization="LDM-linear"`` or ``optimization="LDM-min-RMS"`` (before: ``"simple"`` and ``"min-RMS"``).
+  Learn more in [Spectral-Synthesis-Algorithm]_
+
+- *ladder* : line centers are calculated on a fine grid, and line wings on coarser and coarser grids.
+  Lines are calculated one by one if there are few of them, or with shared kernels if there are many.
+  This is the default strategy implemented in RADIS (``optimization="ladder"``). It only works with
+  ``broadening_method="voigt_schreier2019"``: RADIS uses the LDM with other broadening methods, and on GPU.
+  Learn more in :py:mod:`radis.lbl.ladder`.
 
 - *broadening width* : lineshapes are calculated on a reduced spectral range because the
   Voigt computation times scale linearly with that parameter.
@@ -596,8 +605,8 @@ to calculate the lineshapes efficiently.
   of :py:func:`~radis.lbl.broadening.voigt_schreier2019`.
 
 - *Multiple spectral grids* : many LBL codes use different spectral grids to
-  calculate the lineshape wings with a lower resolution. This strategy is not
-  implemented in RADIS.
+  calculate the lineshape wings with a lower resolution. This is what the *ladder*
+  does.
 
 Recommandations for speeding up spectra computations
 -----------------------------------------------------

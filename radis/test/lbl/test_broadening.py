@@ -143,6 +143,22 @@ def test_voigt_schreier2019(*args, **kwargs):
 
 
 @pytest.mark.fast
+def test_whiting1968(*args, **kwargs):
+    """Compare whiting1968 with the same formula written with NumPy
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis.lbl.broadening import whiting1968
+
+    x = np.linspace(0, 20, 500)  # distance to the line center / Voigt width
+    for r in (0, 0.05, 0.5, 1):  # Lorentz / Voigt width
+        ref = (1 - r) * np.exp(-2.772 * x**2) + r / (1 + 4 * x**2)
+        ref += 0.016 * (1 - r) * r * (np.exp(-0.4 * x**2.25) - 10 / (10 + x**2.25))
+        result = whiting1968(-0.1 * x, 0.1 * r, 0.1)
+        assert np.allclose(result, ref, rtol=5e-5, atol=1e-17)
+
+
+@pytest.mark.fast
 def test_old_broadening_method_name(tmp_path, *args, **kwargs):
     """The old name "voigt_poly" is replaced, in a new calculation and in a saved file
 
@@ -167,7 +183,7 @@ def test_old_broadening_method_name(tmp_path, *args, **kwargs):
 
 
 @pytest.mark.fast
-@pytest.mark.parametrize("optimization", [None, "simple"])
+@pytest.mark.parametrize("optimization", [None, "LDM-linear", "ladder"])
 def test_voigt_low_pressure(optimization, *args, **kwargs):
     """Hot gas at low pressure: compare with a sum of SciPy Voigt profiles, between lines
 
@@ -190,7 +206,12 @@ def test_voigt_low_pressure(optimization, *args, **kwargs):
             truncation=30,
             cutoff=0,
             isotope="1",
-            optimization=optimization,
+            # the ladder does not work with Whiting
+            optimization=(
+                "LDM-linear"
+                if (optimization, method) == ("ladder", "voigt_whiting1968")
+                else optimization
+            ),
             verbose=False,
             warnings="ignore",
             **({} if method == "voigt_schreier2019" else {"broadening_method": method}),
@@ -433,7 +454,7 @@ def test_broadening_LDM(verbose=True, plot=False, *args, **kwargs):
     s_ref.name = f"Reference ({s_ref.conditions['calculation_time']:.2f}s)"
 
     # LDM:
-    sf.params["optimization"] = "simple"
+    sf.params["optimization"] = "LDM-linear"
     sf.params.broadening_method = "convolve"
     s_ldm = sf.eq_spectrum(Tgas=T)
     s_ldm.name = f"LDM ({s_ldm.conditions['calculation_time']:.2f}s)"
@@ -496,7 +517,7 @@ def test_broadening_LDM_FT(verbose=True, plot=False, *args, **kwargs):
         neighbour_lines=neighbour_lines,
         isotope="1",
         verbose=verbose,
-        optimization="simple",
+        optimization="LDM-linear",
         warnings={
             "MissingSelfBroadeningWarning": "ignore",
             "NegativeEnergiesWarning": "ignore",
@@ -578,7 +599,7 @@ def test_broadening_LDM_noneq(verbose=True, plot=False, *args, **kwargs):
     sf.load_databank("HITRAN-CO2-TEST", load_columns="noneq")
 
     # LDM:
-    sf.params["optimization"] = "simple"
+    sf.params["optimization"] = "LDM-linear"
     s_ldm_eq = sf.eq_spectrum(Tgas=3000)
     s_ldm_eq.name = f"LDM eq ({s_ldm_eq.conditions['calculation_time']:.2f}s)"
 
@@ -666,11 +687,11 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
         )
     assert "Lines cannot be truncated with `broadening_method='fft'`" in str(err.value)
 
-    # %% same with optimization=simple (DIT)
+    # %% same with optimization=LDM-linear (DIT)
     with pytest.raises(NotImplementedError) as err:
         calc_spectrum(
             **conditions,
-            optimization="simple",
+            optimization="LDM-linear",
             broadening_method="fft",  # = "fft"
             truncation=10,  # truncation != 0
         )
@@ -690,12 +711,12 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
         in str(err.value)
     )
 
-    # %% same with optimization=simple (DIT)
+    # %% same with optimization=LDM-linear (DIT)
     with pytest.raises(ValueError) as err:
 
         calc_spectrum(
             **conditions,
-            optimization="simple",
+            optimization="LDM-linear",
             truncation=-1,  # truncation < 0
         )
     assert (
@@ -709,7 +730,7 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
 
         calc_spectrum(
             **conditions,
-            optimization="simple",
+            optimization="LDM-linear",
             broadening_method="voigt_whiting1968",
             truncation=None,  # truncation is None
         )
@@ -728,7 +749,7 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
             truncation=None,  # truncation is None
         )
     assert (
-        "FFT not implemented with `optimization=None`. Try using LDM method with `optimization='simple'`"
+        "FFT not implemented with `optimization=None`. Try using LDM method with `optimization='LDM-linear'`"
         in str(err.value)
     )
 
@@ -746,7 +767,7 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
     # %% Truncation, no neighbour lines : should be ~ same result that without DIT Optimization
     s_dit_voigt_trunc10 = calc_spectrum(
         **conditions,
-        optimization="simple",
+        optimization="LDM-linear",
         broadening_method="voigt_whiting1968",  # = "fft"
         truncation=10,  # truncation != 0
         neighbour_lines=0,
@@ -1055,7 +1076,7 @@ def test_broadening_chunksize_eq(verbose=True, plot=False, *args, **kwargs):
     Tgas = 2000
 
     # Testing chunksizes with different optimization strategies
-    for optimization in [None, "simple"]:
+    for optimization in [None, "LDM-linear"]:
         sf.params["optimization"] = optimization  # Setting optimization
         sf.misc["chunksize"] = None
         s_no_chunk = sf.eq_spectrum(Tgas=Tgas)

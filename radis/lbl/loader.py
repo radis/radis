@@ -459,7 +459,10 @@ def _gaussian_step(res_G):
     return log_pG
 
 
-OLD_NAMES = {"broadening_method": {"voigt_poly": "voigt_whiting1968"}}
+OLD_NAMES = {
+    "broadening_method": {"voigt_poly": "voigt_whiting1968"},
+    "optimization": {"simple": "LDM-linear", "min-RMS": "LDM-min-RMS"},
+}
 """dict: for some parameters, deprecated names of their values, and the new names"""
 
 
@@ -514,7 +517,8 @@ class Parameters(ConditionDict):
     ]
 
     def __setitem__(self, key, value):
-        """Set a parameter. Old names, in OLD_NAMES, are replaced
+        """Set a parameter. Old names, in OLD_NAMES, are replaced. The ladder is replaced by
+        the LDM if it does not work with ``broadening_method``
 
         Written by AI [Claude Opus 5.6]
         """
@@ -529,6 +533,16 @@ class Parameters(ConditionDict):
             )
             value = new_name
         super().__setitem__(key, value)
+        if (
+            self.get("optimization") == "ladder"
+            and self["broadening_method"] != "voigt_schreier2019"
+        ):
+            warnings.warn(
+                "`optimization='ladder'` only works with `broadening_method='voigt_schreier2019'`. "
+                + "Using `optimization='LDM-linear'` instead.",
+                stacklevel=3,
+            )
+            super().__setitem__("optimization", "LDM-linear")
 
     def __init__(self):
         super(Parameters, self).__init__()
@@ -538,7 +552,9 @@ class Parameters(ConditionDict):
         self.neighbour_lines = None  #: float: extra range (cm-1) on each side of the spectrum to account for neighbouring lines. Overwritten by SpectrumFactory
         self.cutoff = None  #: float: linestrength cutoff (molecule/cm)
         self.broadening_method = ""  #: str:``"voigt_schreier2019"``, ``"voigt_whiting1968"``, ``"convolve"``, ``"fft"``
-        self.optimization = None  #: str: ``"simple"``, ``"min-RMS"``, ``None``
+        self.optimization = (
+            None  #: str: ``"ladder"``, ``"LDM-linear"``, ``"LDM-min-RMS"``, ``None``
+        )
         self.db_use_cached = (
             None  #: bool: use (and generate) cache files for Line Database
         )

@@ -35,8 +35,7 @@ PRIVATE METHODS - BROADENING
 (all computational-heavy functions: calculates all lines broadening,
 convolve them, apply them on all calculated range)
 
-- :py:func:`radis.lbl.broadening.whiting`
-- :py:func:`radis.lbl.broadening._whiting_jit` : precompiled version
+- :py:func:`radis.lbl.broadening.whiting1968`
 - :py:meth:`radis.lbl.broadening.BroadenFactory._calc_broadening_HWHM`
 - :py:meth:`radis.lbl.broadening.BroadenFactory._voigt_broadening`
 - :py:meth:`radis.lbl.broadening.BroadenFactory._calc_lineshape`
@@ -64,7 +63,7 @@ Formula in docstrings generated with :py:func:`~pytexit.pytexit.py2tex` ::
 from warnings import warn
 
 import numpy as np
-from numba import float64, jit, vectorize
+from numba import float64, jit, njit, vectorize
 from numpy import arange, exp
 from numpy import log as ln
 from numpy import pi, sin, sqrt, zeros, zeros_like
@@ -782,8 +781,7 @@ def voigt_lineshape(w_centered, hwhm_lorentz, hwhm_voigt, jit=True):
     Other Parameters
     ----------------
     jit: boolean
-        if ``True``, use just in time compiler. Usually faster when > 10k lines.
-        Default ``True``.
+        not used anymore: the calculation is always compiled.
 
     Returns
     -------
@@ -810,10 +808,7 @@ def voigt_lineshape(w_centered, hwhm_lorentz, hwhm_voigt, jit=True):
     wl = 2 * hwhm_lorentz  # HWHM > FWHM
     wv = 2 * hwhm_voigt  # HWHM > FWHM
 
-    if jit:
-        lineshape = _whiting_jit(w_centered, wl, wv)
-    else:
-        lineshape = whiting1968(w_centered, wl, wv)
+    lineshape = whiting1968(w_centered, wl, wv)
 
     # Normalization
     #    integral = wv*(1.065+0.447*(wl/wv)+0.058*(wl/wv)**2)
@@ -990,15 +985,84 @@ def voigt_lineshape_schreier2019(w_centered, hwhm_lorentz, hwhm_gauss):
 # Pseudo-voigts approximations:
 
 
+# Whiting formula, written only once. The functions below are included in the compiled code that
+# calls them. They keep the precision of their inputs: 32 bits in the ladder, else 64 bits.
+# After a change here, delete the Numba cache: it does not see changes made in another file.
+F = np.float32
+_inline = njit(inline="always", fastmath=True, error_model="numpy")
+
+
+@_inline
+def _exp(x):
+    """Fast exp(x) for x < 0, with a relative error of about 1e-5
+
+    exp(x) = exp(x / 256)**256. The first factor is computed with its Taylor series. Below
+    x = -40 the result is exp(-40), about 4e-18: small enough to be zero here. This is only
+    sums and products, so the processor computes several values at once.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    y = max(x, F(-40)) * F(1 / 256)
+    # 1 + y + y**2 / 2! + y**3 / 3! + y**4 / 4! + y**5 / 5!
+    e = F(1) + y * (
+        F(1) + y * (F(1 / 2) + y * (F(1 / 6) + y * (F(1 / 24) + y * F(1 / 120))))
+    )
+    # power 256: square 8 times. Without a loop, else the code is not as fast
+    e *= e
+    e *= e
+    e *= e
+    e *= e  # noqa
+    e *= e
+    e *= e
+    e *= e
+    e *= e  # noqa
+    return e
+
+
+@_inline
+def _whiting_wing(x, ratio_L, correction):
+    """[Whiting-1968]_ formula without its two exponentials, see _whiting
+
+    Enough at more than 4 widths from the line center: the exponentials are below 1e-7 there.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    x2 = x * x
+    x225 = x2 * sqrt(sqrt(x))  # x**2.25
+    a, b = F(1) + F(4) * x2, F(10) + x225
+    return (ratio_L * b - correction * F(10) * a) / (a * b)  # only one division
+
+
+@_inline
+def _whiting(x, ratio_L, correction, ratio_G):
+    """[Whiting-1968]_ formula for one point, see :py:func:`~radis.lbl.broadening.whiting1968`
+
+    x: distance to the line center / Voigt full width
+    ratio_L: Lorentz full width / Voigt full width
+    ratio_G, correction: 1 - ratio_L and 0.016 * (1 - ratio_L) * ratio_L, computed once
+    for each line by the ladder
+
+    Written by AI [Claude Opus 5.6]
+    """
+    x2 = x * x
+    x225 = x2 * sqrt(sqrt(x))  # x**2.25
+    return (
+        _whiting_wing(x, ratio_L, correction)
+        + ratio_G * _exp(F(-2.772) * x2)
+        + correction * _exp(F(-0.4) * x225)
+    )
+
+
+@vectorize([float64(float64, float64, float64)], cache=True)
 def whiting1968(w_centered, wl, wv):
     r"""A pseudo-voigt analytical approximation.
 
     .. math::
-        \Phi(w)=\left(1-\frac{w_l}{w_v}\right) \operatorname{exp}\left(-2.772{\left(\frac{w}{w_v}\right)}^{2.25}\right)+\frac{1\frac{w_l}{w_v}}{1+4{\left(\frac{w}{w_v}\right)}^{2.25}}+0.016\left(1-\frac{w_l}{w_v}\right) \frac{w_l}{w_v} \left(\operatorname{exp}\left(-0.4w_{wv,225}\right)-\frac{10}{10+{\left(\frac{w}{w_v}\right)}^{2.25}}\right)
+        \Phi(w)=\left(1-\frac{w_l}{w_v}\right) \operatorname{exp}\left(-2.772{\left(\frac{w}{w_v}\right)}^2\right)+\frac{\frac{w_l}{w_v}}{1+4{\left(\frac{w}{w_v}\right)}^2}+0.016\left(1-\frac{w_l}{w_v}\right) \frac{w_l}{w_v} \left(\operatorname{exp}\left(-0.4{\left(\frac{w}{w_v}\right)}^{2.25}\right)-\frac{10}{10+{\left(\frac{w}{w_v}\right)}^{2.25}}\right)
 
     Parameters
     ----------
-    w_centered: 2D array
+    w_centered: array
         broadening spectral range for all lines
     wl: array
         Lorentzian FWHM
@@ -1013,83 +1077,17 @@ def whiting1968(w_centered, wl, wv):
 
     Notes
     -----
-    Performances:
-
-    using @jit yield a performance increase from 8.9s down to 5.1s
-    on a 50k lines, 250k wavegrid case (performances.py)
+    Compiled with Numba, and also used by ``optimization="ladder"``. Exponentials are calculated
+    with a relative error below 1e-5.
 
     See Also
     --------
     :py:func:`~radis.lbl.broadening.olivero_1977`
 
     """
-    # Calculate some temporary arrays
-    # ... fasten up the calculation by 25% (ex: test on 20 cm-1, ~6000 lines:
-    # ... 20.5.s > 16.5s) on the total eq_spectrum calculation
-    # ... w_wv is typically a (10.001, 1997) array
-    w_wv = w_centered / wv  # w_centered can be ~500 Mb
-    w_wv_2 = w_wv**2
-    wl_wv = wl / wv
-    w_wv_225 = np.abs(w_wv) ** 2.25
-
-    # Calculate!  (>>> this is the performance bottleneck <<< : ~ 2/3 of the time spent
-    #              on lineshape equation below + temp array calculation above
-    #              In particular exp(...) and ()**2.25 are very expensive <<< )
-    # ... Voigt 1st order approximation
-    lineshape = (
-        (1 - wl_wv) * exp(-2.772 * w_wv_2)
-        + wl_wv * 1 / (1 + 4 * w_wv_2)
-        # ... 2nd order correction
-        + 0.016 * (1 - wl_wv) * wl_wv * (exp(-0.4 * w_wv_225) - 10 / (10 + w_wv_225))
-    )
-    return lineshape
-
-
-@jit(
-    float64[:, :](float64[:, :], float64[:, :], float64[:, :]),
-    nopython=True,
-    cache=True,
-)
-def _whiting_jit(w_centered, wl, wv):
-    """
-    Parameters
-    ----------
-    wl: array
-        Lorentzian FWHM
-    wv: array
-        Voigt FWHM
-    w_centered: 2D array
-        broadening spectral range for all lines
-
-    Notes
-    -----
-    Performances:
-
-    using @jit yield a performance increase from 8.9s down to 5.1s
-    on a 50k lines, 250k wavegrid case (performances.py)
-    """
-    # Calculate some temporary arrays
-    # ... fasten up the calculation by 25% (ex: test on 20 cm-1, ~6000 lines:
-    # ... 20.5.s > 16.5s) on the total eq_spectrum calculation
-    # ... w_wv is typically a (10.001, 1997) array
-
-    w_wv = w_centered / wv  # w_centered can be ~500 Mb
-    w_wv_2 = w_wv**2
-    wl_wv = wl / wv
-    w_wv_225 = np.abs(w_wv) ** 2.25
-
-    # Calculate!  (>>> this is the performance bottleneck <<< : ~ 2/3 of the time spent
-    #              on lineshape equation below + temp array calculation above
-    #              In particular exp(...) and ()**2.25 are very expensive <<< )
-    # ... Voigt 1st order approximation
-
-    lineshape = (
-        (1 - wl_wv) * exp(-2.772 * w_wv_2)
-        + wl_wv * 1 / (1 + 4 * w_wv_2)
-        # ... 2nd order correction
-        + 0.016 * (1 - wl_wv) * wl_wv * (exp(-0.4 * w_wv_225) - 10 / (10 + w_wv_225))
-    )
-    return lineshape
+    ratio_L = wl / wv
+    ratio_G = 1 - ratio_L
+    return _whiting(abs(w_centered / wv), ratio_L, 0.016 * ratio_G * ratio_L, ratio_G)
 
 
 # %% Tools
@@ -1922,7 +1920,7 @@ class BroadenFactory(BaseFactory):
             # ... broadening functions.
         elif broadening_method == "fft":
             raise NotImplementedError(
-                "FFT not implemented with `optimization=None`. Try using LDM method with `optimization='simple'`"
+                "FFT not implemented with `optimization=None`. Try using LDM method with `optimization='LDM-linear'`"
             )
         else:
             raise ValueError(
@@ -2346,7 +2344,7 @@ class BroadenFactory(BaseFactory):
         wG_dat: array    (size N)
             FWHM of all lines. Used to lookup the LDM
         optimization :
-            if ``"min-RMS"`` weights optimized by analytical minimization of the RMS-error.
+            if ``"LDM-min-RMS"`` weights optimized by analytical minimization of the RMS-error.
             Otherwise, weights equal to their relative position in the grid.
 
         Returns
@@ -2417,7 +2415,7 @@ class BroadenFactory(BaseFactory):
             li0, li1, tGi = self._get_indices(np.log(wG_dat), np.log(wG))
             mi0, mi1, tLi = self._get_indices(np.log(wL_dat), np.log(wL))
         # Next assign simple weights:
-        if optimization == "min-RMS":
+        if optimization == "LDM-min-RMS":
 
             dv = self.params.wstep
             dxvGi = dv / wG_dat
@@ -2697,6 +2695,50 @@ class BroadenFactory(BaseFactory):
 
         return wavenumber, sumoflines
 
+    def _apply_ladder(self, df, intensity):
+        """Sum lines with ``optimization="ladder"``
+
+        Written by AI [Claude Opus 5.6]
+
+        Parameters
+        ----------
+        df: DataFrame
+            lines, with ``shiftwav``, ``hwhm_lorentz``, ``hwhm_gauss``
+        intensity: str
+            column to apply the lineshape to: ``"S"`` for absorption, ``"Ei"`` for emission
+
+        Returns
+        -------
+        wavenumber, sumoflines: arrays, on the output wavenumbers
+
+        See Also
+        --------
+        :py:func:`~radis.lbl.ladder.sum_lines`
+        """
+        from radis.lbl.ladder import sum_lines
+
+        self.profiler.start("ladder_sum_lines", 3)
+
+        # Sum all lines on the calculation grid. It is larger than the output grid if there
+        # are neighbour lines
+        sumoflines_calc = sum_lines(
+            position=df["shiftwav"].to_numpy(),
+            intensity=df[intensity].to_numpy(),
+            gamma_L=df["hwhm_lorentz"].to_numpy(),
+            gamma_G=df["hwhm_gauss"].to_numpy(),
+            start=self.wavenumber_calc[0],
+            h=self.params.wstep,
+            S=len(self.wavenumber_calc),
+            trunc=self.params.truncation,  # None: lines are not cut
+        )
+
+        # Keep only the output grid
+        first, last = self.woutrange
+        sumoflines = sumoflines_calc[first:last]
+
+        self.profiler.stop("ladder_sum_lines", "Summed lines on the ladder of grids")
+        return self.wavenumber, sumoflines
+
     def _broaden_lines(self, df):
         """Divide over chunks not to process to many lines in memory at the
         same time (note that this is not where the parallelisation is done: all
@@ -2726,7 +2768,7 @@ class BroadenFactory(BaseFactory):
             databank="hitemp",
             name="Chunksize=1e7",
             chunksize=1e7,
-            optimization = "min-RMS",
+            optimization = "LDM-min-RMS",
         )
 
         Alternatively, you can also initialize a SpectrumFactory object and
@@ -2776,6 +2818,11 @@ class BroadenFactory(BaseFactory):
         ):
             self.misc.zero_padding = len(self.wavenumber_calc)
 
+        if optimization == "ladder":
+            # no chunks: memory does not scale as lines * wavepoints
+            self.reftracker.add(doi["DIT-2020"], "algorithm")
+            return self._apply_ladder(df, "S")
+
         try:
             if chunksize is None:
                 # Deal with all lines directly (usually faster)
@@ -2792,7 +2839,7 @@ class BroadenFactory(BaseFactory):
                     wavenumber, abscoeff = self._apply_lineshape(
                         df.S.values, line_profile, df.shiftwav.values
                     )
-                elif optimization in ("simple", "min-RMS"):
+                elif optimization in ("LDM-linear", "LDM-min-RMS"):
                     self.reftracker.add(doi["DIT-2020"], "algorithm")
                     (
                         line_profile_LDM,
@@ -2873,7 +2920,7 @@ class BroadenFactory(BaseFactory):
                         pb.update(i)
                     pb.done()
 
-                elif optimization in ("simple", "min-RMS"):
+                elif optimization in ("LDM-linear", "LDM-min-RMS"):
 
                     self.reftracker.add(doi["DIT-2020"], "algorithm")
                     # Iterating over the chunks of the line database
@@ -2946,7 +2993,12 @@ class BroadenFactory(BaseFactory):
         optimization = self.params.optimization
 
         try:
-            if optimization in ("simple", "min-RMS"):
+            if optimization == "ladder":
+                self.reftracker.add(doi["DIT-2020"], "algorithm")
+                wavenumber, abscoeff = self._apply_ladder(df, "S")
+                _, emisscoeff = self._apply_ladder(df, "Ei")
+
+            elif optimization in ("LDM-linear", "LDM-min-RMS"):
                 self.reftracker.add(doi["DIT-2020"], "algorithm")
                 # Use LDM
 
@@ -3289,7 +3341,7 @@ class BroadenFactory(BaseFactory):
             wstep = self.params.wstep
             if self.params.optimization is not None:
                 raise ValueError(
-                    "pseudo-continuum not compatible with LDM. "
+                    "pseudo-continuum not compatible with the ladder and the LDM. "
                     + "Choose either optimization=None either pseudo_continuum_threshold=0"
                 )
 

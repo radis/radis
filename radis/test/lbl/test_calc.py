@@ -115,7 +115,7 @@ def test_calc_spectrum(verbose=True, plot=False, warnings=True, *args, **kwargs)
         use_cached=True,
         medium="vacuum",
         verbose=3,
-        optimization="simple",
+        optimization="LDM-linear",
         broadening_method="fft",
         neighbour_lines=5,  # previously: broadening_max_width [FWHM] = 10
         warnings={
@@ -297,7 +297,7 @@ def test_calc_spectrum_overpopulations(
         use_cached=True,
         medium="vacuum",
         verbose=verbose,
-        optimization="simple",
+        optimization="LDM-linear",
         broadening_method="fft",  # For this particular test case
         neighbour_lines=5,  # previously: broadening_max_width [FWHM] = 10
         warnings={
