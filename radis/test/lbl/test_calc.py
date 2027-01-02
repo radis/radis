@@ -30,6 +30,7 @@ from radis.lbl import LevelsList, SpectrumFactory
 from radis.lbl.calc import calc_spectrum
 from radis.misc.printer import printm
 from radis.phys.blackbody import sPlanck
+from radis.test.utils import getTestFile
 
 fig_prefix = basename(__file__) + ": "
 
@@ -53,6 +54,55 @@ def test_sPlanck_conversions(verbose=True, *args, **kwargs):
 
     assert np.allclose(I_cm2cm, I_nm2cm)
     assert np.allclose(I_nm2nm, I_cm2nm)
+
+
+@pytest.mark.fast
+def test_transmittance_in_overlapping_windows():
+    """Line wings outside the requested window still absorb inside it (#710)."""
+    conditions = dict(
+        species="CO2",
+        Tgas=300,
+        mole_fraction=419e-6,
+        path_length=30e5,
+        databank=getTestFile("hitran_co2_626_bandhead_4165_4200nm.par"),
+        use_cached=False,
+        verbose=False,
+    )
+    wide = calc_spectrum(2381, 2399, **conditions)
+    narrow = calc_spectrum(2390, 2397, **conditions)
+    w_ref, t_ref = wide.get("transmittance_noslit", wunit="cm-1")
+    w, t = narrow.get("transmittance_noslit", wunit="cm-1")
+
+    np.testing.assert_allclose(t, np.interp(w, w_ref, t_ref), atol=1e-8)
+    np.testing.assert_allclose(
+        w[[0, -1]], [2390, 2397], atol=narrow.conditions["wstep"]
+    )
+    assert narrow.conditions["neighbour_lines"] == narrow.conditions["truncation"]
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ({"truncation": 5}, 5),
+        ({"neighbour_lines": 0}, 0),
+        ({"neighbour_lines": 2}, 2),
+        ({"broadening_method": "fft"}, 0),
+        ({"truncation": None, "optimization": None}, 0),
+    ],
+)
+def test_calc_spectrum_neighbour_lines(options, expected):
+    s = calc_spectrum(
+        2390,
+        2397,
+        species="CO2",
+        Tgas=300,
+        databank=getTestFile("hitran_co2_626_bandhead_4165_4200nm.par"),
+        use_cached=False,
+        verbose=False,
+        **options,
+    )
+    assert s.conditions["neighbour_lines"] == expected
 
 
 # @pytest.mark.needs_config_file
@@ -873,9 +923,11 @@ def test_non_air_diluent_calc(verbose=True, plot=False, warnings=True, *args, **
         printm("Regenerating database with all params, and calculating non_air diluent")
 
     # Regenerating database of CO and calculating non_air_diluent spectrum
+    # The reference widths below are for the first line inside 2245–2250 cm-1.
     s1 = calc_spectrum(
         wavenum_min=2245,
         wavenum_max=2250,
+        neighbour_lines=0,
         Tgas=700,
         path_length=0.1,
         molecule="CO",
@@ -891,6 +943,7 @@ def test_non_air_diluent_calc(verbose=True, plot=False, warnings=True, *args, **
     s2 = calc_spectrum(
         wavenum_min=2245,
         wavenum_max=2250,
+        neighbour_lines=0,
         Tgas=700,
         path_length=0.1,
         molecule="CO",
