@@ -439,6 +439,33 @@ def test_store_roundtrip_via_buffer(verbose=True, *args, **kwargs):
     assert s.compare_with(s2, spectra_only=True, plot=False, verbose=verbose)
 
 
+@pytest.mark.fast
+def test_store_uncompressed_nan_roundtrip(tmp_path):
+    """Test storing and reloading a slit-applied spectrum containing NaN with compress=False."""
+    from io import StringIO
+
+    import json_tricks
+
+    from radis.test.utils import getTestFile
+    from radis.tools.database import _fix_format, _json_to_spec, load_spec
+
+    s = load_spec(getTestFile("N2C_specair_380nm.spec"))
+    s.apply_slit(1, "nm")
+
+    buf = StringIO()
+    s.store(buf, compress=False, verbose=False)
+    buf.seek(0)
+    sload = json_tricks.load(buf, preserve_order=False)
+    sload, _ = _fix_format("buffer", sload)
+    s_buf = _json_to_spec(sload, "buffer")
+    assert s.compare_with(s_buf, spectra_only=True, plot=False, verbose=False)
+
+    out_path = str(tmp_path / "nan_uncompressed.spec")
+    saved = s.store(out_path, compress=False, verbose=False)
+    s_file = load_spec(saved)
+    assert s.compare_with(s_file, spectra_only=True, plot=False, verbose=False)
+
+
 if __name__ == "__main__":
     import pytest
 
