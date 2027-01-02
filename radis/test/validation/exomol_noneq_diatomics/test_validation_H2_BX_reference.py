@@ -103,11 +103,14 @@ def _offline_exomol_db_list(monkeypatch):
         "get_exomol_database_list",
         lambda *args, **kwargs: (["ARLR"], "ARLR"),
     )
+    # Redirect the RADIS download cache to the committed test database for
+    # the duration of each test only (monkeypatch restores the previous
+    # value, so later tests in the session keep the default ~/.radisdb).
+    monkeypatch.setitem(config, "DEFAULT_DOWNLOAD_PATH", RADIS_DB)
 
 
 def _setup_H2_factory():
     """Create a SpectrumFactory for the H2 B-X band (89300-90900 cm-1)."""
-    config["DEFAULT_DOWNLOAD_PATH"] = RADIS_DB
     sf = SpectrumFactory(
         wavenum_min=WMIN,
         wavenum_max=WMAX,

@@ -120,8 +120,11 @@ All molecular-transition validation tests live in one folder,
 The H2 tests run **offline**: the ExoMol H2 ARLR database is committed in
 `radis/test/files/exomol/H2/1H2/ARLR/` (see the `.gitignore` exceptions),
 and `fetch_exomol`'s database-list lookup on exomol.com is stubbed (H2 has a
-single database: ARLR). The OH Specair test keeps `needs_connection`
-(OH MYTHOS is not committed).
+single database: ARLR). The download-path redirect is applied per test via
+`monkeypatch` and restored afterwards, so it cannot leak into other tests of
+the same pytest session (a leak would break later default-databank fetches,
+e.g. the `HITRAN-CO2` fetch of `test_RADIS_vs_HAPI_line_broadening`). The OH
+Specair test keeps `needs_connection` (OH MYTHOS is not committed).
 
 Every test above accepts an optional `plot=True` keyword (the `__main__`
 blocks use it) that saves its three-pane comparison figure to
