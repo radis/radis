@@ -57,7 +57,7 @@ def calc_spectrum(
     parsum_mode="full summation",
     optimization="simple",
     chunksize=None,
-    broadening_method="voigt_poly",
+    broadening_method="voigt_schreier2019",
     overpopulation=None,
     name=None,
     save_to="",

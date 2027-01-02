@@ -13,6 +13,7 @@ We're looking at CO(0->1) line 'R1' at 2150.86 cm-1
 from os.path import dirname, join
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pytest
 from numpy import isclose
 
@@ -118,6 +119,99 @@ def test_broadening_vs_hapi(rtol=1e-2, verbose=True, plot=False, *args, **kwargs
 
 
 @pytest.mark.fast
+def test_voigt_schreier2019(*args, **kwargs):
+    """Compare the Voigt function with SciPy, and check the lineshape
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from scipy.special import voigt_profile, wofz
+
+    from radis.lbl.broadening import voigt_lineshape_schreier2019, voigt_schreier2019
+
+    x = np.concatenate([np.linspace(-20, 20, 4001), np.geomspace(20, 5000, 500)])
+    for ratio in [1e-4, 1e-2, 1, 100]:
+        y = ratio * np.sqrt(np.log(2))  # ratio: Lorentzian / Gaussian width
+        exact = wofz(x + 1j * y).real
+        assert np.allclose(voigt_schreier2019(x, y), exact, rtol=1e-4, atol=0)
+
+    w = np.linspace(-1, 1, 20001)[:, None]  # 2 lines
+    lorentz, gauss = np.array([[1e-4, 0.01]]), np.array([[0.01, 0.005]])
+    lineshape = voigt_lineshape_schreier2019(w, lorentz, gauss)
+    exact = voigt_profile(w, gauss / np.sqrt(2 * np.log(2)), lorentz)
+    area = 1 - 2 * lorentz / np.pi  # without the wings outside of the grid
+    assert np.allclose(lineshape, exact / area, rtol=2e-4, atol=0)
+
+
+@pytest.mark.fast
+def test_old_broadening_method_name(tmp_path, *args, **kwargs):
+    """The old name "voigt_poly" is replaced, in a new calculation and in a saved file
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from radis import load_spec
+    from radis.test.utils import getTestFile
+
+    p = dict(wavenum_min=2000, wavenum_max=2100, molecule="CO", verbose=False)
+    assert SpectrumFactory(**p).params.broadening_method == "voigt_schreier2019"
+    with pytest.warns(FutureWarning, match="voigt_whiting1968") as record:
+        sf = SpectrumFactory(broadening_method="voigt_poly", **p)
+    assert record[0].filename == __file__  # the warning shows the line of the user
+    assert sf.params.broadening_method == "voigt_whiting1968"
+    with pytest.raises(NotImplementedError), pytest.warns(FutureWarning):
+        SpectrumFactory(broadening_method="voigt_poly", truncation=None, **p)
+
+    s = load_spec(getTestFile("CO_Tgas1500K_mole_fraction0.01.spec"), binary=True)
+    s.conditions["broadening_method"] = "voigt_poly"
+    file = s.store(str(tmp_path / "old.spec"), compress=False)
+    assert load_spec(file).conditions["broadening_method"] == "voigt_whiting1968"
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("optimization", [None, "simple"])
+def test_voigt_low_pressure(optimization, *args, **kwargs):
+    """Hot gas at low pressure: compare with a sum of SciPy Voigt profiles, between lines
+
+    The default method is right, and the approximation of Whiting is too high there.
+
+    Written by AI [Claude Opus 5.6]
+    """
+    from scipy.constants import k
+    from scipy.special import voigt_profile
+
+    setup_test_line_databases()
+    T, p, error = 1000, 0.01, {}  # K, bar
+    for method in ["voigt_schreier2019", "voigt_whiting1968"]:
+        sf = SpectrumFactory(
+            2150,
+            2180,
+            wstep=0.001,
+            pressure=p,
+            mole_fraction=1,
+            truncation=30,
+            cutoff=0,
+            isotope="1",
+            optimization=optimization,
+            verbose=False,
+            warnings="ignore",
+            **({} if method == "voigt_schreier2019" else {"broadening_method": method}),
+        )
+        sf.load_databank("HITRAN-CO-TEST")
+        w, abscoeff = sf.eq_spectrum(Tgas=T).get("abscoeff", wunit="cm-1")
+        lines = sf.df1
+        exact = np.zeros(len(w))
+        for w0, S, gamma_L, gamma_G in zip(
+            lines.shiftwav, lines.S, lines.hwhm_lorentz, lines.hwhm_gauss
+        ):
+            sigma = gamma_G / np.sqrt(2 * np.log(2))
+            exact += S * voigt_profile(w - w0, sigma, gamma_L)
+        exact *= p * 1e5 / (k * T) * 1e-6  # molecules / cm3
+        wings = exact < 1e-3 * exact.max()
+        error[method] = np.median(np.abs(abscoeff / exact - 1)[wings])
+    assert error["voigt_schreier2019"] < 0.01
+    assert error["voigt_whiting1968"] > 0.1
+
+
+@pytest.mark.fast
 def test_broadening_methods_different_conditions(
     verbose=True, plot=False, *args, **kwargs
 ):
@@ -178,7 +272,9 @@ def test_broadening_methods_different_conditions(
         assert isclose(sf.df0.wav, 2150.856008)
 
         # Calculate spectra (different broadening methods)
-        sf.params.broadening_method = "voigt_poly"
+        sf.params.broadening_method = "voigt_whiting1968"
+        s_whiting = sf.eq_spectrum(Tgas=T, name="whiting")
+        sf.params.broadening_method = "voigt_schreier2019"
         s_voigt = sf.eq_spectrum(Tgas=T, name="direct")
 
         # assert broadening FWHM are correct
@@ -212,6 +308,7 @@ def test_broadening_methods_different_conditions(
 
         # assert all broadening methods match
         assert res < 2e-4
+        assert get_residual(s_whiting, s_convolve, "abscoeff") < 2e-4
 
 
 @pytest.mark.fast
@@ -261,7 +358,7 @@ def test_broadening_methods_different_wstep(verbose=True, plot=False, *args, **k
         )  # 0.2)
         sf.load_databank("HITRAN-CO-TEST")
         #    s = pl.non_eq_spectrum(Tvib=T, Trot=T, Ttrans=T)
-        sf.params.broadening_method = "voigt_poly"
+        sf.params.broadening_method = "voigt_whiting1968"
         s_voigt = sf.eq_spectrum(Tgas=T, name="direct")
 
         sf.params.broadening_method = "convolve"
@@ -341,7 +438,7 @@ def test_broadening_LDM(verbose=True, plot=False, *args, **kwargs):
     s_ldm = sf.eq_spectrum(Tgas=T)
     s_ldm.name = f"LDM ({s_ldm.conditions['calculation_time']:.2f}s)"
     # LDM Voigt with Whiting approximation:
-    sf.params.broadening_method = "voigt_poly"
+    sf.params.broadening_method = "voigt_whiting1968"
     s_ldm_voigt = sf.eq_spectrum(Tgas=T)
     s_ldm_voigt.name = (
         f"LDM Whiting ({s_ldm_voigt.conditions['calculation_time']:.2f}s)"
@@ -613,11 +710,11 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
         calc_spectrum(
             **conditions,
             optimization="simple",
-            broadening_method="voigt_poly",
+            broadening_method="voigt_whiting1968",
             truncation=None,  # truncation is None
         )
     assert (
-        "Currently `broadening_method='voigt_poly'` doesn't support computation of lineshape on the full spectral range, use `broadening_method='fft'` instead or use a truncation value > 0"
+        "Currently `broadening_method='voigt_whiting1968'` doesn't support computation of lineshape on the full spectral range, use `broadening_method='fft'` instead or use a truncation value > 0"
         in str(err.value)
     )
 
@@ -650,7 +747,7 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
     s_dit_voigt_trunc10 = calc_spectrum(
         **conditions,
         optimization="simple",
-        broadening_method="voigt_poly",  # = "fft"
+        broadening_method="voigt_whiting1968",  # = "fft"
         truncation=10,  # truncation != 0
         neighbour_lines=0,
     )
@@ -663,7 +760,7 @@ def test_truncations_and_neighbour_lines(*args, **kwargs):
     s_lbl_voigt_trunc10 = calc_spectrum(
         **conditions,
         optimization=None,
-        broadening_method="voigt_poly",
+        broadening_method="voigt_whiting1968",
         wstep=0.31,  # floating point division can create issues. We test here.
         truncation=300,
         neighbour_lines=15,
