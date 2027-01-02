@@ -85,7 +85,7 @@ from ..misc.plot import fix_style, set_style
 from ..misc.progress_bar import ProgressBar
 from ..misc.utils import NotInstalled, not_installed_vaex_args
 from ..misc.warning import reset_warnings
-from ..phys.constants import Na, c_CGS, eV2wn, k_b_CGS
+from ..phys.constants import Na, c_CGS, eV2wn, hc_k, k_b_CGS
 
 try:
     import vaex
@@ -1115,6 +1115,144 @@ def get_xiFactor(pressure_bar, mole_fraction, Tgas, Tref):
     return max(2.0, 2 + aP * bT)
 
 
+# Chi factors that depend on the distance to the line center. For each molecule or gas that
+# collides: distances s1, s2, s3 where the slope changes (cm-1), then alpha, beta (cm) and
+# epsilon (1/K) of each slope. They were fitted with a prefactor(w, T) / prefactor(line, T)
+FAR_WINGS = {
+    # Tables 2 and 3, equation (4) of [Perrin-1989]_
+    "perrin1989": {
+        "molecule": "CO2",
+        "diluents": {"N2", "air"},  # the paper has no air: O2 is treated as N2
+        "temperatures": (190, 800),
+        "doi": "Perrin-1989",
+        "prefactor": lambda w, T: w,
+        "partners": {
+            "CO2": (
+                (3, 30, 120),
+                ((0.0888, -0.160, 0.00410), (0, 0.0526, 0.00152), (0.0232, 0, 0)),
+            ),
+            "N2": (
+                (3, 10, 70),
+                ((0.416, -0.354, 0.00386), (0.00167, 0.0421, 0.00248), (0.0200, 0, 0)),
+            ),
+        },
+    },
+    # Equations (1) and (2) of [Hartmann-2002]_. Only 2 changes of slope
+    "hartmann2002": {
+        "molecule": "CH4",
+        "diluents": {"H2"},
+        "temperatures": (100, 300),
+        "doi": "Hartmann-2002",
+        "prefactor": lambda w, T: w * (1 - np.exp(-hc_k * w / T)),
+        "partners": {
+            "H2": ((26, 60, 60), ((1 / 12, 0, 0), (1 / 393, 0, 0), (1 / 393, 0, 0)))
+        },
+    },
+    # Equations (4) and (5) of [Tran-2022]_. Only 2 changes of slope
+    "tran2022": {
+        "molecule": "CH4",
+        "diluents": {"CO2"},
+        "temperatures": (200, 400),
+        "doi": "Tran-2022",
+        "prefactor": lambda w, T: w * np.sinh(hc_k * w / (2 * T)),
+        "partners": {
+            "CO2": (
+                (15, 60, 60),
+                ((0.0375, 0, 0), (-5.3e-4, 0.0194, 0.0041), (-5.3e-4, 0.0194, 0.0041)),
+            )
+        },
+    },
+}
+# slope changes are spread over +/- 10 % of their distance: the ladder needs smooth lines
+CHI_SMOOTHING = 0.1
+
+
+def get_chi_far_wings(name, Tgas, partner):
+    """Parameters of a chi factor that depends on the distance to the line center
+
+    Written by AI [Claude Opus 5.6]
+
+    Parameters
+    ----------
+    name: ``"perrin1989"``, ``"hartmann2002"`` or ``"tran2022"``
+        see :py:func:`~radis.lbl.broadening.chi_far_wings`
+    Tgas: float (K)
+    partner: ``"CO2"``, ``"N2"`` or ``"H2"``
+        molecule that collides with the one that absorbs
+
+    Returns
+    -------
+    s1, s2, s3: distances where the slope of ln(chi) changes (cm-1)
+    b1, b2, b3: change of the slope at these distances (cm)
+    """
+    limits, coefficients = FAR_WINGS[name]["partners"][partner]
+    # slopes can be negative (chi > 1) far from the fitted temperatures
+    B1, B2, B3 = [max(a + b * np.exp(-e * Tgas), 0) for a, b, e in coefficients]
+    if name == "tran2022" and B3 <= hc_k / (2 * Tgas):
+        raise ValueError(
+            f"`chi='tran2022'` cannot be used at {Tgas} K: line wings would increase with the distance. It was fitted between 200 and 400 K"
+        )
+    return (*limits, B1, B2 - B1, B3 - B2)
+
+
+def chi_far_wings(distance, chi):
+    r"""Chi factor: ratio between the far wings of a line and a Voigt line
+
+    It is 1 close to the line center, then decreases:
+
+    .. math::
+
+        \chi = \exp\left(-\sum_i b_i \max(|\sigma-\sigma_0| - s_i, 0)\right)
+
+    ================  ===========  ==============  ==================  =====================
+    Name              Lines of     Collisions      Fitted on           Reference
+    ================  ===========  ==============  ==================  =====================
+    ``perrin1989``    CO2          CO2, N2         190-800 K, 4.3 µm   [Perrin-1989]_
+    ``hartmann2002``  CH4          H2              100-300 K, 3.3 µm   [Hartmann-2002]_
+    ``tran2022``      CH4          CO2             200-400 K, 3.3 µm   [Tran-2022]_
+    ================  ===========  ==============  ==================  =====================
+
+    These are the functions of the papers, except close to the distances :math:`s_i`: the change
+    of slope is spread over +/- 10 % of :math:`s_i`. Lines are not normalized again, as in the
+    papers: their area is slightly reduced.
+
+    HITRAN has no widths of CH4 lines for collisions with H2 or CO2. The papers used the ones of
+    air for H2, and 1.3 times the ones of air for CO2. To do the same::
+
+        sf.df0["gamma_h2"], sf.df0["n_h2"] = sf.df0["airbrd"], sf.df0["Tdpair"]
+        sf.df0["gamma_co2"], sf.df0["n_co2"] = 1.3 * sf.df0["airbrd"], sf.df0["Tdpair"]
+
+    Written by AI [Claude Opus 5.6]
+
+    Parameters
+    ----------
+    distance: array (cm-1)
+        distance to the line center
+    chi: tuple
+        output of :py:func:`~radis.lbl.broadening.get_chi_far_wings`
+
+    References
+    ----------
+    .. [Perrin-1989] `Perrin & Hartmann 1989, "Temperature-dependent measurements and modeling of absorption
+       by CO2-N2 mixtures in the far line-wings of the 4.3 µm CO2 band", JQSRT 42, 311-317
+       <https://doi.org/10.1016/0022-4073(89)90077-0>`_
+
+    .. [Hartmann-2002] `Hartmann et al. 2002, JQSRT 72, 117-122: far wings of CH4 lines broadened by H2
+       <https://doi.org/10.1016/S0022-4073(01)00058-9>`_
+
+    .. [Tran-2022] `Tran et al. 2022, Icarus 384, 115093: CH4 lines broadened by CO2, from the
+       line centers to the far wings <https://doi.org/10.1016/j.icarus.2022.115093>`_
+    """
+    distance, k = np.abs(distance), 0
+    for s, b in zip(chi[:3], chi[3:]):
+        d = CHI_SMOOTHING * s
+        u = np.clip((distance - s) / (2 * d) + 0.5, 0, 1)
+        # max(distance - s, 0), with a smooth change of slope between s - d and s + d
+        ramp = 2 * d * u**4 * (u**2 - 3 * u + 2.5) + np.maximum(distance - s - d, 0)
+        k = k + b * ramp
+    return np.exp(-np.minimum(k, 30))  # 1e-13 is zero here, and avoids underflows
+
+
 # %% Tools
 
 
@@ -1143,6 +1281,7 @@ class BroadenFactory(BaseFactory):
         self.wavenumber = None
         self.wavenumber_calc = None
         self.woutrange = (None, None)
+        self._chi_partner = None  # used by _broaden_lines_far_wings
 
         self.params.broadening_method = ""
         """ See :py:meth:`~radis.lbl.factory.SpectrumFactory`
@@ -1872,7 +2011,7 @@ class BroadenFactory(BaseFactory):
         :py:meth:`~radis.lbl.broadening.BroadenFactory._apply_lineshape`
         """
 
-        if self._get_xi() != 2:
+        if self._get_chi():
             raise NotImplementedError(
                 "The 'chi' factor does not work with `optimization=None`"
             )
@@ -2033,7 +2172,7 @@ class BroadenFactory(BaseFactory):
 
         line_profile_LDM = {}
         broadening_method = self.params.broadening_method
-        apply_chi_correction = self._get_xi() != 2
+        apply_chi_correction = bool(self._get_chi())
         if apply_chi_correction and broadening_method == "fft":
             raise NotImplementedError(
                 "The 'chi' factor does not work with `broadening_method='fft'`"
@@ -2780,7 +2919,7 @@ class BroadenFactory(BaseFactory):
             h=self.params.wstep,
             S=len(self.wavenumber_calc),
             trunc=self.params.truncation,  # None: lines are not cut
-            xi=self._get_xi(),
+            chi=self._get_chi(),
         )
 
         # Keep only the output grid
@@ -3031,6 +3170,11 @@ class BroadenFactory(BaseFactory):
         See _calc_lineshape for more information
         """
 
+        if self.params.chi in FAR_WINGS:
+            raise NotImplementedError(
+                f"`chi={self.params.chi!r}` was only published for absorption at equilibrium. Use `eq_spectrum`"
+            )
+
         # Reactivate warnings
         reset_warnings(self.warnings)
 
@@ -3203,7 +3347,10 @@ class BroadenFactory(BaseFactory):
                 + " may be inverted"
             )
 
-        wavenumber, abscoeff = self._broaden_lines(df)
+        if self.params.chi in FAR_WINGS:
+            wavenumber, abscoeff = self._broaden_lines_far_wings(df)
+        else:
+            wavenumber, abscoeff = self._broaden_lines(df)
         self.profiler.stop("calc_line_broadening", "Calculated line broadening")
 
         return wavenumber, abscoeff
@@ -3513,41 +3660,126 @@ class BroadenFactory(BaseFactory):
             abscoeff_v += k_continuum
         return abscoeff_v
 
-    def _get_xi(self):
-        """Exponent of the line wings: 2 for normal lines, more with the CO2 correction
+    def _broaden_lines_far_wings(self, df):
+        """Same as _broaden_lines, with a chi factor that depends on the distance (FAR_WINGS)
+
+        With [Perrin-1989]_, collisions with CO2 and with N2 have their own chi factor,
+        weighted by their part of the Lorentz width of each line: this is one sum of lines for
+        CO2, and one for N2. Other papers have one chi factor, for a small part of CH4 in a gas.
+
+        Papers also have a prefactor, not used in other calculations of RADIS: the same function
+        of the wavenumber and of the line position. It is applied before and after the sum.
+
+        Written by AI [Claude Opus 5.6]
+        """
+        x, Tgas, name = self.input.mole_fraction, self.input.Tgas, self.params.chi
+        wings = FAR_WINGS[name]
+        partners = list(wings["partners"])
+        own = wings["molecule"] in partners  # collisions between molecules that absorb
+        if x < 1 and not set(self._diluent) <= wings["diluents"] or x == 1 and not own:
+            raise NotImplementedError(
+                f"`chi={name!r}` only exists for {wings['molecule']} in {' or '.join(sorted(wings['diluents']))}, not for a mole fraction {x} in {self._diluent}"
+            )
+        if x < 1 and own and self.params.lbfunc:
+            raise NotImplementedError(
+                f"`chi={name!r}` needs the widths due to CO2 and to N2: it only works with `lbfunc` for pure CO2"
+            )
+        if self.dataframe_type != "pandas":
+            raise NotImplementedError(f"`chi={name!r}` only works with pandas")
+        Tmin, Tmax = wings["temperatures"]
+        if not Tmin <= Tgas <= Tmax:
+            self.warn(
+                f"`chi={name!r}` was fitted between {Tmin} and {Tmax} K: {Tgas} K is an extrapolation",
+                "AccuracyWarning",
+            )
+        if x > 0.1 and not own:
+            self.warn(
+                f"`chi={name!r}` was fitted for a few % of {wings['molecule']} in {partners[0]}. Here, all collisions are treated as collisions with {partners[0]}",
+                "AccuracyWarning",
+            )
+        self.reftracker.add(doi[wings["doi"]], "lineshape")
+
+        # part of the Lorentz width of each line that is due to CO2 (rest: N2)
+        parts = [(partners[0], 1.0)]
+        if x < 1 and own:
+            width_CO2 = pressure_broadening_HWHM(
+                airbrd=0 * df["airbrd"],
+                selbrd=df["selbrd"] if "selbrd" in df else df["airbrd"],
+                Tdpair=df["Tdpair"],
+                Tdpsel=df.get("Tdpsel"),
+                pressure_atm=self.input.pressure / 1.01325,
+                mole_fraction=x,
+                Tgas=Tgas,
+                Tref=self.input.Tref,
+                diluent={"air": 1 - x},
+                diluent_broadening_coeff={},
+            )
+            part_CO2 = width_CO2 / df["hwhm_lorentz"]
+            parts = [("CO2", part_CO2), ("N2", 1 - part_CO2)]
+
+        # divided by its value at the middle of the range, to avoid very small numbers
+        middle = wings["prefactor"](np.mean(self.wavenumber_calc[[0, -1]]), Tgas)
+        S = df["S"] / (wings["prefactor"](df["shiftwav"], Tgas) / middle)
+        abscoeff = 0
+        try:
+            for self._chi_partner, part in parts:
+                wavenumber, k = self._broaden_lines(df.assign(S=S * part))
+                abscoeff = abscoeff + k
+        finally:
+            self._chi_partner = None
+        return wavenumber, abscoeff * (wings["prefactor"](wavenumber, Tgas) / middle)
+
+    def _get_chi(self):
+        """Chi factor of the line wings, in the form used by :py:func:`~radis.lbl.ladder.sum_lines`
+
+        Returns ``()`` for normal lines, ``(xi,)`` for lines with an exponent xi, or the
+        output of :py:func:`~radis.lbl.broadening.get_chi_far_wings`.
 
         Written by AI [Claude Opus 5.6]
         """
         chi = self.params.chi
         if chi is None:
-            return 2.0
-        if self.input.species != "CO2":
+            return ()
+        molecule = FAR_WINGS[chi]["molecule"] if chi in FAR_WINGS else "CO2"
+        if self.input.species != molecule:
             raise NotImplementedError(
-                f"The 'chi' factor only exists for CO2, not for {self.input.species}. With several "
-                + "molecules, use `lineshape={'CO2': {'chi': ...}}`"
+                f"The 'chi' factor {chi!r} only exists for {molecule}, not for {self.input.species}. With several "
+                + f"molecules, use `lineshape={{{molecule!r}: {{'chi': ...}}}}`"
             )
-        if chi != "westlye2022":
-            return chi  # exponent given by the user
-        # Recalculate when a factory is reused at different gas conditions.
-        return get_xiFactor(
-            self.input.pressure,
-            self.input.mole_fraction,
-            self.input.Tgas,
-            self.input.Tref,
-        )
+        if chi in FAR_WINGS:
+            if self._chi_partner is None:
+                raise NotImplementedError(
+                    f"`chi={chi!r}` does not work with `eq_bands`"
+                )
+            return get_chi_far_wings(chi, self.input.Tgas, self._chi_partner)
+        if chi == "westlye2022":
+            # Recalculate when a factory is reused at different gas conditions.
+            chi = get_xiFactor(
+                self.input.pressure,
+                self.input.mole_fraction,
+                self.input.Tgas,
+                self.input.Tref,
+            )
+        return () if chi == 2 else (chi,)
 
     def _add_CO2_chiCorrection(self, molecule, w_centered, gamma_v):
-        """Return the high-pressure CO2 line-shape correction for the 4.3 µm band.
+        """Return the line-shape correction, fitted on the 4.3 µm band of CO2.
+
+        Chi factors that depend on the distance: see :py:func:`~radis.lbl.broadening.chi_far_wings`.
+        Else:
 
         The ratio of the pseudo-Lorentzian profile (Westlye et al., 2022,
         equations (5) and (6)) to the Lorentzian profile is applied to the
         standard RADIS line shape. ``gamma_v`` is the appropriate Voigt or
         Lorentzian half-width.
         """
+        chi = self._get_chi()
+        if len(chi) > 1:
+            return chi_far_wings(w_centered, chi)
         if molecule != "CO2":
             raise NotImplementedError("Chi correction is only implemented for CO2.")
 
-        xi_factor = self._get_xi()
+        xi_factor = chi[0]
         alpha_xi = xi_factor * np.sin(np.pi / xi_factor) / (2 * np.pi * gamma_v)
         pseudo_lorentzian = alpha_xi / (1 + np.abs(w_centered / gamma_v) ** xi_factor)
         return pseudo_lorentzian / lorentzian_lineshape(w_centered, gamma_v)

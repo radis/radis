@@ -84,7 +84,7 @@ from math import ceil, floor, log, log2, pi
 import numba as nb
 import numpy as np
 
-from radis.lbl.broadening import _weideman_series, olivero_1977
+from radis.lbl.broadening import CHI_SMOOTHING, _exp, _weideman_series, olivero_1977
 
 # Numbers of 32 bits: precise enough here, and loops are faster than with 64 bits. In the
 # compiled functions, constants are also written F(...), else Numba would use 64 bits.
@@ -102,6 +102,7 @@ TOL = 4e-4  # kernels are added until their error on example line shapes is belo
 GROUP_RATIO = 2.0  # in a group, the largest gamma_G is at most 2 times the smallest
 
 PADDING = 8  # extra points on each side of all grids, for the interpolation
+NO_CHI = (0.0,) * 7  # chi factor of normal Voigt lines, see _chi
 THREAD_COST = 1e7  # number of operations worth starting a thread (about 1 ms)
 
 # Voigt function: Weideman and Humlicek, as in radis.lbl.broadening.voigt_schreier2019. Here the
@@ -190,19 +191,34 @@ def _voigt(x, y, series):
 
 
 @nb.njit(inline="always", **NJ)
-def _chi(x, y, xi):
-    """Chi factor for CO2 at high pressure: it lowers the wings of a line (steps 4a and 4b)
+def _chi(x, i_width, y, chi):
+    """Chi factor for CO2: it lowers the wings of a line (steps 4a and 4b)
 
-    Pseudo-Lorentzian with exponent xi / Lorentzian, as in
-    :py:meth:`~radis.lbl.broadening.BroadenFactory._add_CO2_chiCorrection`.
+    x: distance to the line center (cm-1). i_width, y: see _widths. ``chi`` always has
+    7 numbers, because Numba needs a fixed size. It is one of:
 
-    x, y: same as in _voigt. The factor needs the distance / Voigt half width [Olivero-1977]_
+    - NO_CHI: no chi factor. This function is not called
+    - ``(1, xi, 0, 0, 0, 0, 0)``: pseudo-Lorentzian with exponent xi / Lorentzian, as in
+      :py:meth:`~radis.lbl.broadening.BroadenFactory._add_CO2_chiCorrection`
+    - ``(6, s1, s2, s3, b1, b2, b3)``: function of the distance only, same as
+      :py:func:`~radis.lbl.broadening.chi_far_wings` with numbers of 32 bits.
 
     Written by AI [Claude Opus 5.6]
     """
-    r = max(x / F(_olivero(SQRT_LN2, y)), F(1e-6))
-    center = F(0.5) * xi * np.sin(F(pi) / xi)
-    return center * (F(1) + r * r) / (F(1) + np.exp(xi * np.log(r)))
+    if chi[0] == 1:
+        xi = F(chi[1])
+        # distance / Voigt half width [Olivero-1977]_
+        r = max(x * i_width / F(_olivero(SQRT_LN2, y)), F(1e-6))
+        center = F(0.5) * xi * np.sin(F(pi) / xi)
+        return center * (F(1) + r * r) / (F(1) + np.exp(xi * np.log(r)))
+    k = F(0)
+    for i in range(1, 4):
+        s, d = F(chi[i]), F(CHI_SMOOTHING * chi[i])
+        u = min(max((x - s) * F(0.5 / (CHI_SMOOTHING * chi[i])) + F(0.5), F(0)), F(1))
+        u2 = u * u
+        ramp = F(2) * d * u2 * u2 * (u2 - F(3) * u + F(2.5)) + max(x - s - d, F(0))
+        k += F(chi[i + 3]) * ramp
+    return _exp(-min(k, F(30)))
 
 
 @nb.njit(inline="always", **NJ)
@@ -396,7 +412,7 @@ def _first_shared_grid(
 
 
 @nb.njit(**NJ)
-def _add_line_part(out, x0, step, i_width, y, height, rise, fall, xi):
+def _add_line_part(out, x0, step, i_width, y, height, rise, fall, chi):
     """Step 4a: add a part of one line to a piece of a grid
 
     The points are at a distance x = abs(x0 + j * step) of the line center. The line is
@@ -411,11 +427,10 @@ def _add_line_part(out, x0, step, i_width, y, height, rise, fall, xi):
     x0, step, i_width, y, height = F(x0), F(step), F(i_width), F(y), F(height)
     a0, i0 = F(rise[0]), F(1 / (rise[1] - rise[0]))
     a1, i1 = F(fall[0]), F(1 / (fall[1] - fall[0]))
-    if xi != 2:
-        xi = F(xi)
+    if chi[0] != 0:
         for j in range(n):
             x = abs(x0 + F(j) * step)
-            shape = _voigt(x * i_width, y, SERIES32) * _chi(x * i_width, y, xi)
+            shape = _voigt(x * i_width, y, SERIES32) * _chi(x, i_width, y, chi)
             out[j] += height * shape * _window(x, a0, i0, a1, i1)
     elif is_wing:
         for j in range(n):
@@ -443,7 +458,7 @@ def _line_by_line(
     out,
     offsets,
     length,
-    xi,
+    chi,
     first,
     last,
 ):
@@ -481,7 +496,7 @@ def _line_by_line(
                         height,
                         windows[grid],
                         windows[grid + 1],
-                        xi,
+                        chi,
                     )
 
 
@@ -522,7 +537,7 @@ def _chebyshev(a, b, n):
 
 
 @nb.njit(**NJ)
-def _example_shapes(distances, grids, offsets, gamma_L, gamma_G, windows, trunc, xi):
+def _example_shapes(distances, grids, offsets, gamma_L, gamma_G, windows, trunc, chi):
     """Step 4b.1: compute examples of line shapes, used to choose the kernels
 
     Returns:
@@ -546,8 +561,8 @@ def _example_shapes(distances, grids, offsets, gamma_L, gamma_G, windows, trunc,
         low, high = 1e300, 0.0
         for t in range(n):
             y = height[t] * _voigt(abs(x0 - d[t]) * i_width[t], ys[t], SERIES64)
-            if xi != 2:
-                y *= _chi(abs(x0 - d[t]) * i_width[t], ys[t], F(xi))
+            if chi[0] != 0:
+                y *= _chi(abs(x0 - d[t]), i_width[t], ys[t], chi)
             row[t] = y
             low, high = min(low, y), max(high, y)
         row_scale[k] = 1 / np.sqrt(low * high)
@@ -646,7 +661,7 @@ def _pad4(a):
 
 @lru_cache(maxsize=32)
 def shared_kernels(
-    h, S, trunc, first, last, gamma_L, gamma_G, xi=2.0, tol=TOL, max_kernels=48
+    h, S, trunc, first, last, gamma_L, gamma_G, chi=NO_CHI, tol=TOL, max_kernels=48
 ):
     """Step 4b.1: compute the kernels of grids ``first`` to ``last - 1``
 
@@ -692,7 +707,7 @@ def shared_kernels(
         indexing="ij",
     )
     examples, row_scale, area_scale = _example_shapes(
-        distances, grids, d.ravel(), l.ravel(), g.ravel(), windows, trunc, xi
+        distances, grids, d.ravel(), l.ravel(), g.ravel(), windows, trunc, chi
     )
     # kernels of the wings
     n_center = offsets[1] if center else 0
@@ -737,7 +752,7 @@ def shared_kernels(
 
 @nb.njit(inline="always", **NJ)
 def _heights(
-    out, offset, gamma_L, gamma_G, distances, scales, windows, trunc, xi, factor
+    out, offset, gamma_L, gamma_G, distances, scales, windows, trunc, chi, factor
 ):
     """Step 4b.2: heights of one line at the M chosen distances
 
@@ -759,8 +774,8 @@ def _heights(
             * F(_voigt(x * i_width, y, SERIES64))
             * _window(x, a0[k], i0[k], a1[k], i1[k])
         )
-        if xi != 2:
-            out[k] *= _chi(x * i_width, y, F(xi))
+        if chi[0] != 0:
+            out[k] *= _chi(x, i_width, y, chi)
 
 
 def _index_of_width(x, s):
@@ -804,7 +819,7 @@ def _heights_table(
     scales,
     windows,
     trunc,
-    xi,
+    chi,
 ):
     """Step 4b.2: compute heights in advance, for a set of positions and widths
 
@@ -828,7 +843,7 @@ def _heights_table(
                     scales,
                     windows,
                     trunc,
-                    xi,
+                    chi,
                     1.0,
                 )
     return table
@@ -891,7 +906,7 @@ def _add_sticks(
     scales,
     windows,
     trunc,
-    xi,
+    chi,
 ):
     """Steps 4b.2 and 4b.3: compute the heights of each line, and add them to the sticks
 
@@ -911,7 +926,7 @@ def _add_sticks(
             scales,
             windows,
             trunc,
-            xi,
+            chi,
             intensity[i] * scale,
         )
         o = sticks[row[i]]
@@ -1232,7 +1247,7 @@ def _add_with_kernels(
     start,
     h,
     trunc,
-    xi,
+    chi,
     first,
     last,
     kernels,
@@ -1254,7 +1269,7 @@ def _add_with_kernels(
         kernels["scales"],
         kernels["windows"],
         trunc,
-        xi,
+        chi,
     )
     # 4b.2: with many lines, compute a table of heights
     has_center = kernels["center"] is not None
@@ -1436,7 +1451,7 @@ def _add_group(
     grids,
     first_shared_grid,
     info,
-    xi,
+    chi,
 ):
     """Steps 2 to 4: add a group of lines to all grids
 
@@ -1477,7 +1492,7 @@ def _add_group(
     # Step 4b.1: kernels
     kernels = None
     if first <= coarsest_grid:
-        kernels = shared_kernels(h, S, trunc, first, last, wide_L, wide_G, xi)
+        kernels = shared_kernels(h, S, trunc, first, last, wide_L, wide_G, chi)
         # not accurate enough with 48 kernels, because widths are too different (e.g. some
         # lines have no Lorentz width): use 4a on all grids
         if kernels["error"] >= TOL:
@@ -1490,7 +1505,7 @@ def _add_group(
         else:
             tasks = [(center_grid, first)]
         for a, z in tasks:
-            where = start, h, trunc, windows, out, offsets, (S - 1) * h, xi
+            where = start, h, trunc, windows, out, offsets, (S - 1) * h, chi
             pool.do(_line_by_line, *lines, scale, *where, a, z)
         pool.wait()
 
@@ -1505,7 +1520,7 @@ def _add_group(
             start,
             h,
             trunc,
-            xi,
+            chi,
             first,
             last,
             kernels,
@@ -1536,7 +1551,7 @@ def sum_lines(
     first_shared_grid=None,
     threads=None,
     info=None,
-    xi=2.0,
+    chi=(),
 ):
     """Sum of Voigt lines on the grid ``start + h * arange(S)``: steps 1 to 6
 
@@ -1571,9 +1586,10 @@ def sum_lines(
     info: list
         the choices made for each group of lines are added to this list. Default ``None``:
         they are not returned.
-    xi: float
-        exponent of the wings, for the chi factor of CO2 at high pressure. Default ``2``:
-        normal Voigt lines. See :py:func:`~radis.lbl.broadening.get_xiFactor`.
+    chi: tuple
+        chi factor of the far wings, for CO2. Default ``()``: normal Voigt lines. ``(xi,)``:
+        exponent of the wings, see :py:func:`~radis.lbl.broadening.get_xiFactor`. 6 numbers:
+        function of the distance, see :py:func:`~radis.lbl.broadening.get_chi_far_wings`.
 
     Returns
     -------
@@ -1604,7 +1620,7 @@ def sum_lines(
             keep = (lines[0] >= a) & (lines[0] <= z)
             lines = (x[keep] for x in lines)
             return sum_lines(
-                *lines, start, h, S, trunc, first_shared_grid, threads, info, xi
+                *lines, start, h, S, trunc, first_shared_grid, threads, info, chi
             )
 
     # extend the grid to hold all lines (e.g. moved out of it by the pressure shift)
@@ -1620,7 +1636,7 @@ def sum_lines(
     out = np.zeros(offsets[-1], F)
     grids = out, offsets, sizes
     scale = 1 / max_intensity
-    xi = float(xi)
+    chi = (float(len(chi)), *map(float, chi), *NO_CHI[len(chi) + 1 :])  # see _chi
     pool = _Pool((threads or nb.get_num_threads()) if len(position) > 2000 else 1)
 
     # %% Step 1: make groups of lines with similar gamma_G, so that few kernels are enough.
@@ -1654,7 +1670,7 @@ def sum_lines(
             grids,
             first_shared_grid,
             info,
-            xi,
+            chi,
         )
         coarsest_grid = max(coarsest_grid, used)
     pool.close()
